@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：473
-- 方法/构造函数键（静态统计）：10414
+- 注册的 native 类：476
+- 方法/构造函数键（静态统计）：10487
 
 ## Native 类清单
 
@@ -145,8 +145,11 @@
 | `Landroid/os/MessageQueue;` | registry.js |
 | `Landroid/os/Process;` | registry.js |
 | `Landroid/os/StatFs;` | java-core.js |
+| `Landroid/os/storage/DiskInfo;` | java-core.js |
 | `Landroid/os/storage/StorageManager;` | java-core.js |
 | `Landroid/os/storage/StorageVolume;` | java-core.js |
+| `Landroid/os/storage/VolumeInfo;` | java-core.js |
+| `Landroid/os/storage/VolumeRecord;` | java-core.js |
 | `Landroid/os/StrictMode;` | registry.js |
 | `Landroid/os/StrictMode$ThreadPolicy;` | registry.js |
 | `Landroid/os/StrictMode$ThreadPolicy$Builder;` | registry.js |

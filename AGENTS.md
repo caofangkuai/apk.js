@@ -175,6 +175,19 @@ npm run site
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
 
+### 本轮已完成（2026-11-29 第二十三轮：StorageManager/StorageVolume/VolumeInfo/DiskInfo/VolumeRecord 存储模型）
+
+按 `check-sdk` 缺失清单补全整个 storage 命名空间（StorageManager 缺失 92 → 0，StorageVolume 19 → 0），并新增三个真实模型类：
+
+1. **卷/磁盘模型**：`storageModel(vm)` 维护 `disks`（disk:0 内部主盘、disk:1 可移除 SD）、`volumes`（private `/data`、emulated `/storage/emulated`、public `/storage/sdcard0`）、`records`、监听器、主存储 UUID、USB 大容量存储状态、用户密钥、App IO 阻塞表、配额目标与代理 fd 挂载点。`getVolumes/getDisks/getVolumeRecords/getWritablePrivateVolumes` 都从同一份状态派生。
+2. **查找与路径**：`findVolumeById/ByUuid/ByQualifiedUuid`、`findDiskById`、`findRecordByUuid`、`findPrivateForEmulated` / `findEmulatedForPrivate`、`findPathForUuid`（`emulated`/`private`/`primary_physical` 别名）、`getBestVolumeDescription`、`getPrimaryPhysicalVolume`。
+3. **状态变更**：`mount/unmount/format` 真实修改 `VolumeInfo.state`，同步回调 `StorageEventListener.onVolumeStateChanged/onStorageStateChanged` 与 `StorageVolumeCallback.onVolumeStateChanged(StorageVolume)`；`partitionPublic/Private/Mixed`、`wipeAdoptableDisks` 更新磁盘 `volumeCount` 并派发 `onDiskScanned/onDiskDestroyed`；昵称/初始化/休眠标记写回 `VolumeRecord` 并派发 `onVolumeRecordChanged`，`forgetVolume` 派发 `onVolumeForgotten`。
+4. **容量/加密/密钥**：`getStorageLowBytes/getStorageBytesUntilLow/getStorageFullBytes/getStorageCacheBytes` 按 AOSP 阈值（10% 低存储、1MiB full、5GiB cache）计算；`createUserKey/destroyUserKey/unlockUserKey/lockUserKey/prepareUserStorage/destroyUserStorage` 维护每用户密钥状态，`isUserKeyUnlocked` 读取同一状态；加密相关静态方法返回 FBE 设备真实取值。
+5. **StorageVolume（19 个方法）**：`getId/getInternalPath/getDirectory/getOwner/getStorageUuid/getMediaStoreVolumeName/getFatVolumeId/getUserLabel/normalizeUuid/createAccessIntent/createOpenDocumentTreeIntent/dump/equals/hashCode/describeContents/writeToParcel` 与 13 参构造全部接真实字段；`makeStorageVolume` 也补齐 id/internalPath/owner/fsType/fsLabel 等字段。
+6. **新增 `VolumeInfo` / `DiskInfo` / `VolumeRecord`**：三个类共 73 个方法全部实现（含构造、字段派生、`buildStorageVolume`、`buildBrowseIntent`、比较器、Parcelable 往返、`clone`），并写入 android-all 12 的 `TYPE_*` / `STATE_*` / `FLAG_*` 常量。
+7. **回归**：`tests/framework-state.mjs` 新增 storage 段落，覆盖卷/磁盘查找、StorageVolume 投影、挂载/卸载双通道回调、记录昵称与睡眠标记、UUID 换算、主存储路径/容量、代理 fd、App IO 阻塞、路径转换与静态卷列表。
+8. **覆盖率**：`check-sdk` 缺失 2942 → 2831（storage 五个类均 0 缺失），方法覆盖 9707/12649 → 9891/12722；`docs:coverage` / `test:all` / `build` / `site` 全绿。
+
 ### 本轮已完成（2026-11-29 第二十二轮：UserManager/EnforcingUser 用户状态补全）
 
 按 `check-sdk` 的缺失清单补全 `android.os.UserManager`（缺失 122 → 0），全部落在真实状态上：

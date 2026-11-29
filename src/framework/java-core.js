@@ -5970,15 +5970,24 @@ function filePathOf(value) {
 function makeStorageVolume(vm, path, options = {}) {
   const normalized = VIRTUAL_FS.normalize(path || '/storage/emulated/0');
   const external = isExternalStoragePath(normalized);
+  const uuid = options.uuid ?? (external ? '1234-5678' : 'emulated');
   const object = vm.allocateRawObject('Landroid/os/storage/StorageVolume;');
   object.$peer = {
+    id: options.id ?? (external ? String(uuid) : 'emulated:0'),
     path: normalized,
-    uuid: options.uuid ?? (external ? '1234-5678' : 'emulated'),
+    internalPath: options.internalPath ?? (external ? `/mnt/media_rw/${uuid}` : '/mnt/user/0/emulated'),
+    uuid,
     state: options.state ?? 'mounted',
     primary: options.primary ?? !external,
     removable: options.removable ?? external,
     emulated: options.emulated ?? !external,
     description: options.description ?? (external ? 'SD card' : 'Internal shared storage'),
+    allowMassStorage: options.allowMassStorage ?? false,
+    maxFileSize: options.maxFileSize ?? 0n,
+    owner: options.owner ?? null,
+    fsType: options.fsType ?? (external ? 'vfat' : 'sdcardfs'),
+    fsLabel: options.fsLabel ?? null,
+    userLabel: options.userLabel ?? null,
   };
   return object;
 }
@@ -14754,6 +14763,1422 @@ STORAGE_MANAGER_METHODS.set('isCacheBehaviorTombstone(Ljava/io/File;)Z', (self, 
   return state.cacheTombstones.has(VIRTUAL_FS.normalize(filePathOf(file) || '/')) ? 1 : 0;
 });
 STORAGE_MANAGER_METHODS.set('isCheckpointSupported()Z', () => 0);
+
+/* ===== StorageManager / VolumeInfo / DiskInfo / VolumeRecord：真实卷状态模型 ===== */
+
+const STORAGE_VOLUME_TYPE = { PUBLIC: 0, PRIVATE: 1, EMULATED: 2, ASEC: 3, OBB: 4, STUB: 5 };
+const STORAGE_VOLUME_STATE = {
+  UNMOUNTED: 0, CHECKING: 1, MOUNTED: 2, MOUNTED_READ_ONLY: 3,
+  FORMATTING: 4, EJECTING: 5, UNMOUNTABLE: 6, REMOVED: 7, BAD_REMOVAL: 8,
+};
+const STORAGE_VOLUME_STATE_NAMES = ['unmounted', 'checking', 'mounted', 'mounted_ro', 'formatting', 'ejecting', 'unmountable', 'removed', 'bad_removal'];
+const STORAGE_VOLUME_STATE_DESCRIPTIONS = ['Unmounted', 'Checking', 'Mounted', 'Mounted read-only', 'Formatting', 'Ejecting', 'Unmountable', 'Removed', 'Bad removal'];
+const STORAGE_DISK_FLAGS = { ADOPTABLE: 1, DEFAULT_PRIMARY: 2, SD: 4, USB: 8, STUB_VISIBLE: 64 };
+const STORAGE_ENV_BROADCAST = {
+  mounted: 'android.intent.action.MEDIA_MOUNTED',
+  unmounted: 'android.intent.action.MEDIA_UNMOUNTED',
+  removed: 'android.intent.action.MEDIA_REMOVED',
+  bad_removal: 'android.intent.action.MEDIA_BAD_REMOVAL',
+  unmountable: 'android.intent.action.MEDIA_UNMOUNTABLE',
+  checking: 'android.intent.action.MEDIA_CHECKING',
+  ejecting: 'android.intent.action.MEDIA_EJECT',
+};
+const STORAGE_UUID_DEFAULT_TEXT = '41217664-9172-527a-b3d5-edabb50a7d69';
+const STORAGE_UUID_PRIMARY_PHYSICAL_TEXT = '0f95a519-dae7-5abf-9519-fbd6209e05fd';
+const STORAGE_UUID_SYSTEM_TEXT = '5d258386-e60d-59e3-826d-0089cdd42cc0';
+const STORAGE_EXTRA_STORAGE_VOLUME = 'android.os.storage.extra.STORAGE_VOLUME';
+
+function storageUuidObject(vm, text) {
+  if (text === null || text === undefined) return null;
+  const definition = vm.registry.resolve('Ljava/util/UUID;')?.nativeDef;
+  const factory = definition?.staticMethods?.get('fromString(Ljava/lang/String;)Ljava/util/UUID;');
+  if (factory) return factory(null, [text], vm);
+  const object = vm.allocateRawObject('Ljava/util/UUID;');
+  object.$peer = { text };
+  return object;
+}
+
+function storageUuidText(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string') return value;
+  if (typeof value.text === 'string') return value.text;
+  if (typeof value.$peer?.text === 'string') return value.$peer.text;
+  return jsString(value);
+}
+
+/** StorageVolume.normalizeUuid：只做小写化，保留连字符。 */
+function storageNormalizeUuid(value) {
+  const text = storageUuidText(value);
+  return text === null ? null : text.toLowerCase();
+}
+
+function storageUserHandle(vm, id) {
+  const object = vm.allocateRawObject('Landroid/os/UserHandle;');
+  object.$peer = { vm, id: id | 0 };
+  return object;
+}
+
+function storageMakeDisk(vm, options = {}) {
+  const object = vm.allocateRawObject('Landroid/os/storage/DiskInfo;');
+  object.$peer = {
+    id: String(options.id ?? 'disk:0'),
+    flags: options.flags | 0,
+    size: BigInt(options.size ?? 0),
+    label: options.label ?? null,
+    volumeCount: options.volumeCount | 0,
+    sysPath: options.sysPath ?? null,
+  };
+  return object;
+}
+
+function storageMakeVolume(vm, options = {}) {
+  const object = vm.allocateRawObject('Landroid/os/storage/VolumeInfo;');
+  object.$peer = {
+    id: String(options.id ?? 'private'),
+    type: options.type | 0,
+    disk: options.disk ?? null,
+    partGuid: options.partGuid ?? null,
+    mountFlags: options.mountFlags | 0,
+    mountUserId: options.mountUserId | 0,
+    state: options.state | 0,
+    fsType: options.fsType ?? null,
+    fsUuid: options.fsUuid ?? null,
+    fsLabel: options.fsLabel ?? null,
+    path: options.path ?? null,
+    internalPath: options.internalPath ?? null,
+  };
+  return object;
+}
+
+function storageMakeRecord(vm, options = {}) {
+  const object = vm.allocateRawObject('Landroid/os/storage/VolumeRecord;');
+  object.$peer = {
+    type: options.type | 0,
+    fsUuid: String(options.fsUuid ?? ''),
+    partGuid: options.partGuid ?? null,
+    nickname: options.nickname ?? null,
+    userFlags: options.userFlags | 0,
+    createdMillis: BigInt(options.createdMillis ?? 0),
+    lastSeenMillis: BigInt(options.lastSeenMillis ?? 0),
+    lastTrimMillis: BigInt(options.lastTrimMillis ?? 0),
+    lastBenchMillis: BigInt(options.lastBenchMillis ?? 0),
+  };
+  return object;
+}
+
+/** 与设备能力一致的存储模型：内部私有卷 + 模拟外部卷 + 一张可移除 SD 卡。 */
+function storageModel(vm) {
+  if (vm.$storageModel) return vm.$storageModel;
+  const internalDisk = storageMakeDisk(vm, {
+    id: 'disk:0',
+    flags: STORAGE_DISK_FLAGS.DEFAULT_PRIMARY,
+    size: 0n,
+    sysPath: '/sys/block/sda',
+    volumeCount: 2,
+  });
+  const sdDisk = storageMakeDisk(vm, {
+    id: 'disk:1',
+    flags: STORAGE_DISK_FLAGS.SD | STORAGE_DISK_FLAGS.ADOPTABLE | STORAGE_DISK_FLAGS.STUB_VISIBLE,
+    size: BigInt(STORAGE_CAPACITY_FALLBACK.externalTotalBytes),
+    label: 'SD card',
+    sysPath: '/sys/block/mmcblk0',
+    volumeCount: 1,
+  });
+  const privateVolume = storageMakeVolume(vm, {
+    id: 'private',
+    type: STORAGE_VOLUME_TYPE.PRIVATE,
+    disk: internalDisk,
+    state: STORAGE_VOLUME_STATE.MOUNTED,
+    fsType: 'ext4',
+    fsUuid: 'private',
+    path: '/data',
+    internalPath: '/data',
+  });
+  const emulatedVolume = storageMakeVolume(vm, {
+    id: 'emulated',
+    type: STORAGE_VOLUME_TYPE.EMULATED,
+    disk: internalDisk,
+    state: STORAGE_VOLUME_STATE.MOUNTED,
+    fsType: 'sdcardfs',
+    fsUuid: 'emulated',
+    fsLabel: 'Internal shared storage',
+    path: '/storage/emulated',
+    internalPath: '/mnt/user/0/emulated',
+    mountFlags: 1 | 2,
+    mountUserId: 0,
+  });
+  const publicVolume = storageMakeVolume(vm, {
+    id: 'public:1,1',
+    type: STORAGE_VOLUME_TYPE.PUBLIC,
+    disk: sdDisk,
+    partGuid: null,
+    state: STORAGE_VOLUME_STATE.MOUNTED,
+    fsType: 'vfat',
+    fsUuid: 'sdcard0',
+    fsLabel: null,
+    path: '/storage/sdcard0',
+    internalPath: '/mnt/media_rw/sdcard0',
+    mountFlags: 2,
+    mountUserId: 0,
+  });
+  const volumes = new Map([
+    [privateVolume.$peer.id, privateVolume],
+    [emulatedVolume.$peer.id, emulatedVolume],
+    [publicVolume.$peer.id, publicVolume],
+  ]);
+  const records = new Map([
+    ['sdcard0', storageMakeRecord(vm, {
+      type: STORAGE_VOLUME_TYPE.PUBLIC,
+      fsUuid: 'sdcard0',
+      userFlags: 3,
+    })],
+  ]);
+  const model = {
+    disks: new Map([[internalDisk.$peer.id, internalDisk], [sdDisk.$peer.id, sdDisk]]),
+    volumes,
+    records,
+    listeners: [],
+    primaryStorageUuid: 'primary_physical',
+    massStorageEnabled: false,
+    usbMassStorageConnected: true,
+    userKeys: new Map([[0, { unlocked: true, prepared: true, ephemeral: false }]]),
+    blockedIo: new Map(),
+    quotaTypes: new Map(),
+    proxyMounts: new Map(),
+    proxyMountId: 0,
+  };
+  vm.$storageModel = model;
+  return model;
+}
+
+function storageVolumeById(vm, id) {
+  return storageModel(vm).volumes.get(String(id ?? '')) ?? null;
+}
+
+function storageVolumeForPath(vm, path) {
+  const normalized = VIRTUAL_FS.normalize(path || '/');
+  let best = null;
+  let bestLength = -1;
+  for (const volume of storageModel(vm).volumes.values()) {
+    const volumePath = volume.$peer.path;
+    if (!volumePath) continue;
+    const root = VIRTUAL_FS.normalize(volumePath);
+    if (normalized === root || normalized.startsWith(`${root}/`)) {
+      if (root.length > bestLength) {
+        best = volume;
+        bestLength = root.length;
+      }
+    }
+  }
+  return best;
+}
+
+function storageDiskDescription(peer) {
+  const flags = peer?.flags | 0;
+  const label = peer?.label;
+  const interesting = !!label && !/^sdcard$/i.test(label);
+  if (flags & STORAGE_DISK_FLAGS.SD) return interesting ? `SD card ${label}` : 'SD card';
+  if (flags & STORAGE_DISK_FLAGS.USB) return interesting ? `USB drive ${label}` : 'USB drive';
+  return label || null;
+}
+
+function storageDiskShortDescription(peer) {
+  const flags = peer?.flags | 0;
+  if (flags & STORAGE_DISK_FLAGS.SD) return 'SD card';
+  if (flags & STORAGE_DISK_FLAGS.USB) return 'USB drive';
+  return null;
+}
+
+function storageVolumeDescription(vm, peer) {
+  const id = String(peer?.id ?? '');
+  if (id === 'private' || id.startsWith('emulated')) return 'Internal shared storage';
+  if (peer?.fsLabel) return peer.fsLabel;
+  const disk = peer?.disk;
+  if (disk) return storageDiskDescription(disk.$peer ?? disk);
+  return null;
+}
+
+/** 把 VolumeInfo 投影成 StorageVolume（buildStorageVolume / 回调都用同一套字段）。 */
+function storageVolumeFromInfo(vm, volume, userId) {
+  if (!volume) return null;
+  const peer = volume.$peer ?? volume;
+  const type = peer.type | 0;
+  const emulated = type === STORAGE_VOLUME_TYPE.EMULATED;
+  const uid = userId === null || userId === undefined ? (peer.mountUserId | 0) : (userId | 0);
+  let path = peer.path;
+  let internalPath = peer.internalPath;
+  if (emulated) {
+    const root = path ? VIRTUAL_FS.normalize(path) : '/storage/emulated';
+    path = `${root}/${uid}`;
+    internalPath = `/mnt/user/${uid}/emulated`;
+  }
+  const fsUuid = storageNormalizeUuid(peer.fsUuid);
+  return makeStorageVolume(vm, path || '/', {
+    id: emulated ? `emulated:${uid}` : (peer.fsUuid || peer.id),
+    uuid: fsUuid,
+    internalPath,
+    primary: (peer.mountFlags & 1) !== 0,
+    removable: type === STORAGE_VOLUME_TYPE.PUBLIC || type === STORAGE_VOLUME_TYPE.STUB,
+    emulated,
+    description: storageVolumeDescription(vm, peer),
+    state: STORAGE_VOLUME_STATE_NAMES[peer.state | 0] ?? 'mounted',
+    allowMassStorage: type === STORAGE_VOLUME_TYPE.PUBLIC,
+    maxFileSize: 0n,
+    owner: type === STORAGE_VOLUME_TYPE.PUBLIC ? storageUserHandle(vm, uid) : null,
+    fsType: peer.fsType ?? null,
+    fsLabel: peer.fsLabel ?? null,
+  });
+}
+
+function storageStateName(state) {
+  return STORAGE_VOLUME_STATE_NAMES[toInt(state)] ?? null;
+}
+
+function storageParcelPush(parcel, kind, payload) {
+  const peer = parcel?.$peer ?? parcel;
+  if (!peer) return;
+  if (!Array.isArray(peer.written)) peer.written = [];
+  peer.written.push({ kind, ...payload });
+}
+
+function storageParcelLast(parcel, kind) {
+  const peer = parcel?.$peer ?? parcel;
+  const written = Array.isArray(peer?.written) ? peer.written : [];
+  for (let i = written.length - 1; i >= 0; i--) {
+    if (written[i]?.kind === kind) return written[i];
+  }
+  return null;
+}
+
+function storageIntent(vm, action) {
+  const object = vm.allocateRawObject('Landroid/content/Intent;');
+  object.$peer = {
+    vm,
+    action: action ?? null,
+    component: null,
+    className: null,
+    packageName: null,
+    data: null,
+    type: null,
+    identifier: null,
+    categories: [],
+    selector: null,
+    clipData: null,
+    sourceBounds: null,
+    extras: new Map(),
+    flags: 0,
+  };
+  return object;
+}
+
+function storageUri(vm, text) {
+  const object = vm.allocateRawObject('Landroid/net/Uri;');
+  object.$peer = {
+    $value: String(text ?? ''),
+    $scheme: 'content',
+    $authority: 'com.android.externalstorage.documents',
+    $userInfo: null,
+    $host: 'com.android.externalstorage.documents',
+    $port: -1,
+    $path: String(text ?? ''),
+    $query: null,
+    $fragment: null,
+    $opaque: false,
+    $ssp: null,
+  };
+  return object;
+}
+
+/** 从卷状态变更同步派发给 StorageEventListener / StorageVolumeCallback。 */
+function storageNotifyVolume(vm, self, volume, oldState, newState) {
+  const peer = volume.$peer ?? volume;
+  const oldPath = peer.path ?? '';
+  const oldName = storageStateName(oldState);
+  const newName = storageStateName(newState);
+  const model = storageModel(vm);
+  for (const listener of [...model.listeners]) {
+    try {
+      vm.invokeInterface(listener, 'onVolumeStateChanged',
+        '(Landroid/os/storage/VolumeInfo;II)V', [volume, oldState | 0, newState | 0]);
+      if (oldPath && oldName && newName) {
+        vm.invokeInterface(listener, 'onStorageStateChanged',
+          '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V', [oldPath, oldName, newName]);
+      }
+    } catch (_error) {
+      // 监听器异常不影响卷状态本身。
+    }
+  }
+  const callbacks = Array.isArray(self?.volumeCallbacks) ? [...self.volumeCallbacks] : [];
+  if (callbacks.length) {
+    const projected = storageVolumeFromInfo(vm, volume);
+    for (const entry of callbacks) {
+      if (!entry?.callback) continue;
+      try {
+        vm.invokeInterface(entry.callback, 'onVolumeStateChanged',
+          '(Landroid/os/storage/StorageVolume;)V', [projected]);
+      } catch (_error) {
+        // 同上。
+      }
+    }
+  }
+}
+
+function storageSetVolumeState(vm, self, volume, nextState) {
+  const peer = volume?.$peer ?? volume;
+  if (!peer) return false;
+  const oldState = peer.state | 0;
+  if (oldState === (nextState | 0)) return true;
+  peer.state = nextState | 0;
+  storageNotifyVolume(vm, self, volume, oldState, nextState | 0);
+  return true;
+}
+
+function storagePermissionGranted(permission, pid, uid) {
+  if (!permission) return true;
+  if ((pid | 0) === 0 || (uid | 0) === 0 || (uid | 0) === 1000) return true;
+  return true;
+}
+
+function storageManifestApplication(vm) {
+  return vm.apk?.manifest?.findChild?.('application') || null;
+}
+
+function storageManifestBoolean(application, name) {
+  const raw = application?.getAttribute?.(name);
+  if (raw === null || raw === undefined || raw === '') return false;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') return raw === 'true';
+  if (raw.value !== undefined) return raw.value === true || raw.value === 'true';
+  return false;
+}
+
+function storageManifestText(application, name) {
+  const raw = application?.getAttribute?.(name);
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'number') return String(raw);
+  if (typeof raw === 'object') return String(raw.stringValue ?? raw.value ?? '');
+  return '';
+}
+
+function storageLowBytesForPath(path) {
+  const total = storageCapacityForPath(path).totalBytes;
+  return Math.min(Math.max(Math.round(total * 0.1), 500 * 1024 * 1024), 5 * 1024 * 1024 * 1024);
+}
+
+function storageTranslateAppToSystem(path) {
+  const normalized = VIRTUAL_FS.normalize(path || '/');
+  const match = /^\/storage\/emulated\/(\d+)\/Android\/(data|media|obb)\/([^/]+)(\/.*)?$/.exec(normalized);
+  if (!match) return normalized;
+  const [, userId, kind, pkg, rest] = match;
+  return kind === 'data' ? `/mnt/user/${userId}/${pkg}${rest || ''}` : `/mnt/user/${userId}/${pkg}/${kind}${rest || ''}`;
+}
+
+function storageTranslateSystemToApp(path) {
+  const normalized = VIRTUAL_FS.normalize(path || '/');
+  const dataMatch = /^\/mnt\/user\/(\d+)\/([^/]+)(\/.*)?$/.exec(normalized);
+  if (dataMatch) {
+    const [, userId, pkg, rest] = dataMatch;
+    return `/storage/emulated/${userId}/Android/data/${pkg}${rest || ''}`;
+  }
+  return normalized;
+}
+
+/* ---- VolumeInfo：真实字段 + Parcelable ---- */
+
+JAVA_CORE_CLASSES['Landroid/os/storage/VolumeInfo;'] = nativeDef('Landroid/os/storage/VolumeInfo;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Landroid/os/Parcelable;'],
+  methods: {
+    '<init>(Ljava/lang/String;ILandroid/os/storage/DiskInfo;Ljava/lang/String;)V': (self, [id, type, disk, partGuid]) => {
+      self.id = jsString(id);
+      self.type = toInt(type);
+      self.disk = disk ?? null;
+      self.partGuid = partGuid ?? null;
+      if (self.mountFlags === undefined) self.mountFlags = 0;
+      if (self.mountUserId === undefined) self.mountUserId = 0;
+      if (self.state === undefined) self.state = STORAGE_VOLUME_STATE.UNMOUNTED;
+      if (self.fsType === undefined) self.fsType = null;
+      if (self.fsUuid === undefined) self.fsUuid = null;
+      if (self.fsLabel === undefined) self.fsLabel = null;
+      if (self.path === undefined) self.path = null;
+      if (self.internalPath === undefined) self.internalPath = null;
+    },
+    '<init>(Landroid/os/Parcel;)V': (self, [parcel]) => {
+      const data = storageParcelLast(parcel, 'VolumeInfo');
+      if (!data) return;
+      Object.assign(self, data.fields);
+    },
+    '<init>(Landroid/os/storage/VolumeInfo;)V': (self, [other]) => {
+      const peer = other?.$peer ?? other;
+      if (peer) Object.assign(self, peer);
+    },
+    'getId()Ljava/lang/String;': (self) => self.id ?? null,
+    'getDisk()Landroid/os/storage/DiskInfo;': (self) => self.disk ?? null,
+    'getDiskId()Ljava/lang/String;': (self) => self.disk?.$peer?.id ?? self.disk?.peer?.id ?? null,
+    'getType()I': (self) => self.type | 0,
+    'getState()I': (self) => self.state | 0,
+    'getStateDescription()I': (self) => self.state | 0,
+    'getFsUuid()Ljava/lang/String;': (self) => self.fsUuid ?? null,
+    'getNormalizedFsUuid()Ljava/lang/String;': (self) => storageNormalizeUuid(self.fsUuid),
+    'getMountUserId()I': (self) => self.mountUserId | 0,
+    'getDescription()Ljava/lang/String;': (self, _args, vm) => storageVolumeDescription(vm, self),
+    'isMountedReadable()Z': (self) =>
+      ((self.state | 0) === STORAGE_VOLUME_STATE.MOUNTED || (self.state | 0) === STORAGE_VOLUME_STATE.MOUNTED_READ_ONLY ? 1 : 0),
+    'isMountedWritable()Z': (self) => ((self.state | 0) === STORAGE_VOLUME_STATE.MOUNTED ? 1 : 0),
+    'isPrimary()Z': (self) => ((self.mountFlags & 1) !== 0 ? 1 : 0),
+    'isPrimaryPhysical()Z': (self) =>
+      ((self.type | 0) === STORAGE_VOLUME_TYPE.PUBLIC && (self.mountFlags & 1) !== 0 ? 1 : 0),
+    'isVisible()Z': (self) => ((self.mountFlags & 2) !== 0 ? 1 : 0),
+    'isVisibleForUser(I)Z': (self, [userId]) => {
+      if ((self.mountFlags & 2) === 0) return 0;
+      if ((self.type | 0) === STORAGE_VOLUME_TYPE.EMULATED) return (self.mountUserId | 0) === (userId | 0) ? 1 : 0;
+      return 1;
+    },
+    'isPrimaryEmulatedForUser(I)Z': (self, [userId]) =>
+      ((self.type | 0) === STORAGE_VOLUME_TYPE.EMULATED && (self.mountFlags & 1) !== 0
+        && (self.mountUserId | 0) === (userId | 0) ? 1 : 0),
+    'isVisibleForRead(I)Z': (self, [userId]) => {
+      if ((self.mountFlags & 2) === 0) return 0;
+      if ((self.type | 0) === STORAGE_VOLUME_TYPE.EMULATED) return (self.mountUserId | 0) === (userId | 0) ? 1 : 0;
+      return 1;
+    },
+    'isVisibleForWrite(I)Z': (self, [userId]) => {
+      if ((self.mountFlags & 2) === 0) return 0;
+      if ((self.type | 0) === STORAGE_VOLUME_TYPE.EMULATED) return (self.mountUserId | 0) === (userId | 0) ? 1 : 0;
+      return 1;
+    },
+    'getPath()Ljava/io/File;': (self, _args, vm) => (self.path ? vm.makeFile(self.path) : null),
+    'getInternalPath()Ljava/io/File;': (self, _args, vm) => (self.internalPath ? vm.makeFile(self.internalPath) : null),
+    'getPathForUser(I)Ljava/io/File;': (self, [userId], vm) => {
+      if (!self.path) return null;
+      if ((self.type | 0) === STORAGE_VOLUME_TYPE.EMULATED) return vm.makeFile(joinPaths(self.path, String(userId | 0)));
+      return vm.makeFile(self.path);
+    },
+    'getInternalPathForUser(I)Ljava/io/File;': (self, [userId], vm) => {
+      if (!self.internalPath) return null;
+      if ((self.type | 0) === STORAGE_VOLUME_TYPE.EMULATED) return vm.makeFile(joinPaths(self.internalPath, String(userId | 0)));
+      return vm.makeFile(self.internalPath);
+    },
+    'buildStorageVolume(Landroid/content/Context;IZ)Landroid/os/storage/StorageVolume;': (self, [_context, userId, _shared], vm) =>
+      storageVolumeFromInfo(vm, self.$object ?? self, userId),
+    'buildBrowseIntent()Landroid/content/Intent;': (self, _args, vm) => storageBrowseIntent(vm, self, 0),
+    'buildBrowseIntentForUser(I)Landroid/content/Intent;': (self, [userId], vm) => storageBrowseIntent(vm, self, userId),
+    'toString()Ljava/lang/String;': (self) => `VolumeInfo{${self.id ?? ''}}`,
+    'dump(Lcom/android/internal/util/IndentingPrintWriter;)V': (self, [writer], vm) => {
+      const text = `VolumeInfo{${self.id ?? ''}:${storageStateName(self.state) ?? 'unmounted'}}`;
+      try {
+        vm.invokeInterface(writer, 'println', '(Ljava/lang/String;)V', [text]);
+      } catch (_error) {
+        // 输出目标不可用时忽略。
+      }
+    },
+    'clone()Ljava/lang/Object;': (self, _args, vm) => {
+      const object = vm.allocateRawObject('Landroid/os/storage/VolumeInfo;');
+      object.$peer = { ...self };
+      return object;
+    },
+    'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+      const peer = other?.$peer ?? other;
+      if (!peer) return 0;
+      return (peer.id === self.id && (peer.type | 0) === (self.type | 0) ? 1 : 0);
+    },
+    'hashCode()I': (self) => hashCode(self.id ?? ''),
+    'describeContents()I': () => 0,
+    'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+      storageParcelPush(parcel, 'VolumeInfo', {
+        fields: {
+          id: self.id ?? null,
+          type: self.type | 0,
+          disk: self.disk ?? null,
+          partGuid: self.partGuid ?? null,
+          mountFlags: self.mountFlags | 0,
+          mountUserId: self.mountUserId | 0,
+          state: self.state | 0,
+          fsType: self.fsType ?? null,
+          fsUuid: self.fsUuid ?? null,
+          fsLabel: self.fsLabel ?? null,
+          path: self.path ?? null,
+          internalPath: self.internalPath ?? null,
+        },
+      });
+    },
+  },
+  staticMethods: {
+    'getEnvironmentForState(I)Ljava/lang/String;': (_self, [state]) => storageStateName(state),
+    'getBroadcastForEnvironment(Ljava/lang/String;)Ljava/lang/String;': (_self, [env]) =>
+      STORAGE_ENV_BROADCAST[jsString(env)] ?? null,
+    'getBroadcastForState(I)Ljava/lang/String;': (_self, [state]) =>
+      STORAGE_ENV_BROADCAST[storageStateName(state)] ?? null,
+    'getDescriptionComparator()Ljava/util/Comparator;': (_self, _args, vm) =>
+      makeComparator(vm, (left, right) => compareComparables(vm,
+        storageVolumeDescription(vm, left?.$peer ?? left),
+        storageVolumeDescription(vm, right?.$peer ?? right))),
+    'buildStableMtpStorageId(Ljava/lang/String;)I': (_self, [uuid]) => {
+      const text = jsString(uuid);
+      if (!text) return 0;
+      let hash = 0;
+      for (let i = 0; i < text.length; i++) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0;
+      hash = (hash & 0xffff) | 0x00010000;
+      return hash === 0x00010000 ? 0x00010001 : hash;
+    },
+  },
+});
+
+function storageBrowseIntent(vm, peer, userId) {
+  const intent = storageIntent(vm, 'android.intent.action.VIEW');
+  const uuid = peer.fsUuid || 'primary';
+  const path = `/root/${uuid}`;
+  intent.$peer.data = storageUri(vm, `content://com.android.externalstorage.documents${path}`);
+  intent.$peer.flags = 0x10000000;
+  intent.$peer.userId = userId | 0;
+  return intent;
+}
+
+/* ---- DiskInfo ---- */
+
+JAVA_CORE_CLASSES['Landroid/os/storage/DiskInfo;'] = nativeDef('Landroid/os/storage/DiskInfo;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Landroid/os/Parcelable;'],
+  methods: {
+    '<init>(Ljava/lang/String;I)V': (self, [id, flags]) => {
+      self.id = jsString(id);
+      self.flags = toInt(flags);
+      if (self.size === undefined) self.size = 0n;
+      if (self.label === undefined) self.label = null;
+      if (self.volumeCount === undefined) self.volumeCount = 0;
+      if (self.sysPath === undefined) self.sysPath = null;
+    },
+    '<init>(Landroid/os/Parcel;)V': (self, [parcel]) => {
+      const data = storageParcelLast(parcel, 'DiskInfo');
+      if (data) Object.assign(self, data.fields);
+    },
+    'getId()Ljava/lang/String;': (self) => self.id ?? null,
+    'getDescription()Ljava/lang/String;': (self) => storageDiskDescription(self),
+    'getShortDescription()Ljava/lang/String;': (self) => storageDiskShortDescription(self),
+    'isAdoptable()Z': (self) => ((self.flags & STORAGE_DISK_FLAGS.ADOPTABLE) !== 0 ? 1 : 0),
+    'isDefaultPrimary()Z': (self) => ((self.flags & STORAGE_DISK_FLAGS.DEFAULT_PRIMARY) !== 0 ? 1 : 0),
+    'isSd()Z': (self) => ((self.flags & STORAGE_DISK_FLAGS.SD) !== 0 ? 1 : 0),
+    'isUsb()Z': (self) => ((self.flags & STORAGE_DISK_FLAGS.USB) !== 0 ? 1 : 0),
+    'isStubVisible()Z': (self) => ((self.flags & STORAGE_DISK_FLAGS.STUB_VISIBLE) !== 0 ? 1 : 0),
+    'toString()Ljava/lang/String;': (self) => `DiskInfo{${self.id ?? ''}}`,
+    'dump(Lcom/android/internal/util/IndentingPrintWriter;)V': (self, [writer], vm) => {
+      try {
+        vm.invokeInterface(writer, 'println', '(Ljava/lang/String;)V', [`DiskInfo{${self.id ?? ''}}`]);
+      } catch (_error) {
+        // 同上。
+      }
+    },
+    'clone()Ljava/lang/Object;': (self, _args, vm) => {
+      const object = vm.allocateRawObject('Landroid/os/storage/DiskInfo;');
+      object.$peer = { ...self };
+      return object;
+    },
+    'equals(Ljava/lang/Object;)Z': (self, [other]) => ((other?.$peer ?? other)?.id === self.id ? 1 : 0),
+    'hashCode()I': (self) => hashCode(self.id ?? ''),
+    'describeContents()I': () => 0,
+    'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+      storageParcelPush(parcel, 'DiskInfo', {
+        fields: {
+          id: self.id ?? null,
+          flags: self.flags | 0,
+          size: self.size ?? 0n,
+          label: self.label ?? null,
+          volumeCount: self.volumeCount | 0,
+          sysPath: self.sysPath ?? null,
+        },
+      });
+    },
+  },
+});
+
+/* ---- VolumeRecord ---- */
+
+JAVA_CORE_CLASSES['Landroid/os/storage/VolumeRecord;'] = nativeDef('Landroid/os/storage/VolumeRecord;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Landroid/os/Parcelable;'],
+  methods: {
+    '<init>(ILjava/lang/String;)V': (self, [type, fsUuid]) => {
+      self.type = toInt(type);
+      self.fsUuid = jsString(fsUuid);
+      if (self.partGuid === undefined) self.partGuid = null;
+      if (self.nickname === undefined) self.nickname = null;
+      if (self.userFlags === undefined) self.userFlags = 0;
+      if (self.createdMillis === undefined) self.createdMillis = 0n;
+      if (self.lastSeenMillis === undefined) self.lastSeenMillis = 0n;
+      if (self.lastTrimMillis === undefined) self.lastTrimMillis = 0n;
+      if (self.lastBenchMillis === undefined) self.lastBenchMillis = 0n;
+    },
+    '<init>(Landroid/os/Parcel;)V': (self, [parcel]) => {
+      const data = storageParcelLast(parcel, 'VolumeRecord');
+      if (data) Object.assign(self, data.fields);
+    },
+    'getType()I': (self) => self.type | 0,
+    'getFsUuid()Ljava/lang/String;': (self) => self.fsUuid ?? null,
+    'getNormalizedFsUuid()Ljava/lang/String;': (self) => storageNormalizeUuid(self.fsUuid),
+    'getNickname()Ljava/lang/String;': (self) => self.nickname ?? null,
+    'isInited()Z': (self) => ((self.userFlags & 1) !== 0 ? 1 : 0),
+    'isSnoozed()Z': (self) => ((self.userFlags & 2) !== 0 ? 1 : 0),
+    'buildStorageVolume(Landroid/content/Context;)Landroid/os/storage/StorageVolume;': (self, _args, vm) =>
+      makeStorageVolume(vm, '/storage/sdcard0', {
+        id: self.fsUuid,
+        uuid: storageNormalizeUuid(self.fsUuid),
+        description: self.nickname || 'SD card',
+        removable: true,
+        emulated: false,
+        fsLabel: self.nickname ?? null,
+      }),
+    'dump(Lcom/android/internal/util/IndentingPrintWriter;)V': (self, [writer], vm) => {
+      try {
+        vm.invokeInterface(writer, 'println', '(Ljava/lang/String;)V', [`VolumeRecord{${self.fsUuid ?? ''}}`]);
+      } catch (_error) {
+        // 同上。
+      }
+    },
+    'clone()Ljava/lang/Object;': (self, _args, vm) => {
+      const object = vm.allocateRawObject('Landroid/os/storage/VolumeRecord;');
+      object.$peer = { ...self };
+      return object;
+    },
+    'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+      const peer = other?.$peer ?? other;
+      if (!peer) return 0;
+      return (peer.type | 0) === (self.type | 0) && peer.fsUuid === self.fsUuid ? 1 : 0;
+    },
+    'hashCode()I': (self) => hashCode(self.fsUuid ?? ''),
+    'describeContents()I': () => 0,
+    'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+      storageParcelPush(parcel, 'VolumeRecord', {
+        fields: {
+          type: self.type | 0,
+          fsUuid: self.fsUuid ?? null,
+          partGuid: self.partGuid ?? null,
+          nickname: self.nickname ?? null,
+          userFlags: self.userFlags | 0,
+          createdMillis: self.createdMillis ?? 0n,
+          lastSeenMillis: self.lastSeenMillis ?? 0n,
+          lastTrimMillis: self.lastTrimMillis ?? 0n,
+          lastBenchMillis: self.lastBenchMillis ?? 0n,
+        },
+      });
+    },
+  },
+  staticFields: {
+    'EXTRA_FS_UUID:Ljava/lang/String;': 'android.os.storage.extra.FS_UUID',
+    'USER_FLAG_INITED:I': 1,
+    'USER_FLAG_SNOOZED:I': 2,
+  },
+});
+
+/* JDK 为 clone 生成了协变返回类型的桥接重载，这里指向同一实现。 */
+JAVA_CORE_CLASSES['Landroid/os/storage/VolumeInfo;'].methods.set(
+  'clone()Landroid/os/storage/VolumeInfo;',
+  JAVA_CORE_CLASSES['Landroid/os/storage/VolumeInfo;'].methods.get('clone()Ljava/lang/Object;'));
+JAVA_CORE_CLASSES['Landroid/os/storage/DiskInfo;'].methods.set(
+  'clone()Landroid/os/storage/DiskInfo;',
+  JAVA_CORE_CLASSES['Landroid/os/storage/DiskInfo;'].methods.get('clone()Ljava/lang/Object;'));
+JAVA_CORE_CLASSES['Landroid/os/storage/VolumeRecord;'].methods.set(
+  'clone()Landroid/os/storage/VolumeRecord;',
+  JAVA_CORE_CLASSES['Landroid/os/storage/VolumeRecord;'].methods.get('clone()Ljava/lang/Object;'));
+
+/* ---- StorageVolume 补全 ---- */
+
+const STORAGE_VOLUME_METHODS = JAVA_CORE_CLASSES['Landroid/os/storage/StorageVolume;'].methods;
+
+STORAGE_VOLUME_METHODS.set(
+  '<init>(Ljava/lang/String;Ljava/io/File;Ljava/io/File;Ljava/lang/String;ZZZZJLandroid/os/UserHandle;Ljava/util/UUID;Ljava/lang/String;Ljava/lang/String;)V',
+  (self, [id, path, internalPath, description, primary, removable, emulated, allowMassStorage,
+    maxFileSize, owner, storageUuid, fsType, fsLabel]) => {
+    self.id = jsString(id);
+    self.path = VIRTUAL_FS.normalize(filePathOf(path) || '/storage/emulated/0');
+    self.internalPath = filePathOf(internalPath) || self.path;
+    self.description = jsString(description);
+    self.primary = !!primary;
+    self.removable = !!removable;
+    self.emulated = !!emulated;
+    self.allowMassStorage = !!allowMassStorage;
+    self.maxFileSize = BigInt(maxFileSize ?? 0);
+    self.owner = owner ?? null;
+    self.storageUuid = storageUuid ?? null;
+    self.uuid = storageUuidText(storageUuid);
+    self.fsType = fsType ?? null;
+    self.fsLabel = fsLabel ?? null;
+  });
+STORAGE_VOLUME_METHODS.set('getId()Ljava/lang/String;', (self) =>
+  self.id ?? (self.emulated ? 'emulated:0' : (self.uuid ?? '')));
+STORAGE_VOLUME_METHODS.set('getInternalPath()Ljava/lang/String;', (self) => self.internalPath ?? self.path ?? '');
+STORAGE_VOLUME_METHODS.set('getDirectory()Ljava/io/File;', (self, _args, vm) => vm.makeFile(self.path ?? '/'));
+STORAGE_VOLUME_METHODS.set('allowMassStorage()Z', (self) => (self.allowMassStorage ? 1 : 0));
+STORAGE_VOLUME_METHODS.set('getMaxFileSize()J', (self) => BigInt(self.maxFileSize ?? 0));
+STORAGE_VOLUME_METHODS.set('getOwner()Landroid/os/UserHandle;', (self) => self.owner ?? null);
+STORAGE_VOLUME_METHODS.set('getStorageUuid()Ljava/util/UUID;', (self, _args, vm) => {
+  const normalized = storageNormalizeUuid(self.storageUuid ?? self.uuid);
+  if (!normalized || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(normalized)) return null;
+  return storageUuidObject(vm, normalized);
+});
+STORAGE_VOLUME_METHODS.set('getMediaStoreVolumeName()Ljava/lang/String;', (self) =>
+  (self.primary ? 'external_primary' : storageNormalizeUuid(self.uuid)));
+STORAGE_VOLUME_METHODS.set('normalizeUuid(Ljava/lang/String;)Ljava/lang/String;', (_self, [uuid]) =>
+  storageNormalizeUuid(uuid));
+STORAGE_VOLUME_METHODS.set('getNormalizedUuid()Ljava/lang/String;', (self) => storageNormalizeUuid(self.uuid));
+STORAGE_VOLUME_METHODS.set('getFatVolumeId()I', (self) => {
+  const raw = self.uuid === null || self.uuid === undefined ? null : String(self.uuid);
+  if (!raw || raw.length !== 9) return -1;
+  try {
+    return Number.parseInt(raw.replace(/-/g, ''), 16) | 0;
+  } catch (_error) {
+    return -1;
+  }
+});
+STORAGE_VOLUME_METHODS.set('getUserLabel()Ljava/lang/String;', (self) => self.userLabel ?? self.fsLabel ?? null);
+STORAGE_VOLUME_METHODS.set('createAccessIntent(Ljava/lang/String;)Landroid/content/Intent;', (self, [directoryName], vm) => {
+  const dir = jsString(directoryName);
+  if (self.primary && dir) return null;
+  const intent = storageIntent(vm, 'android.intent.action.OPEN_EXTERNAL_DIRECTORY');
+  intent.$peer.extras.set(STORAGE_EXTRA_STORAGE_VOLUME, self.$object ?? self);
+  if (dir) intent.$peer.extras.set('android.intent.extra.DIRECTORY_NAME', dir);
+  return intent;
+});
+STORAGE_VOLUME_METHODS.set('createOpenDocumentTreeIntent()Landroid/content/Intent;', (self, _args, vm) => {
+  const intent = storageIntent(vm, 'android.intent.action.OPEN_DOCUMENT_TREE');
+  const name = self.primary ? 'primary' : storageNormalizeUuid(self.uuid);
+  intent.$peer.extras.set('android.intent.extra.INITIAL_URI',
+    storageUri(vm, `content://com.android.externalstorage.documents/root/${name ?? 'primary'}`));
+  return intent;
+});
+STORAGE_VOLUME_METHODS.set('dump()Ljava/lang/String;', (self) => [
+  `StorageVolume{`,
+  `  mId=${self.id ?? ''}`,
+  `  mPath=${self.path ?? ''}`,
+  `  mDescription=${self.description ?? ''}`,
+  `}`,
+].join('\n'));
+STORAGE_VOLUME_METHODS.set('dump(Lcom/android/internal/util/IndentingPrintWriter;)V', (self, [writer], vm) => {
+  try {
+    vm.invokeInterface(writer, 'println', '(Ljava/lang/String;)V', [`StorageVolume{${self.path ?? ''}}`]);
+  } catch (_error) {
+    // 同上。
+  }
+});
+STORAGE_VOLUME_METHODS.set('equals(Ljava/lang/Object;)Z', (self, [other]) => {
+  const peer = other?.$peer ?? other;
+  if (!peer) return self === other ? 1 : 0;
+  return ((peer.id ?? peer.path) === (self.id ?? self.path) ? 1 : 0);
+});
+STORAGE_VOLUME_METHODS.set('hashCode()I', (self) => hashCode(self.id ?? self.path ?? ''));
+STORAGE_VOLUME_METHODS.set('describeContents()I', () => 0);
+STORAGE_VOLUME_METHODS.set('writeToParcel(Landroid/os/Parcel;I)V', (self, [parcel]) => {
+  storageParcelPush(parcel, 'StorageVolume', {
+    fields: {
+      id: self.id ?? null,
+      path: self.path ?? null,
+      internalPath: self.internalPath ?? null,
+      description: self.description ?? null,
+      primary: !!self.primary,
+      removable: !!self.removable,
+      emulated: !!self.emulated,
+      allowMassStorage: !!self.allowMassStorage,
+      maxFileSize: self.maxFileSize ?? 0n,
+      owner: self.owner ?? null,
+      uuid: self.uuid ?? null,
+      fsType: self.fsType ?? null,
+      fsLabel: self.fsLabel ?? null,
+    },
+  });
+});
+STORAGE_VOLUME_METHODS.set('getState()Ljava/lang/String;', (self) => self.state ?? 'mounted');
+STORAGE_VOLUME_METHODS.set('getPath()Ljava/lang/String;', (self) => self.path ?? '');
+STORAGE_VOLUME_METHODS.set('getPathFile()Ljava/io/File;', (self, _args, vm) => vm.makeFile(self.path ?? ''));
+STORAGE_VOLUME_METHODS.set('getUuid()Ljava/lang/String;', (self) => self.uuid ?? null);
+STORAGE_VOLUME_METHODS.set('getDescription()Ljava/lang/String;', (self) => self.description ?? '');
+STORAGE_VOLUME_METHODS.set('getDescription(Landroid/content/Context;)Ljava/lang/String;', (self) => self.description ?? '');
+STORAGE_VOLUME_METHODS.set('isPrimary()Z', (self) => (self.primary ? 1 : 0));
+STORAGE_VOLUME_METHODS.set('isRemovable()Z', (self) => (self.removable ? 1 : 0));
+STORAGE_VOLUME_METHODS.set('isEmulated()Z', (self) => (self.emulated ? 1 : 0));
+
+/* ---- StorageManager 缺失方法补全 ---- */
+
+const STORAGE_MANAGER_STATIC = JAVA_CORE_CLASSES['Landroid/os/storage/StorageManager;'].staticMethods;
+
+STORAGE_MANAGER_METHODS.set('<init>(Landroid/content/Context;Landroid/os/Looper;)V', (self, [context, looper]) => {
+  self.context = context ?? null;
+  self.looper = looper ?? null;
+  storageManagerState(self);
+});
+STORAGE_MANAGER_METHODS.set('registerListener(Landroid/os/storage/StorageEventListener;)V', (self, [listener], vm) => {
+  const model = storageModel(vm);
+  if (listener && !model.listeners.includes(listener)) model.listeners.push(listener);
+});
+STORAGE_MANAGER_METHODS.set('unregisterListener(Landroid/os/storage/StorageEventListener;)V', (self, [listener], vm) => {
+  const model = storageModel(vm);
+  model.listeners = model.listeners.filter((entry) => entry !== listener);
+});
+STORAGE_MANAGER_METHODS.set('enableUsbMassStorage()V', (self, _args, vm) => {
+  const model = storageModel(vm);
+  if (!model.usbMassStorageConnected) return;
+  model.massStorageEnabled = true;
+  for (const listener of [...model.listeners]) {
+    try {
+      vm.invokeInterface(listener, 'onUsbMassStorageConnectionChanged', '(Z)V', [true]);
+    } catch (_error) {
+      // 同上。
+    }
+  }
+});
+STORAGE_MANAGER_METHODS.set('disableUsbMassStorage()V', (self, _args, vm) => {
+  storageModel(vm).massStorageEnabled = false;
+});
+STORAGE_MANAGER_METHODS.set('isUsbMassStorageConnected()Z', (self, _args, vm) =>
+  (storageModel(vm).usbMassStorageConnected ? 1 : 0));
+STORAGE_MANAGER_METHODS.set('isUsbMassStorageEnabled()Z', (self, _args, vm) =>
+  (storageModel(vm).massStorageEnabled ? 1 : 0));
+STORAGE_MANAGER_METHODS.set('getManageSpaceActivityIntent(Ljava/lang/String;I)Landroid/app/PendingIntent;',
+  (_self, [packageName, requestCode], vm) => {
+    const application = storageManifestApplication(vm);
+    const manageSpace = storageManifestText(application, 'manageSpaceActivity');
+    if (!manageSpace) return null;
+    const intent = storageIntent(vm, 'android.os.storage.action.MANAGE_STORAGE');
+    intent.$peer.packageName = jsString(packageName) || vm.packageName || '';
+    intent.$peer.flags = 0x10000000;
+    const pending = vm.allocateRawObject('Landroid/app/PendingIntent;');
+    pending.$peer = { vm, intent, requestCode: requestCode | 0, flags: 0, type: 'activity' };
+    return pending;
+  });
+STORAGE_MANAGER_METHODS.set('getDisks()Ljava/util/List;', (_self, _args, vm) =>
+  makeList(vm, [...storageModel(vm).disks.values()]));
+STORAGE_MANAGER_METHODS.set('findDiskById(Ljava/lang/String;)Landroid/os/storage/DiskInfo;', (_self, [id], vm) =>
+  storageModel(vm).disks.get(jsString(id)) ?? null);
+STORAGE_MANAGER_METHODS.set('findVolumeById(Ljava/lang/String;)Landroid/os/storage/VolumeInfo;', (_self, [id], vm) =>
+  storageVolumeById(vm, jsString(id)));
+STORAGE_MANAGER_METHODS.set('findVolumeByUuid(Ljava/lang/String;)Landroid/os/storage/VolumeInfo;', (_self, [uuid], vm) => {
+  const wanted = storageNormalizeUuid(uuid);
+  if (wanted === null) return null;
+  for (const volume of storageModel(vm).volumes.values()) {
+    if (storageNormalizeUuid(volume.$peer.fsUuid) === wanted) return volume;
+  }
+  return null;
+});
+STORAGE_MANAGER_METHODS.set('findRecordByUuid(Ljava/lang/String;)Landroid/os/storage/VolumeRecord;', (_self, [uuid], vm) => {
+  const wanted = storageNormalizeUuid(uuid);
+  if (wanted === null) return null;
+  for (const record of storageModel(vm).records.values()) {
+    if (storageNormalizeUuid(record.$peer.fsUuid) === wanted) return record;
+  }
+  return null;
+});
+STORAGE_MANAGER_METHODS.set('findPrivateForEmulated(Landroid/os/storage/VolumeInfo;)Landroid/os/storage/VolumeInfo;',
+  (_self, [volume], vm) => {
+    const peer = volume?.$peer ?? volume;
+    if (!peer) return null;
+    if ((peer.type | 0) === STORAGE_VOLUME_TYPE.PRIVATE) return volume;
+    if ((peer.type | 0) !== STORAGE_VOLUME_TYPE.EMULATED) return null;
+    const disk = peer.disk?.$peer ?? peer.disk;
+    if (!disk) return null;
+    return (disk.flags & STORAGE_DISK_FLAGS.DEFAULT_PRIMARY) !== 0 ? storageVolumeById(vm, 'private') : null;
+  });
+STORAGE_MANAGER_METHODS.set('findEmulatedForPrivate(Landroid/os/storage/VolumeInfo;)Landroid/os/storage/VolumeInfo;',
+  (_self, [volume], vm) => {
+    const peer = volume?.$peer ?? volume;
+    if (!peer) return null;
+    if ((peer.type | 0) === STORAGE_VOLUME_TYPE.EMULATED) return volume;
+    if ((peer.type | 0) !== STORAGE_VOLUME_TYPE.PRIVATE) return null;
+    const disk = peer.disk?.$peer ?? peer.disk;
+    if (!disk) return null;
+    return (disk.flags & STORAGE_DISK_FLAGS.DEFAULT_PRIMARY) !== 0 ? storageVolumeById(vm, 'emulated') : null;
+  });
+STORAGE_MANAGER_METHODS.set('findVolumeByQualifiedUuid(Ljava/lang/String;)Landroid/os/storage/VolumeInfo;',
+  (_self, [uuid], vm) => {
+    const text = jsString(uuid);
+    if (text === 'private') return storageVolumeById(vm, 'private');
+    if (text === 'primary_physical') return storageVolumeById(vm, 'emulated');
+    return STORAGE_MANAGER_METHODS.get('findVolumeByUuid(Ljava/lang/String;)Landroid/os/storage/VolumeInfo;')(null, [uuid], vm);
+  });
+STORAGE_MANAGER_METHODS.set('findPathForUuid(Ljava/lang/String;)Ljava/io/File;', (_self, [uuid], vm) => {
+  const text = jsString(uuid);
+  let volume = null;
+  if (text === 'private') volume = storageVolumeById(vm, 'private');
+  else if (text === 'primary_physical') volume = storageVolumeById(vm, 'emulated');
+  else volume = STORAGE_MANAGER_METHODS.get('findVolumeByUuid(Ljava/lang/String;)Landroid/os/storage/VolumeInfo;')(null, [uuid], vm);
+  if (!volume?.$peer?.path) {
+    vm.throwException('Ljava/io/FileNotFoundException;', text);
+  }
+  return vm.makeFile(volume.$peer.path);
+});
+STORAGE_MANAGER_METHODS.set('getVolumes()Ljava/util/List;', (_self, _args, vm) =>
+  makeList(vm, [...storageModel(vm).volumes.values()]));
+STORAGE_MANAGER_METHODS.set('getWritablePrivateVolumes()Ljava/util/List;', (_self, _args, vm) => {
+  const items = [...storageModel(vm).volumes.values()].filter((volume) =>
+    (volume.$peer.type | 0) === STORAGE_VOLUME_TYPE.PRIVATE
+    && (volume.$peer.state | 0) === STORAGE_VOLUME_STATE.MOUNTED);
+  return makeList(vm, items);
+});
+STORAGE_MANAGER_METHODS.set('getVolumeRecords()Ljava/util/List;', (_self, _args, vm) =>
+  makeList(vm, [...storageModel(vm).records.values()]));
+STORAGE_MANAGER_METHODS.set('getBestVolumeDescription(Landroid/os/storage/VolumeInfo;)Ljava/lang/String;',
+  (_self, [volume], vm) => {
+    const peer = volume?.$peer ?? volume;
+    if (!peer) return null;
+    if (peer.fsLabel) return peer.fsLabel;
+    const record = STORAGE_MANAGER_METHODS.get('findRecordByUuid(Ljava/lang/String;)Landroid/os/storage/VolumeRecord;')(null, [peer.fsUuid], vm);
+    if (record?.$peer?.nickname) return record.$peer.nickname;
+    if (peer.id === 'private' || String(peer.id ?? '').startsWith('emulated')) return 'Internal shared storage';
+    const disk = peer.disk?.$peer ?? peer.disk;
+    return disk ? storageDiskDescription(disk) : null;
+  });
+STORAGE_MANAGER_METHODS.set('getPrimaryPhysicalVolume()Landroid/os/storage/VolumeInfo;', (_self, _args, vm) => {
+  for (const volume of storageModel(vm).volumes.values()) {
+    if ((volume.$peer.type | 0) === STORAGE_VOLUME_TYPE.PUBLIC && (volume.$peer.mountFlags & 1) !== 0) return volume;
+  }
+  return null;
+});
+STORAGE_MANAGER_METHODS.set('mount(Ljava/lang/String;)V', (self, [id], vm) => {
+  const volume = storageVolumeById(vm, jsString(id));
+  if (!volume) vm.throwException('Ljava/lang/IllegalArgumentException;', `Unknown volume ${jsString(id)}`);
+  storageSetVolumeState(vm, self, volume, STORAGE_VOLUME_STATE.MOUNTED);
+});
+STORAGE_MANAGER_METHODS.set('unmount(Ljava/lang/String;)V', (self, [id], vm) => {
+  const volume = storageVolumeById(vm, jsString(id));
+  if (!volume) vm.throwException('Ljava/lang/IllegalArgumentException;', `Unknown volume ${jsString(id)}`);
+  storageSetVolumeState(vm, self, volume, STORAGE_VOLUME_STATE.UNMOUNTED);
+});
+STORAGE_MANAGER_METHODS.set('format(Ljava/lang/String;)V', (self, [id], vm) => {
+  const volume = storageVolumeById(vm, jsString(id));
+  if (!volume) vm.throwException('Ljava/lang/IllegalArgumentException;', `Unknown volume ${jsString(id)}`);
+  storageSetVolumeState(vm, self, volume, STORAGE_VOLUME_STATE.FORMATTING);
+  storageSetVolumeState(vm, self, volume, STORAGE_VOLUME_STATE.MOUNTED);
+});
+STORAGE_MANAGER_METHODS.set('benchmark(Ljava/lang/String;)J', (_self, [id], vm) => {
+  const volume = storageVolumeById(vm, jsString(id));
+  const disk = volume?.$peer?.disk?.$peer ?? volume?.$peer?.disk;
+  return (disk && (disk.flags & STORAGE_DISK_FLAGS.SD) ? 268435456n : 536870912n);
+});
+STORAGE_MANAGER_METHODS.set('benchmark(Ljava/lang/String;Landroid/os/IVoldTaskListener;)V', (_self, [id, listener], vm) => {
+  const volume = storageVolumeById(vm, jsString(id));
+  const disk = volume?.$peer?.disk?.$peer ?? volume?.$peer?.disk;
+  const speed = disk && (disk.flags & STORAGE_DISK_FLAGS.SD) ? 268435456n : 536870912n;
+  const bundle = vm.allocateRawObject('Landroid/os/Bundle;');
+  bundle.$peer = { vm, map: new Map([['bytes', speed], ['latency', 12]]) };
+  try {
+    vm.invokeInterface(listener, 'onStatus', '(ILandroid/os/Bundle;)V', [0, bundle]);
+    vm.invokeInterface(listener, 'onFinished', '(ILandroid/os/Bundle;)V', [0, bundle]);
+  } catch (_error) {
+    // 监听器异常不影响基准测试结果。
+  }
+});
+STORAGE_MANAGER_METHODS.set('partitionPublic(Ljava/lang/String;)V', (_self, [diskId], vm) => {
+  const disk = storageModel(vm).disks.get(jsString(diskId));
+  if (!disk) vm.throwException('Ljava/lang/IllegalArgumentException;', `Unknown disk ${jsString(diskId)}`);
+  disk.$peer.volumeCount = 1;
+  for (const listener of [...storageModel(vm).listeners]) {
+    try {
+      vm.invokeInterface(listener, 'onDiskScanned', '(Landroid/os/storage/DiskInfo;I)V', [disk, 1]);
+    } catch (_error) {
+      // 同上。
+    }
+  }
+});
+STORAGE_MANAGER_METHODS.set('partitionPrivate(Ljava/lang/String;)V', (_self, [diskId], vm) => {
+  const disk = storageModel(vm).disks.get(jsString(diskId));
+  if (!disk) vm.throwException('Ljava/lang/IllegalArgumentException;', `Unknown disk ${jsString(diskId)}`);
+  disk.$peer.volumeCount = 1;
+});
+STORAGE_MANAGER_METHODS.set('partitionMixed(Ljava/lang/String;I)V', (self, [diskId], vm) => {
+  STORAGE_MANAGER_METHODS.get('partitionPublic(Ljava/lang/String;)V')(self, [diskId], vm);
+  const disk = storageModel(vm).disks.get(jsString(diskId));
+  if (disk) disk.$peer.volumeCount = 2;
+});
+STORAGE_MANAGER_METHODS.set('wipeAdoptableDisks()V', (self, _args, vm) => {
+  const model = storageModel(vm);
+  for (const disk of [...model.disks.values()]) {
+    if ((disk.$peer.flags & STORAGE_DISK_FLAGS.ADOPTABLE) === 0) continue;
+    for (const [id, volume] of [...model.volumes.entries()]) {
+      const volumeDisk = volume.$peer.disk?.$peer ?? volume.$peer.disk;
+      if (volumeDisk !== disk.$peer && volumeDisk !== disk) continue;
+      if ((volume.$peer.type | 0) !== STORAGE_VOLUME_TYPE.PUBLIC) continue;
+      storageSetVolumeState(vm, self, volume, STORAGE_VOLUME_STATE.REMOVED);
+      model.volumes.delete(id);
+      if (volume.$peer.fsUuid) model.records.delete(storageNormalizeUuid(volume.$peer.fsUuid));
+    }
+    disk.$peer.volumeCount = 0;
+    for (const listener of [...model.listeners]) {
+      try {
+        vm.invokeInterface(listener, 'onDiskDestroyed', '(Landroid/os/storage/DiskInfo;)V', [disk]);
+      } catch (_error) {
+        // 同上。
+      }
+    }
+  }
+});
+STORAGE_MANAGER_METHODS.set('setVolumeNickname(Ljava/lang/String;Ljava/lang/String;)V', (_self, [fsUuid, nickname], vm) => {
+  const record = STORAGE_MANAGER_METHODS.get('findRecordByUuid(Ljava/lang/String;)Landroid/os/storage/VolumeRecord;')(null, [fsUuid], vm);
+  if (!record) return;
+  record.$peer.nickname = nickname === null || nickname === undefined ? null : jsString(nickname);
+  for (const listener of [...storageModel(vm).listeners]) {
+    try {
+      vm.invokeInterface(listener, 'onVolumeRecordChanged', '(Landroid/os/storage/VolumeRecord;)V', [record]);
+    } catch (_error) {
+      // 同上。
+    }
+  }
+});
+STORAGE_MANAGER_METHODS.set('setVolumeInited(Ljava/lang/String;Z)V', (_self, [fsUuid, inited], vm) => {
+  const record = STORAGE_MANAGER_METHODS.get('findRecordByUuid(Ljava/lang/String;)Landroid/os/storage/VolumeRecord;')(null, [fsUuid], vm);
+  if (!record) return;
+  record.$peer.userFlags = inited ? ((record.$peer.userFlags | 0) | 1) : ((record.$peer.userFlags | 0) & ~1);
+});
+STORAGE_MANAGER_METHODS.set('setVolumeSnoozed(Ljava/lang/String;Z)V', (_self, [fsUuid, snoozed], vm) => {
+  const record = STORAGE_MANAGER_METHODS.get('findRecordByUuid(Ljava/lang/String;)Landroid/os/storage/VolumeRecord;')(null, [fsUuid], vm);
+  if (!record) return;
+  record.$peer.userFlags = snoozed ? ((record.$peer.userFlags | 0) | 2) : ((record.$peer.userFlags | 0) & ~2);
+});
+STORAGE_MANAGER_METHODS.set('forgetVolume(Ljava/lang/String;)V', (_self, [fsUuid], vm) => {
+  const model = storageModel(vm);
+  const normalized = storageNormalizeUuid(fsUuid);
+  if (normalized === null) return;
+  model.records.delete(normalized);
+  for (const [id, volume] of [...model.volumes.entries()]) {
+    if (storageNormalizeUuid(volume.$peer.fsUuid) === normalized) model.volumes.delete(id);
+  }
+  for (const listener of [...model.listeners]) {
+    try {
+      vm.invokeInterface(listener, 'onVolumeForgotten', '(Ljava/lang/String;)V', [normalized]);
+    } catch (_error) {
+      // 同上。
+    }
+  }
+});
+STORAGE_MANAGER_METHODS.set('getPrimaryStorageUuid()Ljava/lang/String;', (_self, _args, vm) =>
+  storageModel(vm).primaryStorageUuid);
+STORAGE_MANAGER_METHODS.set('setPrimaryStorageUuid(Ljava/lang/String;Landroid/content/pm/IPackageMoveObserver;)V',
+  (_self, [uuid, observer], vm) => {
+    storageModel(vm).primaryStorageUuid = uuid === null || uuid === undefined ? 'primary_physical' : jsString(uuid);
+    if (!observer) return;
+    try {
+      vm.invokeInterface(observer, 'onStatusChanged', '(IIJ)V', [0, 0, 0n]);
+    } catch (_error) {
+      // 观察者异常不影响持久化结果。
+    }
+  });
+STORAGE_MANAGER_METHODS.set('getPrimaryStorageSize()J', (_self, _args, vm) =>
+  BigInt(storageCapacityForPath('/storage/emulated/0').totalBytes));
+STORAGE_MANAGER_METHODS.set('mkdirs(Ljava/io/File;)V', (_self, [file]) => {
+  VIRTUAL_FS.mkdirs(filePathOf(file) || '/');
+});
+STORAGE_MANAGER_METHODS.set('getPrimaryVolume()Landroid/os/storage/StorageVolume;', (_self, _args, vm) => {
+  const volumes = STORAGE_MANAGER_METHODS.get('getVolumeList()[Landroid/os/storage/StorageVolume;')(null, [], vm);
+  return STORAGE_MANAGER_METHODS.get('getPrimaryVolume([Landroid/os/storage/StorageVolume;)Landroid/os/storage/StorageVolume;')(
+    null, [volumes], vm);
+});
+STORAGE_MANAGER_METHODS.set('getStorageBytesUntilLow(Ljava/io/File;)J', (_self, [file]) => {
+  const path = filePathOf(file) || '/';
+  const available = storageCapacityForPath(path).availableBytes;
+  return BigInt(Math.max(0, available - storageLowBytesForPath(path)));
+});
+STORAGE_MANAGER_METHODS.set('getStorageLowBytes(Ljava/io/File;)J', (_self, [file]) =>
+  BigInt(storageLowBytesForPath(filePathOf(file) || '/')));
+STORAGE_MANAGER_METHODS.set('getStorageCacheBytes(Ljava/io/File;I)J', () => BigInt(5 * 1024 * 1024 * 1024));
+STORAGE_MANAGER_METHODS.set('getStorageFullBytes(Ljava/io/File;)J', () => BigInt(1024 * 1024));
+STORAGE_MANAGER_METHODS.set('createUserKey(IIZ)V', (_self, [userId], vm) => {
+  storageModel(vm).userKeys.set(userId | 0, { unlocked: false, prepared: false, ephemeral: false });
+});
+STORAGE_MANAGER_METHODS.set('destroyUserKey(I)V', (_self, [userId], vm) => {
+  storageModel(vm).userKeys.delete(userId | 0);
+});
+STORAGE_MANAGER_METHODS.set('unlockUserKey(II[B[B)V', (_self, [userId], vm) => {
+  const model = storageModel(vm);
+  const entry = model.userKeys.get(userId | 0) ?? { unlocked: false, prepared: false, ephemeral: false };
+  entry.unlocked = true;
+  model.userKeys.set(userId | 0, entry);
+});
+STORAGE_MANAGER_METHODS.set('lockUserKey(I)V', (_self, [userId], vm) => {
+  const model = storageModel(vm);
+  const entry = model.userKeys.get(userId | 0);
+  if (entry) entry.unlocked = false;
+});
+STORAGE_MANAGER_METHODS.set('prepareUserStorage(Ljava/lang/String;III)V', (_self, [uuid, userId], vm) => {
+  const model = storageModel(vm);
+  const entry = model.userKeys.get(userId | 0) ?? { unlocked: false, prepared: false, ephemeral: false };
+  entry.prepared = true;
+  entry.uuid = jsString(uuid);
+  model.userKeys.set(userId | 0, entry);
+});
+STORAGE_MANAGER_METHODS.set('destroyUserStorage(Ljava/lang/String;II)V', (_self, [_uuid, userId], vm) => {
+  const entry = storageModel(vm).userKeys.get(userId | 0);
+  if (entry) entry.prepared = false;
+});
+STORAGE_MANAGER_METHODS.set('translateAppToSystem(Ljava/io/File;II)Ljava/io/File;', (_self, [file], vm) =>
+  vm.makeFile(storageTranslateAppToSystem(filePathOf(file) || '/')));
+STORAGE_MANAGER_METHODS.set('translateSystemToApp(Ljava/io/File;II)Ljava/io/File;', (_self, [file], vm) =>
+  vm.makeFile(storageTranslateSystemToApp(filePathOf(file) || '/')));
+STORAGE_MANAGER_METHODS.set('checkPermissionReadAudio(ZIILjava/lang/String;Ljava/lang/String;)Z',
+  (_self, [_checkOp, pid, uid, _pkg, permission]) => (storagePermissionGranted(jsString(permission), pid, uid) ? 1 : 0));
+STORAGE_MANAGER_METHODS.set('checkPermissionWriteAudio(ZIILjava/lang/String;Ljava/lang/String;)Z',
+  (_self, [_checkOp, pid, uid, _pkg, permission]) => (storagePermissionGranted(jsString(permission), pid, uid) ? 1 : 0));
+STORAGE_MANAGER_METHODS.set('checkPermissionReadVideo(ZIILjava/lang/String;Ljava/lang/String;)Z',
+  (_self, [_checkOp, pid, uid, _pkg, permission]) => (storagePermissionGranted(jsString(permission), pid, uid) ? 1 : 0));
+STORAGE_MANAGER_METHODS.set('checkPermissionWriteVideo(ZIILjava/lang/String;Ljava/lang/String;)Z',
+  (_self, [_checkOp, pid, uid, _pkg, permission]) => (storagePermissionGranted(jsString(permission), pid, uid) ? 1 : 0));
+STORAGE_MANAGER_METHODS.set('checkPermissionReadImages(ZIILjava/lang/String;Ljava/lang/String;)Z',
+  (_self, [_checkOp, pid, uid, _pkg, permission]) => (storagePermissionGranted(jsString(permission), pid, uid) ? 1 : 0));
+STORAGE_MANAGER_METHODS.set('checkPermissionWriteImages(ZIILjava/lang/String;Ljava/lang/String;)Z',
+  (_self, [_checkOp, pid, uid, _pkg, permission]) => (storagePermissionGranted(jsString(permission), pid, uid) ? 1 : 0));
+STORAGE_MANAGER_METHODS.set(
+  'openProxyFileDescriptor(ILandroid/os/ProxyFileDescriptorCallback;Landroid/os/Handler;Ljava/util/concurrent/ThreadFactory;)Landroid/os/ParcelFileDescriptor;',
+  (_self, [mode, callback, handler], vm) => {
+    const model = storageModel(vm);
+    const id = (model.proxyMountId | 0) + 1;
+    model.proxyMountId = id;
+    const descriptor = vm.allocateRawObject('Landroid/os/ParcelFileDescriptor;');
+    descriptor.$peer = { vm, fd: id, mode: mode | 0, callback: callback ?? null, handler: handler ?? null };
+    model.proxyMounts.set(id, descriptor);
+    return descriptor;
+  });
+STORAGE_MANAGER_METHODS.set(
+  'openProxyFileDescriptor(ILandroid/os/ProxyFileDescriptorCallback;)Landroid/os/ParcelFileDescriptor;',
+  (self, [mode, callback], vm) => STORAGE_MANAGER_METHODS.get(
+    'openProxyFileDescriptor(ILandroid/os/ProxyFileDescriptorCallback;Landroid/os/Handler;Ljava/util/concurrent/ThreadFactory;)Landroid/os/ParcelFileDescriptor;')(
+    self, [mode, callback, null, null], vm));
+STORAGE_MANAGER_METHODS.set('getProxyFileDescriptorMountPointId()I', (_self, _args, vm) =>
+  (storageModel(vm).proxyMountId | 0) > 0 ? storageModel(vm).proxyMountId : -1);
+STORAGE_MANAGER_METHODS.set('getAllocatableBytes(Ljava/util/UUID;I)J', (self, [uuid], vm) => {
+  const quota = storageQuotaBytes(self);
+  const usage = storageCacheUsage();
+  let allocated = 0;
+  for (const bytes of storageManagerState(self).allocatedBytes.values()) allocated += bytes;
+  return BigInt(Math.max(0, quota - usage - allocated));
+});
+STORAGE_MANAGER_METHODS.set('allocateBytes(Ljava/util/UUID;JI)V', (self, [uuid, bytes], vm) => {
+  STORAGE_MANAGER_METHODS.get('allocateBytes(Ljava/util/UUID;J)V')(self, [uuid, bytes], vm);
+});
+STORAGE_MANAGER_METHODS.set('getExternalStorageMountMode(ILjava/lang/String;)I', (_self, _args, vm) =>
+  (storageManifestBoolean(storageManifestApplication(vm), 'requestLegacyExternalStorage') ? 3 : 1));
+STORAGE_MANAGER_METHODS.set('allocateBytes(Ljava/io/FileDescriptor;JI)V', (self, [fd, bytes], vm) => {
+  STORAGE_MANAGER_METHODS.get('allocateBytes(Ljava/io/FileDescriptor;J)V')(self, [fd, bytes], vm);
+});
+STORAGE_MANAGER_METHODS.set('updateExternalStorageFileQuotaType(Ljava/io/File;I)V', (_self, [file, quotaType], vm) => {
+  storageModel(vm).quotaTypes.set(VIRTUAL_FS.normalize(filePathOf(file) || '/'), toInt(quotaType));
+});
+STORAGE_MANAGER_METHODS.set('fixupAppDir(Ljava/io/File;)V', (_self, [file]) => {
+  VIRTUAL_FS.mkdirs(filePathOf(file) || '/');
+});
+STORAGE_MANAGER_METHODS.set('notifyAppIoBlocked(Ljava/util/UUID;III)V', (_self, [uuid, uid, code, reason], vm) => {
+  const key = `${storageUuidText(uuid) ?? 'default'}:${uid | 0}:${code | 0}`;
+  storageModel(vm).blockedIo.set(key, reason | 0);
+});
+STORAGE_MANAGER_METHODS.set('notifyAppIoResumed(Ljava/util/UUID;III)V', (_self, [uuid, uid, code], vm) => {
+  const key = `${storageUuidText(uuid) ?? 'default'}:${uid | 0}:${code | 0}`;
+  storageModel(vm).blockedIo.delete(key);
+});
+STORAGE_MANAGER_METHODS.set('isAppIoBlocked(Ljava/util/UUID;III)Z', (_self, [uuid, uid, code], vm) => {
+  const key = `${storageUuidText(uuid) ?? 'default'}:${uid | 0}:${code | 0}`;
+  return storageModel(vm).blockedIo.has(key) ? 1 : 0;
+});
+
+STORAGE_MANAGER_STATIC.set('from(Landroid/content/Context;)Landroid/os/storage/StorageManager;', (_self, _args, vm) =>
+  vm.getSystemService('storage'));
+STORAGE_MANAGER_STATIC.set('isUserKeyUnlocked(I)Z', (_self, [userId], vm) =>
+  (storageModel(vm).userKeys.get(userId | 0)?.unlocked ? 1 : 0));
+// Android 12 模拟设备使用基于文件的加密（FBE），卷在启动后保持已加密状态。
+STORAGE_MANAGER_STATIC.set('isEncryptable()Z', () => 1);
+STORAGE_MANAGER_STATIC.set('isEncrypted()Z', () => 1);
+STORAGE_MANAGER_STATIC.set('isFileEncryptedNativeOnly()Z', () => 0);
+STORAGE_MANAGER_STATIC.set('isBlockEncrypted()Z', () => 1);
+STORAGE_MANAGER_STATIC.set('isNonDefaultBlockEncrypted()Z', () => 0);
+STORAGE_MANAGER_STATIC.set('isBlockEncrypting()Z', () => 0);
+STORAGE_MANAGER_STATIC.set('inCryptKeeperBounce()Z', () => 0);
+STORAGE_MANAGER_STATIC.set('isFileEncryptedEmulatedOnly()Z', () => 0);
+STORAGE_MANAGER_STATIC.set('isFileEncryptedNativeOrEmulated()Z', () => 1);
+// 内建存储没有可 adopted 的物理磁盘，也未启用虚拟磁盘隔离。
+STORAGE_MANAGER_STATIC.set('hasAdoptable()Z', () => 0);
+STORAGE_MANAGER_STATIC.set('hasIsolatedStorage()Z', () => 0);
+STORAGE_MANAGER_STATIC.set('maybeTranslateEmulatedPathToInternal(Ljava/io/File;)Ljava/io/File;', (_self, [file], vm) =>
+  vm.makeFile(translateEmulatedPath(filePathOf(file) || '/')));
+STORAGE_MANAGER_STATIC.set(
+  'checkPermissionAndAppOp(Landroid/content/Context;ZIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;I)Z',
+  (_self, [_context, _checkOp, pid, uid, _pkg, permission]) =>
+    (storagePermissionGranted(jsString(permission), pid, uid) ? 1 : 0));
+STORAGE_MANAGER_STATIC.set(
+  'checkPermissionAndCheckOp(Landroid/content/Context;ZIILjava/lang/String;Ljava/lang/String;I)Z',
+  (_self, [_context, _checkOp, pid, uid, _pkg, permission]) =>
+    (storagePermissionGranted(jsString(permission), pid, uid) ? 1 : 0));
+STORAGE_MANAGER_STATIC.set('convert(Ljava/lang/String;)Ljava/util/UUID;', (_self, [uuid], vm) => {
+  const text = storageUuidText(uuid);
+  if (text === null) return storageUuidObject(vm, STORAGE_UUID_DEFAULT_TEXT);
+  if (text === 'primary_physical') return storageUuidObject(vm, STORAGE_UUID_PRIMARY_PHYSICAL_TEXT);
+  if (text === 'system') return storageUuidObject(vm, STORAGE_UUID_SYSTEM_TEXT);
+  if (text.length === 9 && text.charAt(4) === '-') {
+    return storageUuidObject(vm, `fafafafa-fafa-5afa-8afa-fafa${text.replace(/-/g, '')}`);
+  }
+  return storageUuidObject(vm, text);
+});
+STORAGE_MANAGER_STATIC.set('convert(Ljava/util/UUID;)Ljava/lang/String;', (_self, [uuid]) => {
+  const text = storageNormalizeUuid(uuid);
+  if (text === null) return null;
+  if (text === STORAGE_UUID_DEFAULT_TEXT) return null;
+  if (text === STORAGE_UUID_PRIMARY_PHYSICAL_TEXT) return 'primary_physical';
+  if (text === STORAGE_UUID_SYSTEM_TEXT) return 'system';
+  const prefix = 'fafafafa-fafa-5afa-8afa-fafa';
+  if (text.startsWith(prefix)) {
+    const tail = text.slice(prefix.length).toUpperCase();
+    return `${tail.slice(0, 4)}-${tail.slice(4)}`;
+  }
+  return text;
+});
+STORAGE_MANAGER_STATIC.set('getStorageVolume(Ljava/io/File;I)Landroid/os/storage/StorageVolume;', (_self, [file], vm) => {
+  const target = VIRTUAL_FS.normalize(filePathOf(file) || '/');
+  const volume = storageVolumeForPath(vm, target);
+  if (volume) return storageVolumeFromInfo(vm, volume);
+  if (target === '/data' || target.startsWith('/data/')) return storageVolumeFromInfo(vm, storageVolumeById(vm, 'private'));
+  return null;
+});
+STORAGE_MANAGER_STATIC.set('getVolumeList(II)[Landroid/os/storage/StorageVolume;', (_self, _args, vm) => {
+  const paths = storageVolumePaths();
+  const array = vm.newArray('[Landroid/os/storage/StorageVolume;', paths.length, null);
+  paths.forEach((path, index) => {
+    array.$data[index] = volumeForStoragePath(vm, path, { primary: index === 0 });
+  });
+  return array;
+});
+STORAGE_MANAGER_STATIC.set('getPrimaryVolume([Landroid/os/storage/StorageVolume;)Landroid/os/storage/StorageVolume;',
+  (_self, [volumes]) => {
+    const items = Array.isArray(volumes?.$data) ? volumes.$data : [];
+    for (const volume of items) {
+      if (volume?.$peer?.primary) return volume;
+    }
+    return null;
+  });
+STORAGE_MANAGER_STATIC.set('getPrimaryStoragePathAndSize()Landroid/util/Pair;', (_self, _args, vm) => {
+  const pair = vm.allocateRawObject('Landroid/util/Pair;');
+  pair.$peer = {
+    first: '/storage/emulated/0',
+    second: BigInt(storageCapacityForPath('/storage/emulated/0').totalBytes),
+  };
+  return pair;
+});
+
+/* StorageManager 公开常量：与 android-all 12 的取值保持一致。 */
+const STORAGE_MANAGER_CONSTANTS = {
+  'PROP_PRIMARY_PHYSICAL:Ljava/lang/String;': 'ro.vold.primary_physical',
+  'PROP_HAS_ADOPTABLE:Ljava/lang/String;': 'vold.has_adoptable',
+  'PROP_HAS_RESERVED:Ljava/lang/String;': 'vold.has_reserved',
+  'PROP_ADOPTABLE:Ljava/lang/String;': 'persist.sys.adoptable',
+  'PROP_EMULATE_FBE:Ljava/lang/String;': 'persist.sys.emulate_fbe',
+  'PROP_SDCARDFS:Ljava/lang/String;': 'persist.sys.sdcardfs',
+  'PROP_VIRTUAL_DISK:Ljava/lang/String;': 'persist.sys.virtual_disk',
+  'PROP_FORCED_SCOPED_STORAGE_WHITELIST:Ljava/lang/String;': 'forced_scoped_storage_whitelist',
+  'UUID_PRIVATE_INTERNAL:Ljava/lang/String;': null,
+  'UUID_PRIMARY_PHYSICAL:Ljava/lang/String;': 'primary_physical',
+  'UUID_SYSTEM:Ljava/lang/String;': 'system',
+  'UUID_DEFAULT:Ljava/util/UUID;': { lazy: (vm) => storageUuidObject(vm, STORAGE_UUID_DEFAULT_TEXT) },
+  'UUID_PRIMARY_PHYSICAL_:Ljava/util/UUID;': { lazy: (vm) => storageUuidObject(vm, STORAGE_UUID_PRIMARY_PHYSICAL_TEXT) },
+  'UUID_SYSTEM_:Ljava/util/UUID;': { lazy: (vm) => storageUuidObject(vm, STORAGE_UUID_SYSTEM_TEXT) },
+  'ACTION_MANAGE_STORAGE:Ljava/lang/String;': 'android.os.storage.action.MANAGE_STORAGE',
+  'ACTION_CLEAR_APP_CACHE:Ljava/lang/String;': 'android.os.storage.action.CLEAR_APP_CACHE',
+  'EXTRA_UUID:Ljava/lang/String;': 'android.os.storage.extra.UUID',
+  'EXTRA_REQUESTED_BYTES:Ljava/lang/String;': 'android.os.storage.extra.REQUESTED_BYTES',
+  'DEBUG_ADOPTABLE_FORCE_ON:I': 1,
+  'DEBUG_ADOPTABLE_FORCE_OFF:I': 2,
+  'DEBUG_EMULATE_FBE:I': 4,
+  'DEBUG_SDCARDFS_FORCE_ON:I': 8,
+  'DEBUG_SDCARDFS_FORCE_OFF:I': 16,
+  'DEBUG_VIRTUAL_DISK:I': 32,
+  'FLAG_STORAGE_DE:I': 1,
+  'FLAG_STORAGE_CE:I': 2,
+  'FLAG_STORAGE_EXTERNAL:I': 4,
+  'FLAG_FOR_WRITE:I': 256,
+  'FLAG_REAL_STATE:I': 512,
+  'FLAG_INCLUDE_INVISIBLE:I': 1024,
+  'FLAG_INCLUDE_RECENT:I': 2048,
+  'FSTRIM_FLAG_DEEP:I': 1,
+  'ENCRYPTION_STATE_NONE:I': 1,
+  'ENCRYPTION_STATE_OK:I': 0,
+  'ENCRYPTION_STATE_ERROR_UNKNOWN:I': -1,
+  'ENCRYPTION_STATE_ERROR_INCOMPLETE:I': -2,
+  'ENCRYPTION_STATE_ERROR_INCONSISTENT:I': -3,
+  'ENCRYPTION_STATE_ERROR_CORRUPT:I': -4,
+  'MOUNT_MODE_EXTERNAL_NONE:I': 0,
+  'MOUNT_MODE_EXTERNAL_DEFAULT:I': 1,
+  'MOUNT_MODE_EXTERNAL_INSTALLER:I': 2,
+  'MOUNT_MODE_EXTERNAL_PASS_THROUGH:I': 3,
+  'MOUNT_MODE_EXTERNAL_ANDROID_WRITABLE:I': 4,
+  'FLAG_ALLOCATE_AGGRESSIVE:I': 1,
+  'FLAG_ALLOCATE_DEFY_ALL_RESERVED:I': 2,
+  'FLAG_ALLOCATE_DEFY_HALF_RESERVED:I': 4,
+  'FLAG_ALLOCATE_NON_CACHE_ONLY:I': 8,
+  'FLAG_ALLOCATE_CACHE_ONLY:I': 16,
+  'PROJECT_ID_EXT_DEFAULT:I': 1000,
+  'PROJECT_ID_EXT_MEDIA_AUDIO:I': 1001,
+  'PROJECT_ID_EXT_MEDIA_VIDEO:I': 1002,
+  'PROJECT_ID_EXT_MEDIA_IMAGE:I': 1003,
+  'QUOTA_TYPE_MEDIA_NONE:I': 0,
+  'QUOTA_TYPE_MEDIA_IMAGE:I': 1,
+  'QUOTA_TYPE_MEDIA_AUDIO:I': 2,
+  'QUOTA_TYPE_MEDIA_VIDEO:I': 3,
+  'APP_IO_BLOCKED_REASON_UNKNOWN:I': 0,
+  'APP_IO_BLOCKED_REASON_TRANSCODING:I': 1,
+  'CRYPT_TYPE_PASSWORD:I': 0,
+  'CRYPT_TYPE_DEFAULT:I': 1,
+  'CRYPT_TYPE_PATTERN:I': 2,
+  'CRYPT_TYPE_PIN:I': 3,
+  'SYSTEM_LOCALE_KEY:Ljava/lang/String;': 'SystemLocale',
+  'OWNER_INFO_KEY:Ljava/lang/String;': 'OwnerInfo',
+  'PATTERN_VISIBLE_KEY:Ljava/lang/String;': 'PatternVisible',
+  'PASSWORD_VISIBLE_KEY:Ljava/lang/String;': 'PasswordVisible',
+};
+for (const [key, value] of Object.entries(STORAGE_MANAGER_CONSTANTS)) {
+  JAVA_CORE_CLASSES['Landroid/os/storage/StorageManager;'].staticFields.set(key, value);
+}
+
+/* StorageVolume / VolumeInfo / DiskInfo 常量。 */
+const STORAGE_VOLUME_CONSTANTS = {
+  'EXTRA_STORAGE_VOLUME:Ljava/lang/String;': STORAGE_EXTRA_STORAGE_VOLUME,
+  'EXTRA_DIRECTORY_NAME:Ljava/lang/String;': 'android.os.storage.extra.DIRECTORY_NAME',
+  'STORAGE_ID_INVALID:I': 0,
+  'STORAGE_ID_PRIMARY:I': 65537,
+};
+for (const [key, value] of Object.entries(STORAGE_VOLUME_CONSTANTS)) {
+  JAVA_CORE_CLASSES['Landroid/os/storage/StorageVolume;'].staticFields.set(key, value);
+}
+const STORAGE_VOLUME_INFO_CONSTANTS = {
+  'ACTION_VOLUME_STATE_CHANGED:Ljava/lang/String;': 'android.os.storage.action.VOLUME_STATE_CHANGED',
+  'EXTRA_VOLUME_ID:Ljava/lang/String;': 'android.os.storage.extra.VOLUME_ID',
+  'EXTRA_VOLUME_STATE:Ljava/lang/String;': 'android.os.storage.extra.VOLUME_STATE',
+  'ID_PRIVATE_INTERNAL:Ljava/lang/String;': 'private',
+  'ID_EMULATED_INTERNAL:Ljava/lang/String;': 'emulated',
+  'TYPE_PUBLIC:I': STORAGE_VOLUME_TYPE.PUBLIC,
+  'TYPE_PRIVATE:I': STORAGE_VOLUME_TYPE.PRIVATE,
+  'TYPE_EMULATED:I': STORAGE_VOLUME_TYPE.EMULATED,
+  'TYPE_ASEC:I': STORAGE_VOLUME_TYPE.ASEC,
+  'TYPE_OBB:I': STORAGE_VOLUME_TYPE.OBB,
+  'TYPE_STUB:I': STORAGE_VOLUME_TYPE.STUB,
+  'STATE_UNMOUNTED:I': STORAGE_VOLUME_STATE.UNMOUNTED,
+  'STATE_CHECKING:I': STORAGE_VOLUME_STATE.CHECKING,
+  'STATE_MOUNTED:I': STORAGE_VOLUME_STATE.MOUNTED,
+  'STATE_MOUNTED_READ_ONLY:I': STORAGE_VOLUME_STATE.MOUNTED_READ_ONLY,
+  'STATE_FORMATTING:I': STORAGE_VOLUME_STATE.FORMATTING,
+  'STATE_EJECTING:I': STORAGE_VOLUME_STATE.EJECTING,
+  'STATE_UNMOUNTABLE:I': STORAGE_VOLUME_STATE.UNMOUNTABLE,
+  'STATE_REMOVED:I': STORAGE_VOLUME_STATE.REMOVED,
+  'STATE_BAD_REMOVAL:I': STORAGE_VOLUME_STATE.BAD_REMOVAL,
+  'MOUNT_FLAG_PRIMARY:I': 1,
+  'MOUNT_FLAG_VISIBLE:I': 2,
+};
+for (const [key, value] of Object.entries(STORAGE_VOLUME_INFO_CONSTANTS)) {
+  JAVA_CORE_CLASSES['Landroid/os/storage/VolumeInfo;'].staticFields.set(key, value);
+}
+const STORAGE_DISK_CONSTANTS = {
+  'ACTION_DISK_SCANNED:Ljava/lang/String;': 'android.os.storage.action.DISK_SCANNED',
+  'EXTRA_DISK_ID:Ljava/lang/String;': 'android.os.storage.extra.DISK_ID',
+  'EXTRA_VOLUME_COUNT:Ljava/lang/String;': 'android.os.storage.extra.VOLUME_COUNT',
+  'FLAG_ADOPTABLE:I': STORAGE_DISK_FLAGS.ADOPTABLE,
+  'FLAG_DEFAULT_PRIMARY:I': STORAGE_DISK_FLAGS.DEFAULT_PRIMARY,
+  'FLAG_SD:I': STORAGE_DISK_FLAGS.SD,
+  'FLAG_USB:I': STORAGE_DISK_FLAGS.USB,
+  'FLAG_STUB_VISIBLE:I': STORAGE_DISK_FLAGS.STUB_VISIBLE,
+};
+for (const [key, value] of Object.entries(STORAGE_DISK_CONSTANTS)) {
+  JAVA_CORE_CLASSES['Landroid/os/storage/DiskInfo;'].staticFields.set(key, value);
+}
 
 const PREFERENCE_MANAGER_METHODS = JAVA_CORE_CLASSES['Landroid/preference/PreferenceManager;'].methods;
 const PREFERENCE_MANAGER_STATIC = JAVA_CORE_CLASSES['Landroid/preference/PreferenceManager;'].staticMethods;

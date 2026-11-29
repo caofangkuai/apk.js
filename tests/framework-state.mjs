@@ -16,6 +16,7 @@ for (const cls of Object.values(JAVA_CORE_CLASSES)) vm.registry.registerNative(c
 const defOf = (descriptor) => vm.registry.resolve(descriptor).nativeDef;
 const stat = (descriptor, key, args = []) => defOf(descriptor).staticMethods.get(key)(null, args, vm);
 const call = (descriptor, key, self, args = []) => defOf(descriptor).methods.get(key)(self, args, vm);
+const peerCall = (descriptor, key, self, args = []) => defOf(descriptor).methods.get(key)(self?.$peer ?? self, args, vm);
 const filePath = (file) => file?.$peer?.path ?? file?.path ?? null;
 const intArray = (values) => vm.newArray('[I', values.length, values);
 
@@ -278,5 +279,145 @@ assert.equal(stat(UM, 'isUserTypeGuest(Ljava/lang/String;)Z', ['android.os.usert
 assert.equal(stat(UM, 'isUserTypeManagedProfile(Ljava/lang/String;)Z', ['android.os.usertype.full.SYSTEM']), false);
 assert.equal(stat(UM, 'getMaxSupportedUsers()I'), 1);
 assert.equal(stat(UM, 'getUserTypeForStatsd(Ljava/lang/String;)I', ['android.os.usertype.profile.MANAGED']), 6);
+
+/* 23. StorageManager：卷/磁盘/记录模型、状态回调与 Parcelable */
+const SM = 'Landroid/os/storage/StorageManager;';
+const VI = 'Landroid/os/storage/VolumeInfo;';
+const DI = 'Landroid/os/storage/DiskInfo;';
+const REC = 'Landroid/os/storage/VolumeRecord;';
+const storageService = vm.getSystemService('storage');
+
+const volumeList = peerCall(SM, 'getVolumes()Ljava/util/List;', storageService);
+assert.equal(volumeList.$peer.items.length, 3);
+assert.equal(peerCall(SM, 'getDisks()Ljava/util/List;', storageService).$peer.items.length, 2);
+assert.equal(peerCall(SM, 'getWritablePrivateVolumes()Ljava/util/List;', storageService).$peer.items.length, 1);
+assert.equal(peerCall(SM, 'getVolumeRecords()Ljava/util/List;', storageService).$peer.items.length, 1);
+
+const emulated = peerCall(SM, 'findVolumeById(Ljava/lang/String;)Landroid/os/storage/VolumeInfo;', storageService, ['emulated']);
+assert.ok(emulated);
+assert.equal(peerCall(VI, 'isPrimary()Z', emulated), 1);
+assert.equal(peerCall(VI, 'getDescription()Ljava/lang/String;', emulated), 'Internal shared storage');
+assert.equal(peerCall(VI, 'getState()I', emulated), 2);
+assert.equal(filePath(peerCall(VI, 'getPath()Ljava/io/File;', emulated)), '/storage/emulated');
+assert.equal(filePath(peerCall(VI, 'getPathForUser(I)Ljava/io/File;', emulated, [10])), '/storage/emulated/10');
+assert.equal(peerCall(VI, 'isVisibleForUser(I)Z', emulated, [0]), 1);
+assert.equal(peerCall(VI, 'isVisibleForUser(I)Z', emulated, [10]), 0);
+assert.equal(peerCall(VI, 'isMountedWritable()Z', emulated), 1);
+
+const sdcard = peerCall(SM, 'findVolumeByUuid(Ljava/lang/String;)Landroid/os/storage/VolumeInfo;', storageService, ['sdcard0']);
+assert.ok(sdcard);
+assert.equal(peerCall(VI, 'getType()I', sdcard), 0);
+assert.equal(peerCall(VI, 'getNormalizedFsUuid()Ljava/lang/String;', sdcard), 'sdcard0');
+assert.equal(peerCall(SM, 'findVolumeByQualifiedUuid(Ljava/lang/String;)Landroid/os/storage/VolumeInfo;', storageService, ['private']), peerCall(SM, 'findVolumeById(Ljava/lang/String;)Landroid/os/storage/VolumeInfo;', storageService, ['private']));
+assert.equal(filePath(peerCall(SM, 'findPathForUuid(Ljava/lang/String;)Ljava/io/File;', storageService, ['emulated'])), '/storage/emulated');
+
+const disk = peerCall(SM, 'findDiskById(Ljava/lang/String;)Landroid/os/storage/DiskInfo;', storageService, ['disk:1']);
+assert.equal(peerCall(DI, 'isSd()Z', disk), 1);
+assert.equal(peerCall(DI, 'isAdoptable()Z', disk), 1);
+assert.equal(peerCall(DI, 'getShortDescription()Ljava/lang/String;', disk), 'SD card');
+assert.equal(peerCall(SM, 'findDiskById(Ljava/lang/String;)Landroid/os/storage/DiskInfo;', storageService, ['disk:404']), null);
+
+// StorageVolume 投影与字段
+const projected = peerCall(VI, 'buildStorageVolume(Landroid/content/Context;IZ)Landroid/os/storage/StorageVolume;', emulated, [null, 0, false]);
+const SV = 'Landroid/os/storage/StorageVolume;';
+assert.equal(projected.$peer.path, '/storage/emulated/0');
+assert.equal(peerCall(SV, 'getId()Ljava/lang/String;', projected), 'emulated:0');
+assert.equal(peerCall(SV, 'getMediaStoreVolumeName()Ljava/lang/String;', projected), 'external_primary');
+assert.equal(peerCall(SV, 'getDirectory()Ljava/io/File;', projected).$peer.path, '/storage/emulated/0');
+assert.equal(peerCall(SV, 'getMaxFileSize()J', projected), 0n);
+assert.equal(Number(peerCall(SV, 'describeContents()I', projected)), 0);
+
+// 状态变更：StorageEventListener + StorageVolumeCallback 同步派发
+const events = [];
+peerCall(SM, 'registerStorageVolumeCallback(Ljava/util/concurrent/Executor;Landroid/os/storage/StorageManager$StorageVolumeCallback;)V',
+  storageService, [null, { onVolumeStateChanged: (volume) => events.push(['callback', volume.$peer.path, volume.$peer.state]) }]);
+peerCall(SM, 'registerListener(Landroid/os/storage/StorageEventListener;)V', storageService,
+  [{ onVolumeStateChanged: (volume, oldState, newState) => events.push(['listener', volume.$peer.id, oldState, newState]) }]);
+peerCall(SM, 'unmount(Ljava/lang/String;)V', storageService, ['public:1,1']);
+assert.equal(peerCall(VI, 'getState()I', sdcard), 0);
+peerCall(SM, 'mount(Ljava/lang/String;)V', storageService, ['public:1,1']);
+assert.equal(peerCall(VI, 'getState()I', sdcard), 2);
+assert.deepEqual(events, [
+  ['listener', 'public:1,1', 2, 0],
+  ['callback', '/storage/sdcard0', 'unmounted'],
+  ['listener', 'public:1,1', 0, 2],
+  ['callback', '/storage/sdcard0', 'mounted'],
+]);
+assert.throws(() => peerCall(SM, 'mount(Ljava/lang/String;)V', storageService, ['nope']), /Unknown volume/);
+
+// 记录：昵称/初始化/休眠标记
+const record = peerCall(SM, 'findRecordByUuid(Ljava/lang/String;)Landroid/os/storage/VolumeRecord;', storageService, ['sdcard0']);
+assert.equal(peerCall(REC, 'isInited()Z', record), 1);
+peerCall(SM, 'setVolumeNickname(Ljava/lang/String;Ljava/lang/String;)V', storageService, ['sdcard0', 'My SD']);
+assert.equal(peerCall(REC, 'getNickname()Ljava/lang/String;', record), 'My SD');
+assert.equal(peerCall(SM, 'getBestVolumeDescription(Landroid/os/storage/VolumeInfo;)Ljava/lang/String;', storageService, [sdcard]), 'My SD');
+peerCall(SM, 'setVolumeSnoozed(Ljava/lang/String;Z)V', storageService, ['sdcard0', true]);
+assert.equal(peerCall(REC, 'isSnoozed()Z', record), 1);
+peerCall(SM, 'setVolumeSnoozed(Ljava/lang/String;Z)V', storageService, ['sdcard0', false]);
+assert.equal(peerCall(REC, 'isSnoozed()Z', record), 0);
+
+// 静态常量换算与设备加密状态
+const uuid = stat(SM, 'convert(Ljava/lang/String;)Ljava/util/UUID;', ['primary_physical']);
+assert.equal(uuid.$peer.text, '0f95a519-dae7-5abf-9519-fbd6209e05fd');
+assert.equal(stat(SM, 'convert(Ljava/util/UUID;)Ljava/lang/String;', [uuid]), 'primary_physical');
+const defaultUuid = stat(SM, 'convert(Ljava/lang/String;)Ljava/util/UUID;', [null]);
+assert.equal(defaultUuid.$peer.text, '41217664-9172-527a-b3d5-edabb50a7d69');
+assert.equal(stat(SM, 'convert(Ljava/util/UUID;)Ljava/lang/String;', [defaultUuid]), null);
+assert.equal(stat(SM, 'convert(Ljava/lang/String;)Ljava/util/UUID;', ['1234-5678']).$peer.text,
+  'fafafafa-fafa-5afa-8afa-fafa12345678');
+assert.equal(stat(SM, 'isUserKeyUnlocked(I)Z', [0]), 1);
+assert.equal(stat(SM, 'isUserKeyUnlocked(I)Z', [10]), 0);
+assert.equal(stat(SM, 'isBlockEncrypted()Z'), 1);
+assert.equal(stat(SM, 'isEncrypted()Z'), 1);
+assert.equal(stat(SM, 'hasAdoptable()Z'), 0);
+assert.equal(stat(SM, 'hasIsolatedStorage()Z'), 0);
+
+// 主存储路径/容量与低存储阈值
+const primaryPair = stat(SM, 'getPrimaryStoragePathAndSize()Landroid/util/Pair;');
+assert.equal(primaryPair.$peer.first, '/storage/emulated/0');
+assert.ok(primaryPair.$peer.second > 0n);
+assert.ok(peerCall(SM, 'getPrimaryStorageSize()J', storageService) > 0n);
+const lowBytes = peerCall(SM, 'getStorageLowBytes(Ljava/io/File;)J', storageService, [vm.makeFile('/storage/emulated/0')]);
+const untilLow = peerCall(SM, 'getStorageBytesUntilLow(Ljava/io/File;)J', storageService, [vm.makeFile('/storage/emulated/0')]);
+assert.ok(lowBytes > 0n);
+assert.ok(untilLow > 0n);
+assert.equal(peerCall(SM, 'getStorageFullBytes(Ljava/io/File;)J', storageService, [vm.makeFile('/storage/emulated/0')]), 1048576n);
+assert.equal(peerCall(SM, 'getStorageCacheBytes(Ljava/io/File;I)J', storageService, [vm.makeFile('/storage/emulated/0'), 0]), 5368709120n);
+
+// 代理 fd、配额目标与 App IO 阻塞状态
+const proxy = peerCall(SM, 'openProxyFileDescriptor(ILandroid/os/ProxyFileDescriptorCallback;)Landroid/os/ParcelFileDescriptor;',
+  storageService, [1, { onRead: () => 0 }]);
+assert.ok(proxy.$peer.fd > 0);
+assert.equal(peerCall(SM, 'getProxyFileDescriptorMountPointId()I', storageService), proxy.$peer.fd);
+peerCall(SM, 'updateExternalStorageFileQuotaType(Ljava/io/File;I)V', storageService, [vm.makeFile('/storage/emulated/0/DCIM'), 1]);
+const appUuid = stat(SM, 'convert(Ljava/lang/String;)Ljava/util/UUID;', ['a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d']);
+peerCall(SM, 'notifyAppIoBlocked(Ljava/util/UUID;III)V', storageService, [appUuid, 10123, 5, 1]);
+assert.equal(peerCall(SM, 'isAppIoBlocked(Ljava/util/UUID;III)Z', storageService, [appUuid, 10123, 5]), 1);
+peerCall(SM, 'notifyAppIoResumed(Ljava/util/UUID;III)V', storageService, [appUuid, 10123, 5]);
+assert.equal(peerCall(SM, 'isAppIoBlocked(Ljava/util/UUID;III)Z', storageService, [appUuid, 10123, 5]), 0);
+
+// 路径转换与应用目录
+const translated = peerCall(SM, 'translateAppToSystem(Ljava/io/File;II)Ljava/io/File;', storageService,
+  [vm.makeFile('/storage/emulated/0/Android/data/com.example/files'), 1000, 10123]);
+assert.equal(filePath(translated), '/mnt/user/0/com.example/files');
+assert.equal(filePath(peerCall(SM, 'translateSystemToApp(Ljava/io/File;II)Ljava/io/File;', storageService,
+  [translated, 1000, 10123])), '/storage/emulated/0/Android/data/com.example/files');
+peerCall(SM, 'mkdirs(Ljava/io/File;)V', storageService, [vm.makeFile('/data/local/tests/storage')]);
+assert.equal(vm.makeFile('/data/local/tests/storage').$peer.path, '/data/local/tests/storage');
+
+// 静态卷列表/主卷/文件卷映射
+const staticVolumes = stat(SM, 'getVolumeList(II)[Landroid/os/storage/StorageVolume;', [0, 0]);
+assert.ok(staticVolumes.$data.length >= 2);
+assert.equal(peerCall(SV, 'isPrimary()Z', staticVolumes.$data[0]), 1);
+assert.equal(stat(SM, 'getPrimaryVolume([Landroid/os/storage/StorageVolume;)Landroid/os/storage/StorageVolume;', [staticVolumes]),
+  staticVolumes.$data[0]);
+const fileVolume = stat(SM, 'getStorageVolume(Ljava/io/File;I)Landroid/os/storage/StorageVolume;',
+  [vm.makeFile('/storage/sdcard0/Music'), 0]);
+assert.ok(fileVolume);
+assert.equal(peerCall(SV, 'isRemovable()Z', fileVolume), 1);
+
+assert.equal(peerCall(SM, 'getManageSpaceActivityIntent(Ljava/lang/String;I)Landroid/app/PendingIntent;', storageService,
+  ['com.example', 1]), null);
+assert.equal(peerCall(SM, 'getExternalStorageMountMode(ILjava/lang/String;)I', storageService, [10123, 'com.example']), 1);
 
 console.log('framework state OK');
