@@ -22372,12 +22372,6 @@ function themeAttributeValues(vm, attrIds, styleId, attributeSet = null, defStyl
       const raw = source.get(styleAttrId || defStyleAttrId);
       result.set(id, typeof raw === 'string' ? table.resolve?.(raw) ?? raw : raw);
       present.add(id);
-    } else if (key && !Object.prototype.hasOwnProperty.call(store, key)
-      && referencedStyleValue(table, store, key) !== undefined) {
-      // 主题没有直接声明，但被引用的样式里有：取值同 themedStyledValue。
-      const raw = themedStyledValue(vm, referencedStyleValue(table, store, key));
-      result.set(id, typeof raw === 'string' ? table.resolve?.(raw) ?? raw : raw);
-      present.add(id);
     } else if (key && Object.prototype.hasOwnProperty.call(store, key)) {
       result.set(id, store[key]);
       present.add(id);
@@ -22406,25 +22400,6 @@ function lookupStyleAttributeId(table, styleAttributes, key) {
     if (entry?.key === key) return attrId >>> 0;
   }
   return 0;
-}
-
-/**
- * 控件的属性往往来自被主题引用的样式（例如 textInputStyle 指向的 style），
- * 而不是主题自身声明的属性。loadThemeFromStyleId 会把这类引用记到
- * store.$attrReferences，这里顺着它把引用样式里的属性再查一遍。
- */
-function referencedStyleValue(table, store, key) {
-  if (!key || !store?.$attrReferences) return undefined;
-  const seen = new Set();
-  for (const refId of Object.values(store.$attrReferences)) {
-    if (typeof refId !== 'number' || seen.has(refId)) continue;
-    seen.add(refId);
-    const attributes = table?.getStyleAttributes?.(refId >>> 0);
-    if (!attributes || !attributes.size) continue;
-    const attrId = lookupStyleAttributeId(table, attributes, key);
-    if (attrId) return attributes.get(attrId);
-  }
-  return undefined;
 }
 
 function wrapColorDrawable(vm, color) {
@@ -22507,9 +22482,6 @@ function makeTypedArrayPeer(vm, values, present = null, attrIds = null) {
       return value;
     },
     getBoolean: (index, fallback) => {
-      if (globalThis.__DBG_TA && (indexAttrId(index) >>> 0) === 0x010103df) {
-        console.log('DBGTA.getBoolean', index, fallback, isPresent(index), typeof lookup(index), lookup(index));
-      }
       if (!isPresent(index)) return fallback;
       const value = lookup(index);
       if (value === true || value === false) return value;
@@ -22519,9 +22491,6 @@ function makeTypedArrayPeer(vm, values, present = null, attrIds = null) {
     getInt: (index, fallback) => {
       if (!isPresent(index)) return fallback;
       const value = lookup(index);
-      if (globalThis.__DBG_TA && (indexAttrId(index) >>> 0) === 0x010103df) {
-        console.log('DBGTA.getInt', index, fallback, typeof value, value, new Error().stack.split('\n').slice(2, 5).join(' <- '));
-      }
       return typeof value === 'number' ? value | 0 : fallback;
     },
     getInteger: (index, fallback) => {
@@ -23081,22 +23050,6 @@ function createTypedArray(vm, attrs, styleId, attributeSet = null, defStyleAttr 
   // TypedArray 的访问器收的是 attr 数组下标，不是 attr id。
   // 必须把原始数组传下去，否则缺失的 attr 会让下标错位。
   object.$peer = makeTypedArrayPeer(vm, values, null, ids);
-  if (globalThis.__DBG_TA) {
-    const peer = object.$peer;
-    globalThis.__DBG_TA_COUNT = (globalThis.__DBG_TA_COUNT || 0) + 1;
-    if (globalThis.__DBG_TA_COUNT <= 3) console.log('DBGTA.created', globalThis.__DBG_TA_COUNT, ids.length);
-    for (const key of ['getInt', 'getBoolean', 'getInteger', 'getValue', 'hasValue']) {
-      const orig = peer[key].bind(peer);
-      peer[key] = (...args) => {
-        const result = orig(...args);
-        const cm = vm.interpreter?.currentMethod;
-        if (globalThis.__DBG_TA === 2 || (cm && /appcompat\/widget\/x;/.test(cm.classDesc))) {
-          console.log('DBGTA', key, JSON.stringify(args), '=>', result, 'attr=', ((peer.attrIds?.[args[0]] ?? 0) >>> 0).toString(16), 'cur=', cm ? cm.classDesc + '.' + cm.name : 'none');
-        }
-        return result;
-      };
-    }
-  }
   return object;
 }
 

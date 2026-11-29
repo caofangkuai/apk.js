@@ -1594,9 +1594,9 @@ export class View {
   offsetTopAndBottom(offset) {
     const delta = offset | 0;
     if (!delta) return;
-    // AOSP 的 offsetTopAndBottom 只调整子项位置（SwipeRefreshLayout 的刷新
-    // 指示器、AppBarLayout 折叠等都靠它），不代表容器滚动：绝不能再把偏移
-    // 折算进父级的 scrollY，否则一个藏在顶边外的子项会让整页内容被裁掉。
+    // AOSP 的 offsetTopAndBottom 只调整子项位置（下拉刷新的指示器、
+    // 可折叠顶栏等都靠它），不代表容器滚动：绝不能再把偏移折算进父级的
+    // scrollY，否则一个藏在顶边外的子项会让整页内容被裁掉。
     this.top += delta;
     this.bottom += delta;
     if (typeof this.onOffsetChanged === 'function') this.onOffsetChanged(0, delta);
