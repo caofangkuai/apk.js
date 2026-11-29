@@ -175,6 +175,17 @@ npm run site
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
 
+### 本轮已完成（2026-11-29 第二十轮：主题色链、控件偏移与 ALSA 声卡 id）
+
+DeviceInfoHW 最终验收时与基线 `devinfo-aosp.png` 的差异从 **26.65% 降到 0.23%**，定位并修掉三个通用缺陷：
+
+1. **主题颜色引用链只解一级**（`src/framework/registry.js`）：主题里的颜色属性常常是 `colorControlNormal -> ?android:attr/textColorTertiary (0x01010038) -> @color/abc_secondary_text_material_light` 这样的链。旧逻辑把系统 attr id 原样当颜色返回，抽屉式导航图标的 `Paint` 颜色为 `0x00000000`，汉堡图标整体不可见。新增 `resolveThemeColorNumber()` 逐级解引用（attr 表项 / 系统 attr → 主题值 → `$attrReferences` → `getColorStateList` 默认色），`resolveThemeColorForKey`、`TypedArray.getColor` 的 attr 分支与系统 attr 兜底都改走它。
+2. **按 key 漫游所有主题引用样式**（同文件 `themeAttributeValues`）：旧兜底在主题没有该 key 时遍历 `$attrReferences` 里的全部样式找同名属性，于是 NavigationView 样式里的 `textAllCaps=true` 被套到工具栏标题上（标题渲染成全大写 `DEVICE INFO HW`）。该兜底已删除——控件属性应由 `defStyleAttr` 经 `resolveThemeStyleId` 定位到具体样式后读取，逐级扫描必然串味。
+3. **`View.offsetTopAndBottom` 篡改父级 scrollY**（`src/framework/view.js`）：旧实现把子项负偏移累计进 `parent.scrollY`，下拉刷新控件把刷新指示器藏在顶边外时，整页内容被上移 80px（首屏「设备」「型号名称」两行滚出）。AOSP 里该方法只改子项 top/bottom，不再折算滚动量。
+4. **ALSA 声卡 id 非法**（`src/framework/java-core.js`）：`/proc/asound/card0/id` 原为空串，`/proc/asound/cards` 的 `[id]` 用了带横线的长名。按 ALSA 规则改为「去非字母数字、截断 15 字符」的短 id（`apkjsx8664sndca`），DeviceInfoHW 的「声卡」行恢复。
+
+回归：`tests/style-precedence.mjs` 新增主题色链断言（链式 attr、样式直接引用系统 attr、普通颜色整数透传）；`docs:coverage` / `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签页冒烟全部 `clicked=true`、0 未绑定、0 异常（页面较多时冒烟需 `--settle=3000` 等待懒加载）。
+
 ### 本轮已完成（2026-11-21 第十九轮：浏览器 H5 能力转接）
 
 1. **新增 `src/framework/browser-io.js`**：把「Android 里能用、浏览器里也有对应能力」的 API 全部接到真实 H5 能力，而不是返回假数据：
