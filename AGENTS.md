@@ -175,6 +175,19 @@ npm run site
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
 
+### 本轮已完成（2026-11-29 第二十八轮：StrictMode 策略状态与 Process 进程模型）
+
+按 `check-sdk` 缺失清单补全 `android.os.StrictMode`（45）、`StrictMode$VmPolicy$Builder`（11）、`StrictMode$ThreadPolicy$Builder`（4）、`android.os.Process`（40），四类均 0 缺失：
+
+1. **StrictMode 策略掩码**：新增 `$strictModeState` 与线程/VM 两套 `DETECT_*` 位；Builder 的 `detect*/permit*` 真实累加/清除掩码，`build()` 产出携带 mask、penalty、类实例上限与监听器的策略对象；`set/getThreadPolicy(Mask)`、`allowThread*Mask`、`allowThread/VmViolations`、`enableDefaults` 均读写同一状态。
+2. **违规分发**：`setViolationLogger`、`penaltyListener(Executor,Listener)`（两种参数顺序）登记到策略；`onSqliteObjectLeaked/onFileUriExposed/onContentUriWithoutPermission/onCleartextNetworkDetected/onUntaggedSocket/onImplicitDirectBoot/onIncorrectContextUsed/onUnsafeIntentLaunch/onVmPolicyViolation` 按对应掩码位记录 `strictmode.Violation` 并回调 logger/监听器；`noteDiskRead/Write/noteSlowCall/noteResourceMismatch/noteUnbufferedIO` 走同一分发。
+3. **上下文断言与活动计数**：`assertUiContext/assertConfigurationContext` 通过 `isUiContext` 判定；`trackActivity/increment/decrementExpectedActivityCount` 维护每类计数，`conditionallyCheckInstanceCounts` 对超过 `setClassInstanceLimit` 的类记录违规；`enterCriticalSpan` 返回可 `finish()` 的真实 Span。
+4. **Process 进程表**：`start/startWebView` 创建真实 `ProcessStartResult` 并登记进程（pid/ppid/uid/gid/packageName），`getUidForPid/getParentPid/getThreadGroupLeader/getPids(ForCommands)` 均查同一张表；`setStartTimes/getStart*` 读写启动时刻。
+5. **线程组/调度/内存**：`create/set/getProcessGroup`、`setThreadGroup(AndCpuset)`、`setProcessFrozen/enableFreezer`、`set/getThreadScheduler`、`set/getThreadPriority` 维护每线程状态；`getPss/getRss/getFreeMemory/getTotalMemory` 读进程表与内存状态；`setUid/setGid/setArgV0/setSwappiness/setCanSelfBackground` 落盘到 `$processState`。
+6. **/proc 与信号**：`readProcLines/readProcFile/parseProcLine` 解析虚拟文件系统内容并按 `PROC_OUT_*` 格式回填；`killProcess(Quiet)/sendSignal(Quiet)/waitForProcessDeath/killProcessGroup/removeAllProcessGroups` 更新进程表；`supportsPidFd/openPidFd` 记录 pidfd 并返回指向 `/proc/<pid>` 的 `FileDescriptor`。
+7. **回归**：`tests/framework-state.mjs` 新增 StrictMode/Process 两段，覆盖掩码累积、监听器分发、活动计数、进程创建/查询、线程组、/proc 解析与信号；`docs:coverage`（483 类 / 10988 方法键）/ `test:all` / `build` / `site` 全绿。
+8. **覆盖率**：`check-sdk` 缺失 2268 → 2174，方法覆盖提升至 10559/12733。
+
 ### 本轮已完成（2026-11-29 第二十七轮：View 隐藏 API 与无障碍/RTL/绘制状态）
 
 按 `check-sdk` 缺失清单补全 `android.view.View` 的 134 个隐藏方法（0 缺失），实现集中在新的 `viewExtraMethods()` 并叠加在 `viewMethods()` 之上：

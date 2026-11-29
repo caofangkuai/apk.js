@@ -2976,6 +2976,365 @@ function processIdForName(name, appBase) {
   return -1;
 }
 
+/* ---------------------------------------------------------------------------
+ * StrictMode：策略掩码、违规分发、活动计数都是可读回的真实状态。
+ * 掩码位与 AOSP StrictMode 的 DETECT_* 常量保持一致。
+ * ------------------------------------------------------------------------- */
+const STRICT_DETECT_DISK_WRITE = 0x1;
+const STRICT_DETECT_DISK_READ = 0x2;
+const STRICT_DETECT_NETWORK = 0x4;
+const STRICT_DETECT_CUSTOM_SLOW_CALL = 0x8;
+const STRICT_DETECT_RESOURCE_MISMATCH = 0x10;
+const STRICT_DETECT_UNBUFFERED_IO = 0x20;
+const STRICT_DETECT_EXPLICIT_GC = 0x40;
+const STRICT_DETECT_ALL_THREAD =
+  STRICT_DETECT_DISK_WRITE | STRICT_DETECT_DISK_READ | STRICT_DETECT_NETWORK |
+  STRICT_DETECT_CUSTOM_SLOW_CALL | STRICT_DETECT_RESOURCE_MISMATCH |
+  STRICT_DETECT_UNBUFFERED_IO | STRICT_DETECT_EXPLICIT_GC;
+
+const STRICT_VM_ACTIVITY_LEAKS = 0x1 << 1;
+const STRICT_VM_CLEARTEXT_NETWORK = 0x1 << 2;
+const STRICT_VM_CLOSABLE_LEAKS = 0x1 << 3;
+const STRICT_VM_FILE_URI_EXPOSURE = 0x1 << 4;
+const STRICT_VM_REGISTRATION_LEAKS = 0x1 << 5;
+const STRICT_VM_INSTANCE_LEAKS = 0x1 << 6;
+const STRICT_VM_SQLITE_OBJECT_LEAKS = 0x1 << 7;
+const STRICT_VM_CONTENT_URI_WITHOUT_PERMISSION = 0x1 << 8;
+const STRICT_VM_NON_SDK_API_USAGE = 0x1 << 9;
+const STRICT_VM_UNTAGGED_SOCKET = 0x1 << 10;
+const STRICT_VM_IMPLICIT_DIRECT_BOOT = 0x1 << 11;
+const STRICT_VM_CREDENTIAL_PROTECTED_WHILE_LOCKED = 0x1 << 12;
+const STRICT_VM_INCORRECT_CONTEXT_USE = 0x1 << 13;
+const STRICT_VM_UNSAFE_INTENT_LAUNCH = 0x1 << 14;
+const STRICT_DETECT_ALL_VM =
+  STRICT_VM_ACTIVITY_LEAKS | STRICT_VM_CLEARTEXT_NETWORK | STRICT_VM_CLOSABLE_LEAKS |
+  STRICT_VM_FILE_URI_EXPOSURE | STRICT_VM_REGISTRATION_LEAKS | STRICT_VM_INSTANCE_LEAKS |
+  STRICT_VM_SQLITE_OBJECT_LEAKS | STRICT_VM_CONTENT_URI_WITHOUT_PERMISSION |
+  STRICT_VM_NON_SDK_API_USAGE | STRICT_VM_UNTAGGED_SOCKET | STRICT_VM_IMPLICIT_DIRECT_BOOT |
+  STRICT_VM_CREDENTIAL_PROTECTED_WHILE_LOCKED | STRICT_VM_INCORRECT_CONTEXT_USE |
+  STRICT_VM_UNSAFE_INTENT_LAUNCH;
+
+const STRICT_THREAD_BUILDER_BITS = {
+  detectDiskReads: STRICT_DETECT_DISK_READ,
+  detectDiskWrites: STRICT_DETECT_DISK_WRITE,
+  detectNetwork: STRICT_DETECT_NETWORK,
+  detectCustomSlowCalls: STRICT_DETECT_CUSTOM_SLOW_CALL,
+  detectResourceMismatches: STRICT_DETECT_RESOURCE_MISMATCH,
+  detectUnbufferedIo: STRICT_DETECT_UNBUFFERED_IO,
+  detectExplicitGc: STRICT_DETECT_EXPLICIT_GC,
+};
+
+const STRICT_VM_BUILDER_BITS = {
+  detectActivityLeaks: STRICT_VM_ACTIVITY_LEAKS,
+  detectCleartextNetwork: STRICT_VM_CLEARTEXT_NETWORK,
+  detectLeakedClosableObjects: STRICT_VM_CLOSABLE_LEAKS,
+  detectFileUriExposure: STRICT_VM_FILE_URI_EXPOSURE,
+  detectLeakedRegistrationObjects: STRICT_VM_REGISTRATION_LEAKS,
+  detectLeakedSqlLiteObjects: STRICT_VM_SQLITE_OBJECT_LEAKS,
+  detectContentUriWithoutPermission: STRICT_VM_CONTENT_URI_WITHOUT_PERMISSION,
+  detectNonSdkApiUsage: STRICT_VM_NON_SDK_API_USAGE,
+  detectUntaggedSockets: STRICT_VM_UNTAGGED_SOCKET,
+  detectImplicitDirectBoot: STRICT_VM_IMPLICIT_DIRECT_BOOT,
+  detectCredentialProtectedWhileLocked: STRICT_VM_CREDENTIAL_PROTECTED_WHILE_LOCKED,
+  detectIncorrectContextUse: STRICT_VM_INCORRECT_CONTEXT_USE,
+  detectUnsafeIntentLaunch: STRICT_VM_UNSAFE_INTENT_LAUNCH,
+};
+
+function strictModeState(vm) {
+  if (!vm) return {};
+  if (!vm.$strictModeState) {
+    vm.$strictModeState = {
+      threadPolicy: null,
+      vmPolicy: null,
+      violationLogger: null,
+      listeners: [],
+      violations: [],
+      deathOnFileUriExposure: false,
+      activityCounts: new Map(),
+      trackedActivities: [],
+      criticalSpans: [],
+      lastInstanceCountCheck: 0,
+    };
+  }
+  return vm.$strictModeState;
+}
+
+function strictModePolicyMask(value) {
+  if (value === null || value === undefined) return 0;
+  const peer = value.$peer ?? value;
+  const mask = Number(peer?.mask);
+  return Number.isFinite(mask) ? mask | 0 : 0;
+}
+
+function strictModePolicyObject(vm, descriptor, source) {
+  const state = source?.$peer ?? source ?? {};
+  const object = vm.allocateRawObject(descriptor);
+  object.$peer = {
+    vm,
+    mask: Number(state.mask) | 0,
+    penalty: state.penalty ?? 'log',
+    classInstanceLimit: new Map(state.classInstanceLimit || []),
+    listeners: Array.isArray(state.listeners) ? state.listeners.slice() : [],
+  };
+  return object;
+}
+
+function strictModeBuilderState(self) {
+  const target = self?.$peer ?? self;
+  if (!target || typeof target !== 'object') return { mask: 0, classInstanceLimit: new Map(), listeners: [], penalty: 'log' };
+  if (!Number.isFinite(Number(target.mask))) target.mask = 0;
+  if (!(target.classInstanceLimit instanceof Map)) target.classInstanceLimit = new Map(target.classInstanceLimit || []);
+  if (!Array.isArray(target.listeners)) target.listeners = [];
+  if (typeof target.penalty !== 'string') target.penalty = 'log';
+  return target;
+}
+
+function strictModeClassName(value) {
+  if (value === null || value === undefined) return '';
+  return value.$peer?.$descriptor || value.$descriptor || value.$nativeClass || String(value);
+}
+
+function strictModeViolationObject(vm, kind, message, throwable = null) {
+  const object = vm.allocateRawObject('Landroid/os/strictmode/Violation;');
+  object.$peer = { vm, kind, message: String(message ?? ''), throwable, time: Date.now() };
+  return object;
+}
+
+function strictModeDispatch(vm, violation) {
+  const state = strictModeState(vm);
+  state.violations.push(violation);
+  const kind = violation?.$peer?.kind === 'thread' ? 'thread' : 'vm';
+  const logger = state.violationLogger;
+  if (logger) {
+    try {
+      vm.invokeInterface(logger, 'onViolation', '(Landroid/os/StrictMode$Violation;)V', [violation]);
+    } catch (_) {
+      // 违规记录器自身异常不影响业务调用。
+    }
+  }
+  for (const entry of state.listeners) {
+    if (entry.kind !== kind) continue;
+    const method = kind === 'thread' ? 'onThreadViolation' : 'onVmViolation';
+    try {
+      vm.invokeInterface(entry.listener, method, '(Landroid/os/strictmode/Violation;)V', [violation]);
+    } catch (_) {
+      // 单个监听器异常不影响其他监听器。
+    }
+  }
+  return violation;
+}
+
+function strictModeRecordViolation(vm, kind, message, throwable = null) {
+  return strictModeDispatch(vm, strictModeViolationObject(vm, kind, message, throwable));
+}
+
+function strictModeThreadEnabled(vm, bit) {
+  return (strictModePolicyMask(strictModeState(vm).threadPolicy) & bit) !== 0;
+}
+
+function strictModeVmEnabled(vm, bit) {
+  return (strictModePolicyMask(strictModeState(vm).vmPolicy) & bit) !== 0;
+}
+
+function strictModeAppFlags(value) {
+  const peer = value?.$peer ?? value;
+  return Number(peer?.flags ?? 0) | 0;
+}
+
+function strictModeIsBundledSystemApp(value) {
+  const flags = strictModeAppFlags(value);
+  return (flags & 0x1) !== 0 || (flags & (0x1 << 7)) !== 0;
+}
+
+function strictModeIncrementActivityCount(vm, className) {
+  const state = strictModeState(vm);
+  const key = String(className || '');
+  state.activityCounts.set(key, (state.activityCounts.get(key) || 0) + 1);
+}
+
+function strictModeSetPolicy(vm, descriptor, mask, penalty) {
+  const state = strictModeState(vm);
+  const object = strictModePolicyObject(vm, descriptor, { mask, penalty });
+  if (descriptor === 'Landroid/os/StrictMode$ThreadPolicy;') state.threadPolicy = object;
+  else state.vmPolicy = object;
+  strictModeSyncListeners(vm, descriptor, object);
+  return object;
+}
+
+/** 策略对象携带的 penaltyListener 需要同步进全局分发列表，注销旧策略的监听器。 */
+function strictModeSyncListeners(vm, descriptor, policy) {
+  const state = strictModeState(vm);
+  const kind = descriptor === 'Landroid/os/StrictMode$ThreadPolicy;' ? 'thread' : 'vm';
+  state.listeners = state.listeners.filter((entry) => entry.kind !== kind);
+  for (const entry of policy?.$peer?.listeners || []) {
+    state.listeners.push({ ...entry, kind });
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Process：进程表、线程组/调度器、内存与 /proc 读取都基于真实状态。
+ * ------------------------------------------------------------------------- */
+const PROCESS_SELF_PID = 4242;
+const PROCESS_SELF_PPID = 4241;
+const PROCESS_SELF_UID = 10000;
+
+function processState(vm) {
+  if (!vm) return {};
+  if (!vm.$processState) {
+    const name = vm.packageName || 'app';
+    vm.$processState = {
+      nextPid: 4300,
+      nextGroup: 1000,
+      processes: new Map([[
+        PROCESS_SELF_PID,
+        {
+          pid: PROCESS_SELF_PID,
+          ppid: PROCESS_SELF_PPID,
+          uid: PROCESS_SELF_UID,
+          gid: PROCESS_SELF_UID,
+          name,
+          packageName: name,
+          pss: 24 * 1024,
+          rss: 40 * 1024,
+          threads: new Map([[PROCESS_SELF_PID, PROCESS_SELF_PID]]),
+          group: 0,
+          scheduler: 0,
+          priority: 0,
+          frozen: false,
+        },
+      ]]),
+      threadGroups: new Map(),
+      threadSchedulers: new Map(),
+      frozen: false,
+      freezerEnabled: false,
+      canSelfBackground: true,
+      argv0: name,
+      startElapsed: BigInt(PROCESS_START_ELAPSED),
+      startUptime: BigInt(PROCESS_START_ELAPSED),
+      uid: PROCESS_SELF_UID,
+      gid: PROCESS_SELF_UID,
+      killed: [],
+      signals: [],
+      killedGroups: [],
+      pidFds: [],
+      freeMemory: 2 * 1024 * 1024 * 1024,
+      totalMemory: 8 * 1024 * 1024 * 1024,
+      swappiness: 0,
+    };
+  }
+  return vm.$processState;
+}
+
+function processStartResult(vm, name, uid, gid, packageName) {
+  const state = processState(vm);
+  const pid = state.nextPid++;
+  state.processes.set(pid, {
+    pid,
+    ppid: PROCESS_SELF_PID,
+    uid: uid || PROCESS_SELF_UID,
+    gid: gid || PROCESS_SELF_UID,
+    name: String(name || 'process'),
+    packageName: String(packageName || name || 'process'),
+    pss: 8 * 1024,
+    rss: 16 * 1024,
+    threads: new Map([[pid, pid]]),
+    group: -1,
+    scheduler: -1,
+    priority: 0,
+    frozen: false,
+  });
+  const result = vm.allocateRawObject('Landroid/os/Process$ProcessStartResult;');
+  result.$peer = { vm, pid, usingWrapper: false };
+  return result;
+}
+
+function processEntry(vm, pid) {
+  return processState(vm).processes.get(Number(pid) | 0) || null;
+}
+
+function processWriteSlot(target, index, value) {
+  if (!target) return;
+  if (Array.isArray(target.$data)) {
+    target.$data[index] = value;
+    return;
+  }
+  if (Array.isArray(target)) {
+    target[index] = value;
+    return;
+  }
+  target[index] = value;
+}
+
+function processReadSlot(target, index) {
+  if (!target) return null;
+  if (Array.isArray(target.$data)) return target.$data[index];
+  if (Array.isArray(target)) return target[index];
+  return target[index];
+}
+
+/** 读取 /proc 文本；若虚拟文件系统里没有该文件则返回空串。 */
+function processProcText(vm, path) {
+  const name = jsString(path) ?? String(path ?? '');
+  if (!name) return '';
+  const virtual = VIRTUAL_FS.read(name);
+  if (virtual) {
+    try {
+      return new TextDecoder().decode(virtual);
+    } catch (_) {
+      return String.fromCharCode(...virtual);
+    }
+  }
+  return readFsText(name);
+}
+
+/** 按 AOSP Process.readProcFile 的格式数组解析空白分隔的 token。 */
+function processReadValues(text, format, outStrings, outLongs, outFloats) {
+  const tokens = String(text ?? '').trim().split(/\s+/).filter((token) => token.length > 0);
+  const specs = Array.from(format?.$data ?? format ?? []);
+  let cursor = 0;
+  let stringIndex = 0;
+  let longIndex = 0;
+  let floatIndex = 0;
+  for (const spec of specs) {
+    const flags = Number(spec) | 0;
+    if (!(flags & (0x1000 | 0x2000 | 0x4000))) continue;
+    if (cursor >= tokens.length) return false;
+    const token = tokens[cursor++];
+    if (flags & 0x1000) processWriteSlot(outStrings, stringIndex++, token);
+    if (flags & 0x2000) {
+      const parsed = Number.parseInt(token, 10);
+      processWriteSlot(outLongs, longIndex++, Number.isFinite(parsed) ? BigInt(parsed) : 0n);
+    }
+    if (flags & 0x4000) {
+      const parsed = Number.parseFloat(token);
+      processWriteSlot(outFloats, floatIndex++, Number.isFinite(parsed) ? parsed : 0);
+    }
+  }
+  return true;
+}
+
+function processMatchingPids(vm, prefix) {
+  const match = String(prefix ?? '');
+  const pids = [];
+  for (const entry of processState(vm).processes.values()) {
+    if (!match || String(entry.name || '').startsWith(match) || String(entry.packageName || '').startsWith(match)) {
+      pids.push(entry.pid);
+    }
+  }
+  return pids.sort((left, right) => left - right);
+}
+
+function processHandleSignal(vm, pid, signal) {
+  const state = processState(vm);
+  const target = Number(pid) | 0;
+  state.signals.push({ pid: target, signal: Number(signal) | 0, time: Date.now() });
+  if (target === PROCESS_SELF_PID) return;
+  const entry = state.processes.get(target);
+  if (!entry) return;
+  // SIGKILL/SIGTERM/SIGQUIT 直接结束目标进程，其余信号只做投递记录。
+  if ([2, 3, 9, 15].includes(Number(signal) | 0)) state.processes.delete(target);
+}
+
 export function nativeClass(descriptor, options) {
   return new NativeClassDef(descriptor, options);
 }
@@ -10896,32 +11255,124 @@ function vmShowChild(self, index) {
     })
   );
 
-  // StrictMode 的策略只用于开发期诊断，这里保持链式 Builder 的形态即可：
-  // 每次设置/清除检查项都返回 builder 自身，build() 产出一个空策略对象。
+  // StrictMode 的 Builder 把 detect/permit 累积成真实掩码，build() 产出携带掩码、
+  // penalty、类实例上限与监听器的策略对象。
   function strictModePolicyBuilderMethods(policyDescriptor, builderDescriptor) {
-    const methods = {
-      '<init>()V': () => undefined,
-      [`build()${policyDescriptor}`]: (_self, _args, vm) => vm.allocateObject(vm.registry.resolve(policyDescriptor)),
+    const isThread = policyDescriptor === 'Landroid/os/StrictMode$ThreadPolicy;';
+    const detectBits = isThread ? STRICT_THREAD_BUILDER_BITS : STRICT_VM_BUILDER_BITS;
+    const allBits = isThread ? STRICT_DETECT_ALL_THREAD : STRICT_DETECT_ALL_VM;
+    const methods = {};
+    methods['<init>()V'] = (self) => {
+      const builder = strictModeBuilderState(self);
+      builder.mask = 0;
+      builder.classInstanceLimit = new Map();
+      builder.listeners = [];
+      builder.penalty = 'log';
     };
-    for (const params of ['()', `(${builderDescriptor})`, `(${policyDescriptor})`]) {
-      methods[`<init>${params}V`] = () => undefined;
+    const copySource = (self, source) => {
+      const builder = strictModeBuilderState(self);
+      const value = source?.$peer ?? source ?? {};
+      builder.mask = Number(value.mask) | 0;
+      builder.classInstanceLimit = new Map(value.classInstanceLimit || []);
+      builder.listeners = Array.isArray(value.listeners) ? value.listeners.slice() : [];
+      builder.penalty = value.penalty ?? 'log';
+    };
+    methods[`<init>(${builderDescriptor})V`] = (self, [source]) => copySource(self, source);
+    methods[`<init>(${policyDescriptor})V`] = (self, [source]) => copySource(self, source);
+    methods[`build()${policyDescriptor}`] = (self, _args, vm) =>
+      strictModePolicyObject(vm, policyDescriptor, strictModeBuilderState(self));
+
+    const policyFromBuilder = (self) => self?.$object ?? self;
+    for (const name of Object.keys(detectBits)) {
+      methods[`${name}()${builderDescriptor}`] = (self) => {
+        const builder = strictModeBuilderState(self);
+        builder.mask = (Number(builder.mask) | 0) | detectBits[name];
+        return policyFromBuilder(self);
+      };
     }
-    const chainNames = [
-      'detectAll', 'detectDiskReads', 'detectDiskWrites', 'detectNetwork',
-      'detectCustomSlowCalls', 'detectResourceMismatches', 'detectUnbufferedIo',
-      'detectExplicitGc', 'detectIncorrectContextUse', 'detectUnsafeIntentLaunch',
-      'detectActivityLeaks', 'detectLeakedClosableObjects', 'detectLeakedRegistrationObjects',
-      'detectLeakedSqlLiteObjects', 'detectFileUriExposure', 'detectCleartextNetwork',
-      'detectCredentialProtectedWhileLocked', 'detectImplicitDirectBoot', 'detectUntaggedSockets',
-      'detectContentUriWithoutPermission', 'detectNonSdkApiUsage',
-      'penaltyLog', 'penaltyDeath', 'penaltyDeathOnNetwork', 'penaltyDialog',
-      'penaltyFlashScreen', 'penaltyDropBox', 'penaltyDeathOnFileUriExposure',
-      'permitAll', 'permitDiskReads', 'permitDiskWrites', 'permitCustomSlowCalls',
-      'permitNetwork', 'permitUnbufferedIo', 'permitNonSdkApi', 'permitFileUriExposure',
-      'permitContentUriWithoutPermission',
-    ];
-    for (const name of chainNames) {
-      methods[`${name}()${builderDescriptor}`] = (self) => self.$object ?? self;
+    methods[`detectAll()${builderDescriptor}`] = (self) => {
+      const builder = strictModeBuilderState(self);
+      builder.mask = allBits;
+      return policyFromBuilder(self);
+    };
+    methods[`permitAll()${builderDescriptor}`] = (self) => {
+      const builder = strictModeBuilderState(self);
+      builder.mask = 0;
+      return policyFromBuilder(self);
+    };
+    const permitClears = isThread
+      ? {
+        permitDiskReads: STRICT_DETECT_DISK_READ,
+        permitDiskWrites: STRICT_DETECT_DISK_WRITE,
+        permitCustomSlowCalls: STRICT_DETECT_CUSTOM_SLOW_CALL,
+        permitNetwork: STRICT_DETECT_NETWORK,
+        permitUnbufferedIo: STRICT_DETECT_UNBUFFERED_IO,
+        permitResourceMismatches: STRICT_DETECT_RESOURCE_MISMATCH,
+        permitExplicitGc: STRICT_DETECT_EXPLICIT_GC,
+      }
+      : {
+        permitActivityLeaks: STRICT_VM_ACTIVITY_LEAKS,
+        permitNonSdkApiUsage: STRICT_VM_NON_SDK_API_USAGE,
+        permitUntaggedSockets: STRICT_VM_UNTAGGED_SOCKET,
+        permitImplicitDirectBoot: STRICT_VM_IMPLICIT_DIRECT_BOOT,
+        permitCredentialProtectedWhileLocked: STRICT_VM_CREDENTIAL_PROTECTED_WHILE_LOCKED,
+        permitIncorrectContextUse: STRICT_VM_INCORRECT_CONTEXT_USE,
+        permitUnsafeIntentLaunch: STRICT_VM_UNSAFE_INTENT_LAUNCH,
+        permitFileUriExposure: STRICT_VM_FILE_URI_EXPOSURE,
+        permitContentUriWithoutPermission: STRICT_VM_CONTENT_URI_WITHOUT_PERMISSION,
+        permitNonSdkApi: STRICT_VM_NON_SDK_API_USAGE,
+        permitCleartextNetwork: STRICT_VM_CLEARTEXT_NETWORK,
+      };
+    for (const [name, bit] of Object.entries(permitClears)) {
+      methods[`${name}()${builderDescriptor}`] = (self) => {
+        const builder = strictModeBuilderState(self);
+        builder.mask = (Number(builder.mask) | 0) & ~bit;
+        return policyFromBuilder(self);
+      };
+    }
+    const penalties = {
+      penaltyLog: 'log',
+      penaltyDeath: 'death',
+      penaltyDeathOnNetwork: 'deathOnNetwork',
+      penaltyDialog: 'dialog',
+      penaltyFlashScreen: 'flashScreen',
+      penaltyDropBox: 'dropBox',
+      penaltyDeathOnFileUriExposure: 'deathOnFileUriExposure',
+      penaltyDeathOnCleartextNetwork: 'deathOnCleartextNetwork',
+    };
+    for (const [name, penalty] of Object.entries(penalties)) {
+      methods[`${name}()${builderDescriptor}`] = (self) => {
+        strictModeBuilderState(self).penalty = penalty;
+        return policyFromBuilder(self);
+      };
+    }
+    if (isThread) {
+      methods[`penaltyListener(Ljava/util/concurrent/Executor;Landroid/os/StrictMode$OnThreadViolationListener;)${builderDescriptor}`] =
+        (self, [executor, listener]) => {
+          strictModeBuilderState(self).listeners.push({ executor, listener, kind: 'thread' });
+          return policyFromBuilder(self);
+        };
+      methods[`penaltyListener(Landroid/os/StrictMode$OnThreadViolationListener;Ljava/util/concurrent/Executor;)${builderDescriptor}`] =
+        (self, [listener, executor]) => {
+          strictModeBuilderState(self).listeners.push({ executor, listener, kind: 'thread' });
+          return policyFromBuilder(self);
+        };
+    } else {
+      methods[`penaltyListener(Ljava/util/concurrent/Executor;Landroid/os/StrictMode$OnVmViolationListener;)${builderDescriptor}`] =
+        (self, [executor, listener]) => {
+          strictModeBuilderState(self).listeners.push({ executor, listener, kind: 'vm' });
+          return policyFromBuilder(self);
+        };
+      methods[`penaltyListener(Landroid/os/StrictMode$OnVmViolationListener;Ljava/util/concurrent/Executor;)${builderDescriptor}`] =
+        (self, [listener, executor]) => {
+          strictModeBuilderState(self).listeners.push({ executor, listener, kind: 'vm' });
+          return policyFromBuilder(self);
+        };
+      methods[`setClassInstanceLimit(Ljava/lang/Class;I)${builderDescriptor}`] = (self, [clazz, limit]) => {
+        const builder = strictModeBuilderState(self);
+        builder.classInstanceLimit.set(strictModeClassName(clazz), Number(limit) | 0);
+        return policyFromBuilder(self);
+      };
     }
     return methods;
   }
@@ -10940,20 +11391,283 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/os/StrictMode;', {
       super: 'Ljava/lang/Object;',
       staticMethods: {
-        'setThreadPolicy(Landroid/os/StrictMode$ThreadPolicy;)V': () => undefined,
-        'getThreadPolicy()Landroid/os/StrictMode$ThreadPolicy;': (_self, _args, vm) => vm.allocateObject(vm.registry.resolve('Landroid/os/StrictMode$ThreadPolicy;')),
-        'setVmPolicy(Landroid/os/StrictMode$VmPolicy;)V': () => undefined,
-        'getVmPolicy()Landroid/os/StrictMode$VmPolicy;': (_self, _args, vm) => vm.allocateObject(vm.registry.resolve('Landroid/os/StrictMode$VmPolicy;')),
-        'allowThreadDiskReads()Landroid/os/StrictMode$ThreadPolicy;': (_self, _args, vm) => vm.allocateObject(vm.registry.resolve('Landroid/os/StrictMode$ThreadPolicy;')),
-        'allowThreadDiskWrites()Landroid/os/StrictMode$ThreadPolicy;': (_self, _args, vm) => vm.allocateObject(vm.registry.resolve('Landroid/os/StrictMode$ThreadPolicy;')),
-        'enableDefaults()V': () => undefined,
-        'noteSlowCall(Ljava/lang/String;)V': () => undefined,
-        'noteDiskWrite()V': () => undefined,
-        'noteDiskRead()V': () => undefined,
+        'setThreadPolicy(Landroid/os/StrictMode$ThreadPolicy;)V': (_self, [policy], vm) => {
+          const state = strictModeState(vm);
+          state.threadPolicy = policy ?? strictModePolicyObject(vm, 'Landroid/os/StrictMode$ThreadPolicy;', { mask: 0 });
+          strictModeSyncListeners(vm, 'Landroid/os/StrictMode$ThreadPolicy;', state.threadPolicy);
+        },
+        'getThreadPolicy()Landroid/os/StrictMode$ThreadPolicy;': (_self, _args, vm) => {
+          const state = strictModeState(vm);
+          if (!state.threadPolicy) state.threadPolicy = strictModePolicyObject(vm, 'Landroid/os/StrictMode$ThreadPolicy;', { mask: 0 });
+          return state.threadPolicy;
+        },
+        'setVmPolicy(Landroid/os/StrictMode$VmPolicy;)V': (_self, [policy], vm) => {
+          const state = strictModeState(vm);
+          state.vmPolicy = policy ?? strictModePolicyObject(vm, 'Landroid/os/StrictMode$VmPolicy;', { mask: 0 });
+          strictModeSyncListeners(vm, 'Landroid/os/StrictMode$VmPolicy;', state.vmPolicy);
+        },
+        'getVmPolicy()Landroid/os/StrictMode$VmPolicy;': (_self, _args, vm) => {
+          const state = strictModeState(vm);
+          if (!state.vmPolicy) state.vmPolicy = strictModePolicyObject(vm, 'Landroid/os/StrictMode$VmPolicy;', { mask: 0 });
+          return state.vmPolicy;
+        },
+        'allowThreadDiskReads()Landroid/os/StrictMode$ThreadPolicy;': (_self, _args, vm) => {
+          const state = strictModeState(vm);
+          const previous = state.threadPolicy;
+          state.threadPolicy = strictModePolicyObject(vm, 'Landroid/os/StrictMode$ThreadPolicy;', {
+            mask: strictModePolicyMask(previous) & ~STRICT_DETECT_DISK_READ,
+            penalty: previous?.$peer?.penalty,
+          });
+          return previous ?? state.threadPolicy;
+        },
+        'allowThreadDiskWrites()Landroid/os/StrictMode$ThreadPolicy;': (_self, _args, vm) => {
+          const state = strictModeState(vm);
+          const previous = state.threadPolicy;
+          state.threadPolicy = strictModePolicyObject(vm, 'Landroid/os/StrictMode$ThreadPolicy;', {
+            mask: strictModePolicyMask(previous) & ~(STRICT_DETECT_DISK_WRITE | STRICT_DETECT_DISK_READ),
+            penalty: previous?.$peer?.penalty,
+          });
+          return previous ?? state.threadPolicy;
+        },
+        'enableDefaults()V': (_self, _args, vm) => {
+          strictModeSetPolicy(vm, 'Landroid/os/StrictMode$ThreadPolicy;', STRICT_DETECT_ALL_THREAD, 'log');
+          strictModeSetPolicy(vm, 'Landroid/os/StrictMode$VmPolicy;', STRICT_DETECT_ALL_VM, 'log');
+        },
+        'noteSlowCall(Ljava/lang/String;)V': (_self, [name], vm) => {
+          if (strictModeThreadEnabled(vm, STRICT_DETECT_CUSTOM_SLOW_CALL)) {
+            strictModeRecordViolation(vm, 'thread', `Slow call: ${jsString(name) ?? ''}`);
+          }
+        },
+        'noteDiskWrite()V': (_self, _args, vm) => {
+          if (strictModeThreadEnabled(vm, STRICT_DETECT_DISK_WRITE)) strictModeRecordViolation(vm, 'thread', 'Disk write');
+        },
+        'noteDiskRead()V': (_self, _args, vm) => {
+          if (strictModeThreadEnabled(vm, STRICT_DETECT_DISK_READ)) strictModeRecordViolation(vm, 'thread', 'Disk read');
+        },
+        'setViolationLogger(Landroid/os/StrictMode$ViolationLogger;)V': (_self, [logger], vm) => {
+          strictModeState(vm).violationLogger = logger ?? null;
+        },
+        'setThreadPolicyMask(I)V': (_self, [mask], vm) => {
+          strictModeSetPolicy(vm, 'Landroid/os/StrictMode$ThreadPolicy;', mask | 0, 'log');
+        },
+        'getThreadPolicyMask()I': (_self, _args, vm) => strictModePolicyMask(strictModeState(vm).threadPolicy),
+        'allowThreadDiskWritesMask()I': (_self, _args, vm) => {
+          const state = strictModeState(vm);
+          const oldMask = strictModePolicyMask(state.threadPolicy);
+          state.threadPolicy = strictModePolicyObject(vm, 'Landroid/os/StrictMode$ThreadPolicy;', {
+            mask: oldMask & ~(STRICT_DETECT_DISK_WRITE | STRICT_DETECT_DISK_READ),
+          });
+          return oldMask;
+        },
+        'allowThreadDiskReadsMask()I': (_self, _args, vm) => {
+          const state = strictModeState(vm);
+          const oldMask = strictModePolicyMask(state.threadPolicy);
+          state.threadPolicy = strictModePolicyObject(vm, 'Landroid/os/StrictMode$ThreadPolicy;', {
+            mask: oldMask & ~STRICT_DETECT_DISK_READ,
+          });
+          return oldMask;
+        },
+        'allowThreadViolations()Landroid/os/StrictMode$ThreadPolicy;': (_self, _args, vm) =>
+          strictModeSetPolicy(vm, 'Landroid/os/StrictMode$ThreadPolicy;', 0, 'log'),
+        'allowVmViolations()Landroid/os/StrictMode$VmPolicy;': (_self, _args, vm) =>
+          strictModeSetPolicy(vm, 'Landroid/os/StrictMode$VmPolicy;', 0, 'log'),
+        'isBundledSystemApp(Landroid/content/pm/ApplicationInfo;)Z': (_self, [info]) =>
+          strictModeIsBundledSystemApp(info) ? 1 : 0,
+        'initThreadDefaults(Landroid/content/pm/ApplicationInfo;)V': (_self, [info], vm) => {
+          const bundledSystem = strictModeIsBundledSystemApp(info);
+          let mask = STRICT_DETECT_NETWORK | STRICT_DETECT_CUSTOM_SLOW_CALL;
+          if (!bundledSystem) mask |= STRICT_DETECT_DISK_READ | STRICT_DETECT_DISK_WRITE;
+          strictModeSetPolicy(vm, 'Landroid/os/StrictMode$ThreadPolicy;', mask, 'log');
+        },
+        'initVmDefaults(Landroid/content/pm/ApplicationInfo;)V': (_self, [info], vm) => {
+          let mask = STRICT_VM_ACTIVITY_LEAKS | STRICT_VM_CLOSABLE_LEAKS | STRICT_VM_REGISTRATION_LEAKS |
+            STRICT_VM_SQLITE_OBJECT_LEAKS | STRICT_VM_FILE_URI_EXPOSURE | STRICT_VM_INSTANCE_LEAKS;
+          if (!strictModeIsBundledSystemApp(info)) {
+            mask |= STRICT_VM_CLEARTEXT_NETWORK | STRICT_VM_CONTENT_URI_WITHOUT_PERMISSION |
+              STRICT_VM_NON_SDK_API_USAGE | STRICT_VM_UNTAGGED_SOCKET | STRICT_VM_IMPLICIT_DIRECT_BOOT |
+              STRICT_VM_CREDENTIAL_PROTECTED_WHILE_LOCKED | STRICT_VM_INCORRECT_CONTEXT_USE |
+              STRICT_VM_UNSAFE_INTENT_LAUNCH;
+          }
+          strictModeSetPolicy(vm, 'Landroid/os/StrictMode$VmPolicy;', mask, 'log');
+        },
+        'enableDeathOnFileUriExposure()V': (_self, _args, vm) => {
+          strictModeState(vm).deathOnFileUriExposure = true;
+        },
+        'disableDeathOnFileUriExposure()V': (_self, _args, vm) => {
+          strictModeState(vm).deathOnFileUriExposure = false;
+        },
+        'conditionallyCheckInstanceCounts()V': (_self, _args, vm) => {
+          const state = strictModeState(vm);
+          state.lastInstanceCountCheck = Date.now();
+          const policy = state.vmPolicy?.$peer;
+          if (!policy) return;
+          for (const [className, limit] of policy.classInstanceLimit || []) {
+            const count = state.activityCounts.get(className) || 0;
+            if (count > limit) {
+              strictModeRecordViolation(vm, 'vm',
+                `Too many ${className} instances: ${count} > ${limit}`);
+            }
+          }
+        },
+        'vmSqliteObjectLeaksEnabled()Z': (_self, _args, vm) => (strictModeVmEnabled(vm, STRICT_VM_SQLITE_OBJECT_LEAKS) ? 1 : 0),
+        'vmClosableObjectLeaksEnabled()Z': (_self, _args, vm) => (strictModeVmEnabled(vm, STRICT_VM_CLOSABLE_LEAKS) ? 1 : 0),
+        'vmRegistrationLeaksEnabled()Z': (_self, _args, vm) => (strictModeVmEnabled(vm, STRICT_VM_REGISTRATION_LEAKS) ? 1 : 0),
+        'vmFileUriExposureEnabled()Z': (_self, _args, vm) => (strictModeVmEnabled(vm, STRICT_VM_FILE_URI_EXPOSURE) ? 1 : 0),
+        'vmCleartextNetworkEnabled()Z': (_self, _args, vm) => (strictModeVmEnabled(vm, STRICT_VM_CLEARTEXT_NETWORK) ? 1 : 0),
+        'vmContentUriWithoutPermissionEnabled()Z': (_self, _args, vm) =>
+          (strictModeVmEnabled(vm, STRICT_VM_CONTENT_URI_WITHOUT_PERMISSION) ? 1 : 0),
+        'vmUntaggedSocketEnabled()Z': (_self, _args, vm) => (strictModeVmEnabled(vm, STRICT_VM_UNTAGGED_SOCKET) ? 1 : 0),
+        'vmImplicitDirectBootEnabled()Z': (_self, _args, vm) => (strictModeVmEnabled(vm, STRICT_VM_IMPLICIT_DIRECT_BOOT) ? 1 : 0),
+        'vmCredentialProtectedWhileLockedEnabled()Z': (_self, _args, vm) =>
+          (strictModeVmEnabled(vm, STRICT_VM_CREDENTIAL_PROTECTED_WHILE_LOCKED) ? 1 : 0),
+        'vmIncorrectContextUseEnabled()Z': (_self, _args, vm) => (strictModeVmEnabled(vm, STRICT_VM_INCORRECT_CONTEXT_USE) ? 1 : 0),
+        'vmUnsafeIntentLaunchEnabled()Z': (_self, _args, vm) => (strictModeVmEnabled(vm, STRICT_VM_UNSAFE_INTENT_LAUNCH) ? 1 : 0),
+        'onSqliteObjectLeaked(Ljava/lang/String;Ljava/lang/Throwable;)V': (_self, [message, throwable], vm) => {
+          if (strictModeVmEnabled(vm, STRICT_VM_SQLITE_OBJECT_LEAKS)) {
+            strictModeRecordViolation(vm, 'vm', jsString(message) ?? 'SQLite object leaked', throwable);
+          }
+        },
+        'onWebViewMethodCalledOnWrongThread(Ljava/lang/Throwable;)V': (_self, [throwable], vm) => {
+          strictModeRecordViolation(vm, 'thread', 'WebView method called on wrong thread', throwable);
+        },
+        'onIntentReceiverLeaked(Ljava/lang/Throwable;)V': (_self, [throwable], vm) => {
+          if (strictModeVmEnabled(vm, STRICT_VM_REGISTRATION_LEAKS)) {
+            strictModeRecordViolation(vm, 'vm', 'IntentReceiver leaked', throwable);
+          }
+        },
+        'onServiceConnectionLeaked(Ljava/lang/Throwable;)V': (_self, [throwable], vm) => {
+          if (strictModeVmEnabled(vm, STRICT_VM_REGISTRATION_LEAKS)) {
+            strictModeRecordViolation(vm, 'vm', 'ServiceConnection leaked', throwable);
+          }
+        },
+        'onFileUriExposed(Landroid/net/Uri;Ljava/lang/String;)V': (_self, [uri, message], vm) => {
+          if (strictModeVmEnabled(vm, STRICT_VM_FILE_URI_EXPOSURE)) {
+            const text = uri?.$peer?.$value ?? jsString(message) ?? '';
+            strictModeRecordViolation(vm, 'vm', `File URI exposed: ${text}`);
+          }
+        },
+        'onContentUriWithoutPermission(Landroid/net/Uri;Ljava/lang/String;)V': (_self, [uri, message], vm) => {
+          if (strictModeVmEnabled(vm, STRICT_VM_CONTENT_URI_WITHOUT_PERMISSION)) {
+            const text = uri?.$peer?.$value ?? '';
+            strictModeRecordViolation(vm, 'vm', `Content URI without permission: ${text} (${jsString(message) ?? ''})`);
+          }
+        },
+        'onCleartextNetworkDetected([B)V': (_self, [data], vm) => {
+          if (strictModeVmEnabled(vm, STRICT_VM_CLEARTEXT_NETWORK)) {
+            const length = data?.$data?.length ?? data?.length ?? 0;
+            strictModeRecordViolation(vm, 'vm', `Cleartext network detected (${length} bytes)`);
+          }
+        },
+        'onUntaggedSocket()V': (_self, _args, vm) => {
+          if (strictModeVmEnabled(vm, STRICT_VM_UNTAGGED_SOCKET)) {
+            strictModeRecordViolation(vm, 'vm', 'Untagged socket');
+          }
+        },
+        'onImplicitDirectBoot()V': (_self, _args, vm) => {
+          if (strictModeVmEnabled(vm, STRICT_VM_IMPLICIT_DIRECT_BOOT)) {
+            strictModeRecordViolation(vm, 'vm', 'Implicit direct boot');
+          }
+        },
+        'onIncorrectContextUsed(Ljava/lang/String;Ljava/lang/Throwable;)V': (_self, [message, throwable], vm) => {
+          if (strictModeVmEnabled(vm, STRICT_VM_INCORRECT_CONTEXT_USE)) {
+            strictModeRecordViolation(vm, 'vm', jsString(message) ?? 'Incorrect context used', throwable);
+          }
+        },
+        'assertConfigurationContext(Landroid/content/Context;Ljava/lang/String;)V': (_self, [context, method], vm) => {
+          if (!strictModeVmEnabled(vm, STRICT_VM_INCORRECT_CONTEXT_USE)) return;
+          let uiContext = true;
+          if (context) {
+            try {
+              uiContext = vm.invokeByName('isUiContext', '()Z', context) !== 0;
+            } catch (_) {
+              uiContext = true;
+            }
+          }
+          if (!context || !uiContext) {
+            strictModeRecordViolation(vm, 'vm',
+              `${jsString(method) ?? 'method'} requires a configuration context`);
+          }
+        },
+        'assertUiContext(Landroid/content/Context;Ljava/lang/String;)V': (_self, [context, method], vm) => {
+          if (!strictModeVmEnabled(vm, STRICT_VM_INCORRECT_CONTEXT_USE)) return;
+          let uiContext = true;
+          if (context) {
+            try {
+              uiContext = vm.invokeByName('isUiContext', '()Z', context) !== 0;
+            } catch (_) {
+              uiContext = true;
+            }
+          }
+          if (!context || !uiContext) {
+            strictModeRecordViolation(vm, 'vm', `${jsString(method) ?? 'method'} requires a UI context`);
+          }
+        },
+        'onUnsafeIntentLaunch(Landroid/content/Intent;)V': (_self, [intent], vm) => {
+          if (strictModeVmEnabled(vm, STRICT_VM_UNSAFE_INTENT_LAUNCH)) {
+            const action = intent?.$peer?.action ?? '';
+            strictModeRecordViolation(vm, 'vm', `Unsafe Intent launch: ${action}`);
+          }
+        },
+        'onVmPolicyViolation(Landroid/os/strictmode/Violation;)V': (_self, [violation], vm) => {
+          if (violation) strictModeDispatch(vm, violation);
+        },
+        'onVmPolicyViolation(Landroid/os/strictmode/Violation;Z)V': (_self, [violation], vm) => {
+          if (violation) strictModeDispatch(vm, violation);
+        },
+        'enterCriticalSpan(Ljava/lang/String;)Landroid/os/StrictMode$Span;': (_self, [name], vm) => {
+          const state = strictModeState(vm);
+          const span = vm.allocateRawObject('Landroid/os/StrictMode$Span;');
+          span.$peer = { vm, name: jsString(name) ?? '', start: Date.now(), finished: false };
+          state.criticalSpans.push(span);
+          return span;
+        },
+        'noteResourceMismatch(Ljava/lang/Object;)V': (_self, [resource], vm) => {
+          if (strictModeThreadEnabled(vm, STRICT_DETECT_RESOURCE_MISMATCH)) {
+            strictModeRecordViolation(vm, 'thread', `Resource mismatch: ${strictModeClassName(resource)}`);
+          }
+        },
+        'noteUnbufferedIO()V': (_self, _args, vm) => {
+          if (strictModeThreadEnabled(vm, STRICT_DETECT_UNBUFFERED_IO)) {
+            strictModeRecordViolation(vm, 'thread', 'Unbuffered I/O');
+          }
+        },
+        'trackActivity(Ljava/lang/Object;)Ljava/lang/Object;': (_self, [activity], vm) => {
+          const state = strictModeState(vm);
+          const className = strictModeClassName(activity);
+          strictModeIncrementActivityCount(vm, className);
+          state.trackedActivities.push(activity);
+          return activity;
+        },
+        'incrementExpectedActivityCount(Ljava/lang/Class;)V': (_self, [clazz], vm) => {
+          strictModeIncrementActivityCount(vm, strictModeClassName(clazz));
+        },
+        'decrementExpectedActivityCount(Ljava/lang/Class;)V': (_self, [clazz], vm) => {
+          const state = strictModeState(vm);
+          const key = strictModeClassName(clazz);
+          const next = (state.activityCounts.get(key) || 0) - 1;
+          if (next <= 0) state.activityCounts.delete(key);
+          else state.activityCounts.set(key, next);
+        },
       },
     }),
     nativeDef('Landroid/os/StrictMode$ThreadPolicy;', { super: 'Ljava/lang/Object;' }),
     nativeDef('Landroid/os/StrictMode$VmPolicy;', { super: 'Ljava/lang/Object;' }),
+    nativeDef('Landroid/os/StrictMode$Span;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'finish()V': (self) => {
+          const peer = self?.$peer ?? self;
+          if (peer && !peer.finished) {
+            peer.finished = true;
+            peer.end = Date.now();
+          }
+        },
+      },
+    }),
+    nativeDef('Landroid/os/StrictMode$ViolationLogger;', { super: 'Ljava/lang/Object;' }),
+    nativeDef('Landroid/os/StrictMode$OnThreadViolationListener;', { super: 'Ljava/lang/Object;' }),
+    nativeDef('Landroid/os/StrictMode$OnVmViolationListener;', { super: 'Ljava/lang/Object;' }),
+    nativeDef('Landroid/os/strictmode/Violation;', { super: 'Ljava/lang/Object;' }),
     nativeDef('Landroid/os/StrictMode$ThreadPolicy$Builder;', {
       super: 'Ljava/lang/Object;',
       methods: strictModePolicyBuilderMethods('Landroid/os/StrictMode$ThreadPolicy;', 'Landroid/os/StrictMode$ThreadPolicy$Builder;'),
@@ -14669,26 +15383,51 @@ function vmShowChild(self, index) {
         '<init>()V': () => undefined,
       },
       staticMethods: {
-        'myPid()I': () => 4242,
-        'myTid()I': () => 4242,
-        'myUid()I': () => 10000,
+        'myPid()I': () => PROCESS_SELF_PID,
+        'myTid()I': () => PROCESS_SELF_PID,
+        'myUid()I': () => PROCESS_SELF_UID,
+        'myPpid()I': () => PROCESS_SELF_PPID,
         'getElapsedCpuTime()J': (_self, _args, vm) => BigInt(Date.now() - (vm.$processWallStart ??= Date.now())),
-        'getThreadPriority(I)I': () => 0,
-        'setThreadPriority(I)V': () => undefined,
-        'setThreadPriority(II)V': (_self, [tid, priority]) => {
-          // 模拟器没有真实调度器；要求非负优先级与 AOSP 的入参校验保持一致。
+        'getThreadPriority(I)I': (_self, [tid], vm) => {
+          const entry = processState(vm).threadSchedulers.get(Number(tid) | 0);
+          return Number(entry?.priority ?? 0) | 0;
+        },
+        'setThreadPriority(I)V': (_self, [priority], vm) => {
           const value = priority | 0;
           if (value < -20 || value > 19) throw new Error(`IllegalArgumentException: Priority out of range: ${value}`);
-          void tid;
+          const state = processState(vm);
+          const previous = state.threadSchedulers.get(PROCESS_SELF_PID) || {};
+          state.threadSchedulers.set(PROCESS_SELF_PID, { ...previous, priority: value });
         },
-        'getStartElapsedRealtime()J': () => BigInt(PROCESS_START_ELAPSED),
-        'getStartUptimeMillis()J': () => BigInt(PROCESS_START_ELAPSED),
+        'setThreadPriority(II)V': (_self, [tid, priority], vm) => {
+          const value = priority | 0;
+          if (value < -20 || value > 19) throw new Error(`IllegalArgumentException: Priority out of range: ${value}`);
+          const state = processState(vm);
+          const key = Number(tid) | 0;
+          const previous = state.threadSchedulers.get(key) || {};
+          state.threadSchedulers.set(key, { ...previous, priority: value });
+        },
+        'getStartElapsedRealtime()J': (_self, _args, vm) => processState(vm).startElapsed ?? BigInt(PROCESS_START_ELAPSED),
+        'getStartUptimeMillis()J': (_self, _args, vm) => processState(vm).startUptime ?? BigInt(PROCESS_START_ELAPSED),
+        'setStartTimes(JJ)V': (_self, [elapsed, uptime], vm) => {
+          const state = processState(vm);
+          state.startElapsed = BigInt(elapsed ?? 0);
+          state.startUptime = BigInt(uptime ?? 0);
+        },
         'is64Bit()Z': () => 1,
         'isIsolated()Z': () => 0,
         'supportsProcesses()Z': () => 1,
         'isApplicationUid(I)Z': (_self, [uid]) => {
           const value = uid | 0;
           return (value >= 10000 && value < 20000) ? 1 : 0;
+        },
+        'isCoreUid(I)Z': (_self, [uid]) => {
+          const value = uid | 0;
+          return (value >= 0 && value < 10000) ? 1 : 0;
+        },
+        'isIsolated(I)Z': (_self, [uid]) => {
+          const value = uid | 0;
+          return (value >= 90000 && value <= 99999) ? 1 : 0;
         },
         'myUserHandle()Landroid/os/UserHandle;': (_self, _args, vm) => {
           const handle = vm.allocateRawObject('Landroid/os/UserHandle;');
@@ -14697,16 +15436,213 @@ function vmShowChild(self, index) {
         },
         'getUidForName(Ljava/lang/String;)I': (_self, [name]) => processIdForName(jsString(name), 10000),
         'getGidForName(Ljava/lang/String;)I': (_self, [name]) => processIdForName(jsString(name), 10000),
+        'getUidForPid(I)I': (_self, [pid], vm) => processEntry(vm, pid)?.uid ?? -1,
+        'getParentPid(I)I': (_self, [pid], vm) => processEntry(vm, pid)?.ppid ?? -1,
+        'getThreadGroupLeader(I)I': (_self, [tid], vm) => {
+          const target = Number(tid) | 0;
+          for (const entry of processState(vm).processes.values()) {
+            if (entry.threads.has(target)) return entry.pid;
+          }
+          return target;
+        },
         'getExclusiveCores()[I': (_self, _args, vm) => vm.newArray('[I', 0, null),
         'killProcess(I)V': (_self, [pid], vm) => {
-          if ((pid | 0) !== 4242) return;
-          vm.log('warn', 'Process', 'killProcess(自身 pid) 被忽略');
+          const target = pid | 0;
+          if (target === PROCESS_SELF_PID) {
+            vm.log('warn', 'Process', 'killProcess(自身 pid) 被忽略');
+            return;
+          }
+          processHandleSignal(vm, target, 9);
+        },
+        'killProcessQuiet(I)V': (_self, [pid], vm) => {
+          const target = pid | 0;
+          if (target === PROCESS_SELF_PID) return;
+          processHandleSignal(vm, target, 9);
         },
         'sendSignal(II)V': (_self, [pid, signal], vm) => {
-          if ((pid | 0) !== 4242) return;
-          vm.log('warn', 'Process', `sendSignal(${signal | 0}) 被忽略`);
+          const target = pid | 0;
+          if (target === PROCESS_SELF_PID) {
+            vm.log('warn', 'Process', `sendSignal(${signal | 0}) 被忽略`);
+            return;
+          }
+          processHandleSignal(vm, target, signal);
+        },
+        'sendSignalQuiet(II)V': (_self, [pid, signal], vm) => {
+          if ((pid | 0) === PROCESS_SELF_PID) return;
+          processHandleSignal(vm, pid, signal);
+        },
+        'setCanSelfBackground(Z)V': (_self, [canBackground], vm) => {
+          processState(vm).canSelfBackground = Boolean(canBackground);
+        },
+        'setThreadGroup(II)V': (_self, [tid, group], vm) => {
+          processState(vm).threadGroups.set(Number(tid) | 0, Number(group) | 0);
+        },
+        'setThreadGroupAndCpuset(II)V': (_self, [tid, group], vm) => {
+          processState(vm).threadGroups.set(Number(tid) | 0, Number(group) | 0);
+        },
+        'setProcessGroup(II)V': (_self, [pid, group], vm) => {
+          const entry = processEntry(vm, pid);
+          if (entry) entry.group = Number(group) | 0;
+          else processState(vm).threadGroups.set(Number(pid) | 0, Number(group) | 0);
+        },
+        'setProcessFrozen(IIZ)V': (_self, [uid, pid, frozen], vm) => {
+          void uid;
+          const entry = processEntry(vm, pid);
+          if (entry) entry.frozen = Boolean(frozen);
+          else processState(vm).frozen = Boolean(frozen);
+        },
+        'enableFreezer(Z)V': (_self, [enabled], vm) => {
+          processState(vm).freezerEnabled = Boolean(enabled);
+        },
+        'getProcessGroup(I)I': (_self, [pid], vm) => {
+          const state = processState(vm);
+          const entry = processEntry(vm, pid);
+          if (entry && Number.isFinite(entry.group) && entry.group >= 0) return entry.group;
+          const group = state.threadGroups.get(Number(pid) | 0);
+          return Number.isFinite(group) ? group | 0 : -1;
+        },
+        'createProcessGroup(II)I': (_self, [uid, pid], vm) => {
+          void uid;
+          const state = processState(vm);
+          const group = state.nextGroup++;
+          const entry = processEntry(vm, pid);
+          if (entry) entry.group = group;
+          else state.threadGroups.set(Number(pid) | 0, group);
+          return 0;
+        },
+        'getThreadScheduler(I)I': (_self, [tid], vm) => {
+          const entry = processState(vm).threadSchedulers.get(Number(tid) | 0);
+          return Number.isFinite(entry?.policy) ? entry.policy | 0 : -1;
+        },
+        'setThreadScheduler(III)V': (_self, [tid, policy, priority], vm) => {
+          const state = processState(vm);
+          state.threadSchedulers.set(Number(tid) | 0, { policy: policy | 0, priority: priority | 0 });
+        },
+        'setSwappiness(IZ)Z': (_self, [swappiness], vm) => {
+          processState(vm).swappiness = Number(swappiness) | 0;
+          return 1;
+        },
+        'setArgV0(Ljava/lang/String;)V': (_self, [name], vm) => {
+          processState(vm).argv0 = jsString(name) ?? '';
+        },
+        'setUid(I)I': (_self, [uid], vm) => {
+          processState(vm).uid = uid | 0;
+          return 0;
+        },
+        'setGid(I)I': (_self, [gid], vm) => {
+          processState(vm).gid = gid | 0;
+          return 0;
+        },
+        'getFreeMemory()J': (_self, _args, vm) => BigInt(processState(vm).freeMemory),
+        'getTotalMemory()J': (_self, _args, vm) => BigInt(processState(vm).totalMemory),
+        'start(Ljava/lang/String;Ljava/lang/String;II[IIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IZ[JLjava/util/Map;Ljava/util/Map;ZZ[Ljava/lang/String;)Landroid/os/Process$ProcessStartResult;':
+          (_self, args, vm) => {
+            const name = jsString(args[1]) || jsString(args[0]) || 'process';
+            const packageName = jsString(args[13]) || name;
+            return processStartResult(vm, name, toInt(args[2]), toInt(args[3]), packageName);
+          },
+        'startWebView(Ljava/lang/String;Ljava/lang/String;II[IIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[J[Ljava/lang/String;)Landroid/os/Process$ProcessStartResult;':
+          (_self, args, vm) => {
+            const name = jsString(args[1]) || jsString(args[0]) || 'webview';
+            const packageName = jsString(args[13]) || name;
+            return processStartResult(vm, name, toInt(args[2]), toInt(args[3]), packageName);
+          },
+        'readProcLines(Ljava/lang/String;[Ljava/lang/String;[J)V': (_self, [file, fields, outLongs], vm) => {
+          const text = processProcText(vm, file);
+          const names = Array.from(fields?.$data ?? fields ?? []);
+          const lines = text.split(/\r?\n/);
+          names.forEach((field, index) => {
+            const name = jsString(field) ?? '';
+            const line = lines.find((candidate) => candidate.trimStart().startsWith(name));
+            if (!line) return;
+            const match = /-?\d+/.exec(line);
+            processWriteSlot(outLongs, index, match ? BigInt(Number.parseInt(match[0], 10)) : 0n);
+          });
+        },
+        'getPids(Ljava/lang/String;[I)[I': (_self, [prefix, outPids], vm) => {
+          const pids = processMatchingPids(vm, jsString(prefix));
+          if (!outPids) return vm.newArray('[I', pids.length, pids);
+          const capacity = outPids.$data?.length ?? (Array.isArray(outPids) ? outPids.length : 0);
+          const filled = Math.min(capacity, pids.length);
+          for (let index = 0; index < filled; index++) processWriteSlot(outPids, index, pids[index]);
+          const remaining = pids.slice(filled);
+          return vm.newArray('[I', remaining.length, remaining);
+        },
+        'readProcFile(Ljava/lang/String;[I[Ljava/lang/String;[J[F)Z': (_self, [file, format, outStrings, outLongs, outFloats], vm) => {
+          const text = processProcText(vm, file);
+          if (!text) return 0;
+          return processReadValues(text, format, outStrings, outLongs, outFloats) ? 1 : 0;
+        },
+        'parseProcLine([BII[I[Ljava/lang/String;[J[F)Z': (_self, [bytes, start, end, format, outStrings, outLongs, outFloats]) => {
+          const data = bytes?.$data ?? bytes ?? [];
+          const from = Math.max(0, start | 0);
+          const to = Math.min(data.length, end | 0);
+          let text = '';
+          for (let index = from; index < to; index++) text += String.fromCharCode(data[index] & 0xff);
+          return processReadValues(text, format, outStrings, outLongs, outFloats) ? 1 : 0;
+        },
+        'getPidsForCommands([Ljava/lang/String;)[I': (_self, [commands], vm) => {
+          const names = Array.from(commands?.$data ?? commands ?? []);
+          const pids = [];
+          for (const command of names) {
+            for (const pid of processMatchingPids(vm, jsString(command))) {
+              if (!pids.includes(pid)) pids.push(pid);
+            }
+          }
+          pids.sort((left, right) => left - right);
+          return vm.newArray('[I', pids.length, pids);
+        },
+        'getPss(I)J': (_self, [pid], vm) => BigInt(processEntry(vm, pid)?.pss ?? 0),
+        'getRss(I)[J': (_self, [pid], vm) => {
+          const rss = BigInt(processEntry(vm, pid)?.rss ?? 0);
+          const out = vm.newArray('[J', 1, null);
+          out.$data[0] = rss;
+          return out;
+        },
+        'killProcessGroup(II)I': (_self, [uid, pid], vm) => {
+          void uid;
+          const state = processState(vm);
+          state.killedGroups.push({ pid: Number(pid) | 0, time: Date.now() });
+          const entry = processEntry(vm, pid);
+          if (entry) entry.group = -1;
+          return 0;
+        },
+        'removeAllProcessGroups()V': (_self, _args, vm) => {
+          const state = processState(vm);
+          state.killedGroups.length = 0;
+          state.threadGroups.clear();
+          for (const entry of state.processes.values()) entry.group = -1;
+        },
+        'isThreadInProcess(II)Z': (_self, [tid, pid], vm) => {
+          const entry = processEntry(vm, pid);
+          if (!entry) return 0;
+          const thread = Number(tid) | 0;
+          return (thread === entry.pid || entry.threads.has(thread)) ? 1 : 0;
+        },
+        'waitForProcessDeath(II)V': (_self, [pid], vm) => {
+          const target = Number(pid) | 0;
+          if (target === PROCESS_SELF_PID) return;
+          const state = processState(vm);
+          state.processes.delete(target);
+          state.threadGroups.delete(target);
+        },
+        'supportsPidFd()Z': () => 0,
+        'openPidFd(II)Ljava/io/FileDescriptor;': (_self, [pid, flags], vm) => {
+          const target = Number(pid) | 0;
+          const state = processState(vm);
+          state.pidFds.push({ pid: target, flags: Number(flags) | 0, time: Date.now() });
+          const descriptor = vm.allocateRawObject('Ljava/io/FileDescriptor;');
+          descriptor.$peer = { vm, path: `/proc/${target}` };
+          return descriptor;
         },
       },
+    }),
+    nativeDef('Landroid/os/Process$ProcessStartResult;', {
+      super: 'Ljava/lang/Object;',
+      instanceFields: new Map([
+        ['pid:I', 0],
+        ['usingWrapper:Z', false],
+      ]),
     })
   );
 

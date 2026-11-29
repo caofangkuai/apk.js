@@ -1094,4 +1094,228 @@ vwCall('clearViewTranslationResponse()V');
 assert.equal(rootView.$translationResponse, null);
 assert.equal(vwStat('isDefaultFocusHighlightEnabled()Z'), 1);
 
+/* 28. StrictMode：策略掩码、违规分发与活动计数 */
+const SMD = 'Landroid/os/StrictMode;';
+const TP = 'Landroid/os/StrictMode$ThreadPolicy;';
+const TPB = 'Landroid/os/StrictMode$ThreadPolicy$Builder;';
+const VPB = 'Landroid/os/StrictMode$VmPolicy$Builder;';
+const SMB = 'Landroid/os/StrictMode$Span;';
+
+const tb = {};
+call(TPB, '<init>()V', tb);
+assert.ok(call(TPB, 'detectDiskReads()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb) === tb);
+call(TPB, 'detectDiskWrites()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb);
+call(TPB, 'detectNetwork()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb);
+call(TPB, 'detectCustomSlowCalls()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb);
+call(TPB, 'detectResourceMismatches()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb);
+call(TPB, 'detectUnbufferedIo()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb);
+call(TPB, 'detectExplicitGc()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb);
+const threadPolicy = call(TPB, 'build()Landroid/os/StrictMode$ThreadPolicy;', tb);
+assert.equal(threadPolicy.$peer.mask, 0x7f);
+stat(SMD, 'setThreadPolicy(Landroid/os/StrictMode$ThreadPolicy;)V', [threadPolicy]);
+assert.equal(stat(SMD, 'getThreadPolicyMask()I'), 0x7f);
+assert.ok(stat(SMD, 'getThreadPolicy()Landroid/os/StrictMode$ThreadPolicy;') === threadPolicy);
+
+assert.equal(stat(SMD, 'allowThreadDiskWritesMask()I'), 0x7f);
+assert.equal(stat(SMD, 'getThreadPolicyMask()I'), 0x7c);
+assert.equal(stat(SMD, 'allowThreadDiskReadsMask()I'), 0x7c);
+assert.equal(stat(SMD, 'getThreadPolicyMask()I'), 0x7c);
+
+call(TPB, 'permitDiskReads()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb);
+call(TPB, 'permitDiskWrites()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb);
+const laxThread = call(TPB, 'build()Landroid/os/StrictMode$ThreadPolicy;', tb);
+assert.equal(laxThread.$peer.mask, 0x7c);
+call(TPB, 'permitAll()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb);
+assert.equal(call(TPB, 'build()Landroid/os/StrictMode$ThreadPolicy;', tb).$peer.mask, 0);
+assert.equal(stat(SMD, 'allowThreadViolations()Landroid/os/StrictMode$ThreadPolicy;').$peer.mask, 0);
+
+const logged = [];
+stat(SMD, 'setViolationLogger(Landroid/os/StrictMode$ViolationLogger;)V', [{
+  onViolation(violation) { logged.push(violation.$peer.message); },
+}]);
+stat(SMD, 'setThreadPolicyMask(I)V', [0x3]);
+stat(SMD, 'noteDiskWrite()V');
+stat(SMD, 'noteDiskRead()V');
+stat(SMD, 'noteSlowCall(Ljava/lang/String;)V', ['slow']);
+assert.deepEqual(logged, ['Disk write', 'Disk read']);
+
+const threadSeen = [];
+call(TPB, '<init>()V', tb);
+call(TPB, 'detectDiskWrites()Landroid/os/StrictMode$ThreadPolicy$Builder;', tb);
+call(TPB, 'penaltyListener(Ljava/util/concurrent/Executor;Landroid/os/StrictMode$OnThreadViolationListener;)Landroid/os/StrictMode$ThreadPolicy$Builder;',
+  tb, [{ execute() {} }, { onThreadViolation(violation) { threadSeen.push(violation.$peer.kind); } }]);
+const listenedThread = call(TPB, 'build()Landroid/os/StrictMode$ThreadPolicy;', tb);
+assert.equal(listenedThread.$peer.listeners.length, 1);
+stat(SMD, 'setThreadPolicy(Landroid/os/StrictMode$ThreadPolicy;)V', [listenedThread]);
+stat(SMD, 'noteDiskWrite()V');
+assert.deepEqual(threadSeen, ['thread']);
+
+const vmBuilder = {};
+call(VPB, '<init>()V', vmBuilder);
+assert.ok(call(VPB, 'detectAll()Landroid/os/StrictMode$VmPolicy$Builder;', vmBuilder) === vmBuilder);
+const fullVm = call(VPB, 'build()Landroid/os/StrictMode$VmPolicy;', vmBuilder);
+assert.equal(fullVm.$peer.mask, 0x7ffe);
+stat(SMD, 'setVmPolicy(Landroid/os/StrictMode$VmPolicy;)V', [fullVm]);
+assert.equal(stat(SMD, 'vmFileUriExposureEnabled()Z'), 1);
+assert.equal(stat(SMD, 'vmCleartextNetworkEnabled()Z'), 1);
+assert.equal(stat(SMD, 'vmUnsafeIntentLaunchEnabled()Z'), 1);
+call(VPB, 'permitActivityLeaks()Landroid/os/StrictMode$VmPolicy$Builder;', vmBuilder);
+call(VPB, 'permitUntaggedSockets()Landroid/os/StrictMode$VmPolicy$Builder;', vmBuilder);
+call(VPB, 'permitUnsafeIntentLaunch()Landroid/os/StrictMode$VmPolicy$Builder;', vmBuilder);
+const trimmedVm = call(VPB, 'build()Landroid/os/StrictMode$VmPolicy;', vmBuilder);
+assert.equal(trimmedVm.$peer.mask & 0x2, 0);
+stat(SMD, 'setVmPolicy(Landroid/os/StrictMode$VmPolicy;)V', [trimmedVm]);
+assert.equal(stat(SMD, 'vmFileUriExposureEnabled()Z'), 1);
+
+const activityClass = vm.getClassObject('Lcom/example/MainActivity;');
+call(VPB, '<init>()V', vmBuilder);
+call(VPB, 'detectAll()Landroid/os/StrictMode$VmPolicy$Builder;', vmBuilder);
+call(VPB, 'setClassInstanceLimit(Ljava/lang/Class;I)Landroid/os/StrictMode$VmPolicy$Builder;', vmBuilder, [activityClass, 1]);
+const limitVm = call(VPB, 'build()Landroid/os/StrictMode$VmPolicy;', vmBuilder);
+assert.equal(limitVm.$peer.classInstanceLimit.get('Lcom/example/MainActivity;'), 1);
+stat(SMD, 'setVmPolicy(Landroid/os/StrictMode$VmPolicy;)V', [limitVm]);
+const activity = { $nativeClass: 'Lcom/example/MainActivity;' };
+assert.ok(stat(SMD, 'trackActivity(Ljava/lang/Object;)Ljava/lang/Object;', [activity]) === activity);
+stat(SMD, 'incrementExpectedActivityCount(Ljava/lang/Class;)V', [activityClass]);
+logged.length = 0;
+stat(SMD, 'conditionallyCheckInstanceCounts()V');
+assert.ok(logged.some((message) => message.includes('Lcom/example/MainActivity;')));
+stat(SMD, 'decrementExpectedActivityCount(Ljava/lang/Class;)V', [activityClass]);
+stat(SMD, 'decrementExpectedActivityCount(Ljava/lang/Class;)V', [activityClass]);
+
+const systemApp = { $peer: { flags: 0x1 } };
+const thirdPartyApp = { $peer: { flags: 0x0 } };
+assert.equal(stat(SMD, 'isBundledSystemApp(Landroid/content/pm/ApplicationInfo;)Z', [systemApp]), 1);
+assert.equal(stat(SMD, 'isBundledSystemApp(Landroid/content/pm/ApplicationInfo;)Z', [thirdPartyApp]), 0);
+stat(SMD, 'initThreadDefaults(Landroid/content/pm/ApplicationInfo;)V', [thirdPartyApp]);
+assert.equal(stat(SMD, 'getThreadPolicyMask()I'), 0xf);
+stat(SMD, 'initThreadDefaults(Landroid/content/pm/ApplicationInfo;)V', [systemApp]);
+assert.equal(stat(SMD, 'getThreadPolicyMask()I'), 0xc);
+stat(SMD, 'initVmDefaults(Landroid/content/pm/ApplicationInfo;)V', [thirdPartyApp]);
+assert.equal(stat(SMD, 'vmCleartextNetworkEnabled()Z'), 1);
+stat(SMD, 'initVmDefaults(Landroid/content/pm/ApplicationInfo;)V', [systemApp]);
+assert.equal(stat(SMD, 'vmCleartextNetworkEnabled()Z'), 0);
+
+stat(SMD, 'enableDeathOnFileUriExposure()V');
+assert.equal(vm.$strictModeState.deathOnFileUriExposure, true);
+stat(SMD, 'disableDeathOnFileUriExposure()V');
+assert.equal(vm.$strictModeState.deathOnFileUriExposure, false);
+
+const fileUri = vm.allocateRawObject('Landroid/net/Uri;');
+fileUri.$peer = { $value: 'file:///data/app/base.apk' };
+logged.length = 0;
+stat(SMD, 'onFileUriExposed(Landroid/net/Uri;Ljava/lang/String;)V', [fileUri, 'open']);
+assert.ok(logged.some((message) => message.includes('file:///data/app/base.apk')));
+stat(SMD, 'assertUiContext(Landroid/content/Context;Ljava/lang/String;)V', [vm.contextObject, 'getWindowManager']);
+stat(SMD, 'assertConfigurationContext(Landroid/content/Context;Ljava/lang/String;)V', [vm.contextObject, 'getResources']);
+
+const span = stat(SMD, 'enterCriticalSpan(Ljava/lang/String;)Landroid/os/StrictMode$Span;', ['work']);
+assert.equal(span.$peer.name, 'work');
+call(SMB, 'finish()V', span);
+assert.equal(span.$peer.finished, true);
+
+/* 29. Process：进程表、线程组/调度器、/proc 解析与冻结状态 */
+const PR = 'Landroid/os/Process;';
+assert.equal(stat(PR, 'myPid()I'), 4242);
+assert.equal(stat(PR, 'myPpid()I'), 4241);
+assert.equal(stat(PR, 'isCoreUid(I)Z', [1000]), 1);
+assert.equal(stat(PR, 'isCoreUid(I)Z', [10123]), 0);
+assert.equal(stat(PR, 'isIsolated(I)Z', [95000]), 1);
+assert.equal(stat(PR, 'isIsolated(I)Z', [10123]), 0);
+
+const started = stat(PR,
+  'start(Ljava/lang/String;Ljava/lang/String;II[IIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IZ[JLjava/util/Map;Ljava/util/Map;ZZ[Ljava/lang/String;)Landroid/os/Process$ProcessStartResult;',
+  ['com.example.Svc', 'com.example:svc', 10123, 10123, null, 0, 0, 31, 'se', 'arm64', 'arm64', '/data',
+    null, 'com.example', 0, true, null, null, null, false, false, null]);
+assert.ok(started.$peer.pid >= 4300);
+assert.equal(started.$peer.usingWrapper, false);
+assert.equal(stat(PR, 'getUidForPid(I)I', [started.$peer.pid]), 10123);
+assert.equal(stat(PR, 'getParentPid(I)I', [started.$peer.pid]), 4242);
+assert.equal(stat(PR, 'getThreadGroupLeader(I)I', [started.$peer.pid]), started.$peer.pid);
+assert.ok(Array.from(stat(PR, 'getPids(Ljava/lang/String;[I)[I', ['com.example', vm.newArray('[I', 0, null)]).$data)
+  .includes(started.$peer.pid));
+const commandPids = Array.from(stat(PR, 'getPidsForCommands([Ljava/lang/String;)[I',
+  [vm.newArray('[Ljava/lang/String;', 1, ['com.example:svc'])]).$data);
+assert.ok(commandPids.includes(started.$peer.pid));
+
+const webView = stat(PR,
+  'startWebView(Ljava/lang/String;Ljava/lang/String;II[IIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[J[Ljava/lang/String;)Landroid/os/Process$ProcessStartResult;',
+  ['com.example.Web', 'com.example:web', 10124, 10124, null, 0, 0, 31, 'se', 'arm64', 'arm64', '/data',
+    null, 'com.example', null, null]);
+assert.ok(webView.$peer.pid > started.$peer.pid);
+
+assert.equal(stat(PR, 'createProcessGroup(II)I', [10123, started.$peer.pid]), 0);
+assert.ok(stat(PR, 'getProcessGroup(I)I', [started.$peer.pid]) >= 1000);
+stat(PR, 'setProcessGroup(II)V', [started.$peer.pid, 77]);
+assert.equal(stat(PR, 'getProcessGroup(I)I', [started.$peer.pid]), 77);
+stat(PR, 'setThreadGroup(II)V', [500, 88]);
+assert.equal(stat(PR, 'getProcessGroup(I)I', [500]), 88);
+stat(PR, 'setThreadGroupAndCpuset(II)V', [501, 89]);
+assert.equal(stat(PR, 'getProcessGroup(I)I', [501]), 89);
+
+assert.equal(stat(PR, 'getThreadScheduler(I)I', [started.$peer.pid]), -1);
+stat(PR, 'setThreadScheduler(III)V', [started.$peer.pid, 1, 5]);
+assert.equal(stat(PR, 'getThreadScheduler(I)I', [started.$peer.pid]), 1);
+assert.equal(stat(PR, 'getThreadPriority(I)I', [started.$peer.pid]), 5);
+stat(PR, 'setThreadPriority(II)V', [started.$peer.pid, -5]);
+assert.equal(stat(PR, 'getThreadPriority(I)I', [started.$peer.pid]), -5);
+assert.throws(() => stat(PR, 'setThreadPriority(II)V', [started.$peer.pid, 99]), /Priority out of range/);
+
+stat(PR, 'setCanSelfBackground(Z)V', [false]);
+assert.equal(vm.$processState.canSelfBackground, false);
+assert.equal(stat(PR, 'setSwappiness(IZ)Z', [100, false]), 1);
+assert.equal(vm.$processState.swappiness, 100);
+stat(PR, 'setArgV0(Ljava/lang/String;)V', ['renamed']);
+assert.equal(vm.$processState.argv0, 'renamed');
+assert.equal(stat(PR, 'setUid(I)I', [10050]), 0);
+assert.equal(vm.$processState.uid, 10050);
+assert.equal(stat(PR, 'setGid(I)I', [10051]), 0);
+assert.equal(vm.$processState.gid, 10051);
+
+VIRTUAL_FS.write('/proc/self/status', new TextEncoder().encode(
+  'Name:\tapp\nVmSize:\t 2048 kB\nVmRSS:\t 1024 kB\n'));
+const procLongs = vm.newArray('[J', 2, null);
+stat(PR, 'readProcLines(Ljava/lang/String;[Ljava/lang/String;[J)V',
+  ['/proc/self/status', vm.newArray('[Ljava/lang/String;', 2, ['VmSize', 'VmRSS']), procLongs]);
+assert.deepEqual(Array.from(procLongs.$data), [2048n, 1024n]);
+
+VIRTUAL_FS.write('/proc/self/stat', new TextEncoder().encode('123 456 789'));
+const statLongs = vm.newArray('[J', 2, null);
+assert.equal(stat(PR, 'readProcFile(Ljava/lang/String;[I[Ljava/lang/String;[J[F)Z',
+  ['/proc/self/stat', intArray([0x2000, 0x2000]), null, statLongs, null]), 1);
+assert.deepEqual(Array.from(statLongs.$data), [123n, 456n]);
+
+const lineBytes = new TextEncoder().encode('789 012');
+const parsedLongs = vm.newArray('[J', 2, null);
+assert.equal(stat(PR, 'parseProcLine([BII[I[Ljava/lang/String;[J[F)Z',
+  [lineBytes, 0, lineBytes.length, intArray([0x2000, 0x2000]), null, parsedLongs, null]), 1);
+assert.deepEqual(Array.from(parsedLongs.$data), [789n, 12n]);
+
+assert.ok(stat(PR, 'getPss(I)J', [started.$peer.pid]) > 0n);
+assert.equal(stat(PR, 'getRss(I)[J', [started.$peer.pid]).$data[0], 16n * 1024n);
+assert.equal(stat(PR, 'isThreadInProcess(II)Z', [started.$peer.pid, started.$peer.pid]), 1);
+assert.equal(stat(PR, 'isThreadInProcess(II)Z', [9999, started.$peer.pid]), 0);
+stat(PR, 'setProcessFrozen(IIZ)V', [10123, started.$peer.pid, true]);
+assert.equal(vm.$processState.processes.get(started.$peer.pid).frozen, true);
+stat(PR, 'enableFreezer(Z)V', [true]);
+assert.equal(vm.$processState.freezerEnabled, true);
+
+assert.equal(stat(PR, 'killProcessGroup(II)I', [10123, started.$peer.pid]), 0);
+assert.equal(stat(PR, 'getProcessGroup(I)I', [started.$peer.pid]), -1);
+stat(PR, 'removeAllProcessGroups()V');
+assert.equal(vm.$processState.killedGroups.length, 0);
+
+stat(PR, 'setStartTimes(JJ)V', [111n, 222n]);
+assert.equal(stat(PR, 'getStartElapsedRealtime()J'), 111n);
+assert.equal(stat(PR, 'getStartUptimeMillis()J'), 222n);
+
+assert.equal(stat(PR, 'supportsPidFd()Z'), 0);
+const pidFd = stat(PR, 'openPidFd(II)Ljava/io/FileDescriptor;', [4242, 0]);
+assert.equal(pidFd.$peer.path, '/proc/4242');
+
+stat(PR, 'waitForProcessDeath(II)V', [started.$peer.pid, 100]);
+assert.equal(stat(PR, 'getUidForPid(I)I', [started.$peer.pid]), -1);
+stat(PR, 'killProcessQuiet(I)V', [webView.$peer.pid]);
+assert.equal(stat(PR, 'getUidForPid(I)I', [webView.$peer.pid]), -1);
+
 console.log('framework state OK');
