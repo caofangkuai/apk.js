@@ -153,4 +153,42 @@ assert.equal(stat(AM, 'adjustToString(I)Ljava/lang/String;', [-1]), 'LOWER');
 assert.equal(stat(AM, 'flagsToString(I)Ljava/lang/String;', [1 | 4]), 'SHOW_UI|PLAY_SOUND');
 assert.equal(stat(AM, 'isValidRingerMode(I)Z', [3]), 0);
 
+/* 4. ApplicationInfo：标志位驱动的派生属性与代码/资源路径 */
+const AI = 'Landroid/content/pm/ApplicationInfo;';
+const aiDef = defOf(AI);
+const ai = {};
+aiDef.methods.get('<init>()V')(ai, [], vm);
+assert.equal(call(AI, 'isSystemApp()Z', ai), 0);
+assert.equal(call(AI, 'isInternal()Z', ai), 1);
+
+call(AI, 'setCodePath(Ljava/lang/String;)V', ai, ['/data/app/base.apk']);
+assert.equal(call(AI, 'getCodePath()Ljava/lang/String;', ai), '/data/app/base.apk');
+call(AI, 'setSplitCodePaths([Ljava/lang/String;)V', ai,
+  [vm.newArray('[Ljava/lang/String;', 1, ['/data/app/split.apk'])]);
+assert.deepEqual(Array.from(call(AI, 'getSplitCodePaths()[Ljava/lang/String;', ai).$data), ['/data/app/split.apk']);
+assert.deepEqual(Array.from(call(AI, 'getAllApkPaths()[Ljava/lang/String;', ai).$data),
+  ['/data/app/base.apk', '/data/app/split.apk']);
+call(AI, 'setResourcePath(Ljava/lang/String;)V', ai, ['/data/app/res']);
+assert.equal(call(AI, 'getResourcePath()Ljava/lang/String;', ai), '/data/app/res');
+
+ai.flags = 1 | 4 | 4194304; // SYSTEM | HAS_CODE | SUPPORTS_RTL
+assert.equal(call(AI, 'isSystemApp()Z', ai), 1);
+assert.equal(call(AI, 'hasCode()Z', ai), 1);
+assert.equal(call(AI, 'hasRtlSupport()Z', ai), 1);
+ai.privateFlags = 8 | 64; // PRIVILEGED | DIRECT_BOOT_AWARE
+assert.equal(call(AI, 'isPrivilegedApp()Z', ai), 1);
+assert.equal(call(AI, 'isDirectBootAware()Z', ai), 1);
+ai.privateFlags |= 262144; // VENDOR
+assert.equal(call(AI, 'isVendor()Z', ai), 1);
+assert.equal(call(AI, 'isInternal()Z', ai), 0);
+
+ai.uid = 10000;
+call(AI, 'initForUser(I)V', ai, [10]);
+assert.equal(ai.uid, 1010000);
+call(AI, 'setVersionCode(J)V', ai, [1234567890123n]);
+assert.equal(ai.versionCode, 1234567890123);
+call(AI, 'setHiddenApiEnforcementPolicy(I)V', ai, [2]);
+assert.equal(call(AI, 'getHiddenApiEnforcementPolicy()I', ai), 2);
+assert.equal(stat(AI, 'isValidHiddenApiEnforcementPolicy(I)Z', [3]), 0);
+
 console.log('framework state OK');

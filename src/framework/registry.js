@@ -666,12 +666,52 @@ function peerField(self, name) {
 const messageField = peerField;
 
 const APPLICATION_INFO_FIELDS = [
-  'flags', 'uid', 'packageName', 'processName', 'className', 'sourceDir', 'publicSourceDir',
-  'dataDir', 'nativeLibraryDir', 'taskAffinity', 'targetSdkVersion', 'minSdkVersion', 'theme',
-  'category', 'descriptionRes', 'gwpAsanMode', 'memtagMode', 'nativeHeapZeroInitialized',
+  'flags', 'privateFlags', 'privateFlagsExt', 'uid', 'packageName', 'processName', 'className',
+  'sourceDir', 'publicSourceDir', 'scanSourceDir', 'scanPublicSourceDir', 'splitSourceDirs',
+  'splitPublicSourceDirs', 'resourceDirs', 'dataDir', 'nativeLibraryDir', 'taskAffinity',
+  'targetSdkVersion', 'minSdkVersion', 'versionCode', 'theme', 'category', 'descriptionRes',
+  'gwpAsanMode', 'memtagMode', 'nativeHeapZeroInitialized', 'hiddenApiEnforcementPolicy',
   'virtualPreload', 'profileableByShell', 'profileable', 'attributionsUserVisible',
   'resourceOverlay', 'rawExternalStorageAccess',
 ];
+
+// 与 AOSP ApplicationInfo 的 FLAG_* / PRIVATE_FLAG_* 完全一致（取自 android-all 12）。
+const APP_FLAG = {
+  SYSTEM: 1, DEBUGGABLE: 2, HAS_CODE: 4, ALLOW_CLEAR_USER_DATA: 64, UPDATED_SYSTEM_APP: 128,
+  SUPPORTS_SMALL_SCREENS: 512, SUPPORTS_NORMAL_SCREENS: 1024, SUPPORTS_LARGE_SCREENS: 2048,
+  RESIZEABLE_FOR_SCREENS: 4096, SUPPORTS_SCREEN_DENSITIES: 8192, ALLOW_BACKUP: 32768,
+  EXTERNAL_STORAGE: 262144, SUPPORTS_XLARGE_SCREENS: 524288, LARGE_HEAP: 1048576,
+  SUPPORTS_RTL: 4194304, INSTALLED: 8388608, IS_DATA_ONLY: 16777216, IS_GAME: 33554432,
+  USES_CLEARTEXT_TRAFFIC: 134217728, EXTRACT_NATIVE_LIBS: 268435456,
+  HARDWARE_ACCELERATED: 536870912,
+};
+const APP_PRIVATE_FLAG = {
+  HIDDEN: 1, CANT_SAVE_STATE: 2, PRIVILEGED: 8, HAS_DOMAIN_URLS: 16,
+  DEFAULT_TO_DEVICE_PROTECTED_STORAGE: 32, DIRECT_BOOT_AWARE: 64, INSTANT: 128,
+  PARTIALLY_DIRECT_BOOT_AWARE: 256, REQUIRED_FOR_SYSTEM_USER: 512,
+  STATIC_SHARED_LIBRARY: 16384, ISOLATED_SPLIT_LOADING: 32768, VIRTUAL_PRELOAD: 65536,
+  OEM: 131072, VENDOR: 262144, PRODUCT: 524288, SIGNED_WITH_PLATFORM_KEY: 1048576,
+  SYSTEM_EXT: 2097152, USES_NON_SDK_API: 4194304, PROFILEABLE_BY_SHELL: 8388608,
+  HAS_FRAGILE_USER_DATA: 16777216, USE_EMBEDDED_DEX: 33554432,
+  ALLOW_AUDIO_PLAYBACK_CAPTURE: 134217728, IS_RESOURCE_OVERLAY: 268435456,
+  REQUEST_LEGACY_EXTERNAL_STORAGE: 536870912, ODM: 1073741824,
+  ALLOW_NATIVE_HEAP_POINTER_TAGGING: -2147483648,
+};
+const APP_PRIVATE_FLAG_EXT = {
+  EXT_PROFILEABLE: 1, REQUEST_FOREGROUND_SERVICE_EXEMPTION: 2, ATTRIBUTIONS_ARE_USER_VISIBLE: 4,
+};
+
+function appFlagSet(self, mask) {
+  return ((Number(peerField(self, 'flags')) | 0) & mask) !== 0;
+}
+
+function appPrivateFlagSet(self, mask) {
+  return ((Number(peerField(self, 'privateFlags')) | 0) & mask) !== 0;
+}
+
+function appPrivateFlagExtSet(self, mask) {
+  return ((Number(peerField(self, 'privateFlagsExt')) | 0) & mask) !== 0;
+}
 
 const PACKAGE_ITEM_FIELDS = [
   'name', 'packageName', 'labelRes', 'nonLocalizedLabel', 'icon', 'banner', 'logo', 'descriptionRes',
@@ -16707,6 +16747,153 @@ function vmShowChild(self, index) {
             if (value !== undefined) self[name] = value;
           }
         },
+        'hasRtlSupport()Z': (self) => (appFlagSet(self, APP_FLAG.SUPPORTS_RTL) ? 1 : 0),
+        'hasCode()Z': (self) => (appFlagSet(self, APP_FLAG.HAS_CODE) ? 1 : 0),
+        'isSystemApp()Z': (self) => (appFlagSet(self, APP_FLAG.SYSTEM) ? 1 : 0),
+        'isUpdatedSystemApp()Z': (self) => (appFlagSet(self, APP_FLAG.UPDATED_SYSTEM_APP) ? 1 : 0),
+        'isExternal()Z': (self) => (appFlagSet(self, APP_FLAG.EXTERNAL_STORAGE) ? 1 : 0),
+        'isPrivilegedApp()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.PRIVILEGED) ? 1 : 0),
+        'isOem()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.OEM) ? 1 : 0),
+        'isOdm()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.ODM) ? 1 : 0),
+        'isVendor()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.VENDOR) ? 1 : 0),
+        'isProduct()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.PRODUCT) ? 1 : 0),
+        'isSystemExt()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.SYSTEM_EXT) ? 1 : 0),
+        'isInternal()Z': (self) => {
+          const partitions = APP_PRIVATE_FLAG.OEM | APP_PRIVATE_FLAG.ODM | APP_PRIVATE_FLAG.VENDOR
+            | APP_PRIVATE_FLAG.PRODUCT | APP_PRIVATE_FLAG.SYSTEM_EXT;
+          return !appFlagSet(self, APP_FLAG.EXTERNAL_STORAGE) && !appPrivateFlagSet(self, partitions) ? 1 : 0;
+        },
+        'isInstantApp()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.INSTANT) ? 1 : 0),
+        'isDirectBootAware()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.DIRECT_BOOT_AWARE) ? 1 : 0),
+        'isEncryptionAware()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.DIRECT_BOOT_AWARE) ? 1 : 0),
+        'isPartiallyDirectBootAware()Z': (self) =>
+          (appPrivateFlagSet(self, APP_PRIVATE_FLAG.PARTIALLY_DIRECT_BOOT_AWARE) ? 1 : 0),
+        'isDefaultToDeviceProtectedStorage()Z': (self) =>
+          (appPrivateFlagSet(self, APP_PRIVATE_FLAG.DEFAULT_TO_DEVICE_PROTECTED_STORAGE) ? 1 : 0),
+        'isSignedWithPlatformKey()Z': (self) =>
+          (appPrivateFlagSet(self, APP_PRIVATE_FLAG.SIGNED_WITH_PLATFORM_KEY) ? 1 : 0),
+        'isRequiredForSystemUser()Z': (self) =>
+          (appPrivateFlagSet(self, APP_PRIVATE_FLAG.REQUIRED_FOR_SYSTEM_USER) ? 1 : 0),
+        'isStaticSharedLibrary()Z': (self) =>
+          (appPrivateFlagSet(self, APP_PRIVATE_FLAG.STATIC_SHARED_LIBRARY) ? 1 : 0),
+        'usesNonSdkApi()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.USES_NON_SDK_API) ? 1 : 0),
+        'hasFragileUserData()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.HAS_FRAGILE_USER_DATA) ? 1 : 0),
+        'isAudioPlaybackCaptureAllowed()Z': (self) =>
+          (appPrivateFlagSet(self, APP_PRIVATE_FLAG.ALLOW_AUDIO_PLAYBACK_CAPTURE) ? 1 : 0),
+        'hasRequestedLegacyExternalStorage()Z': (self) =>
+          (appPrivateFlagSet(self, APP_PRIVATE_FLAG.REQUEST_LEGACY_EXTERNAL_STORAGE) ? 1 : 0),
+        'allowsNativeHeapPointerTagging()Z': (self) =>
+          (appPrivateFlagSet(self, APP_PRIVATE_FLAG.ALLOW_NATIVE_HEAP_POINTER_TAGGING) ? 1 : 0),
+        'isEmbeddedDexUsed()Z': (self) => (appPrivateFlagSet(self, APP_PRIVATE_FLAG.USE_EMBEDDED_DEX) ? 1 : 0),
+        'requestsIsolatedSplitLoading()Z': (self) =>
+          (appPrivateFlagSet(self, APP_PRIVATE_FLAG.ISOLATED_SPLIT_LOADING) ? 1 : 0),
+        'hasRequestForegroundServiceExemption()Z': (self) =>
+          (appPrivateFlagExtSet(self, APP_PRIVATE_FLAG_EXT.REQUEST_FOREGROUND_SERVICE_EXEMPTION) ? 1 : 0),
+        'usesCompatibilityMode()Z': (self) => (appFlagSet(self, APP_FLAG.SUPPORTS_SCREEN_DENSITIES) ? 0 : 1),
+        'disableCompatibilityMode()V': (self) => {
+          self.flags = (Number(peerField(self, 'flags')) | 0)
+            | APP_FLAG.SUPPORTS_SMALL_SCREENS | APP_FLAG.SUPPORTS_NORMAL_SCREENS
+            | APP_FLAG.SUPPORTS_LARGE_SCREENS | APP_FLAG.SUPPORTS_XLARGE_SCREENS
+            | APP_FLAG.SUPPORTS_SCREEN_DENSITIES | APP_FLAG.RESIZEABLE_FOR_SCREENS;
+        },
+        'initForUser(I)V': (self, [userId]) => {
+          const uid = Number(peerField(self, 'uid')) | 0;
+          if (uid > 0) self.uid = (toInt(userId) | 0) * 100000 + (uid % 100000);
+        },
+        'getHiddenApiEnforcementPolicy()I': (self) => {
+          const value = Number(peerField(self, 'hiddenApiEnforcementPolicy'));
+          return Number.isFinite(value) ? value : -1;
+        },
+        'setHiddenApiEnforcementPolicy(I)V': (self, [policy]) => {
+          self.hiddenApiEnforcementPolicy = toInt(policy) | 0;
+        },
+        'maybeUpdateHiddenApiEnforcementPolicy(I)V': (self, [policy]) => {
+          const value = toInt(policy) | 0;
+          if (value >= 0 && value <= 2) self.hiddenApiEnforcementPolicy = value;
+        },
+        'setVersionCode(J)V': (self, [code]) => { self.versionCode = Number(code); },
+        'getApplicationInfo()Landroid/content/pm/ApplicationInfo;': (self) => self.$object ?? self,
+        'getCodePath()Ljava/lang/String;': (self) => peerField(self, 'sourceDir') ?? null,
+        'getBaseCodePath()Ljava/lang/String;': (self) => peerField(self, 'sourceDir') ?? null,
+        'getSplitCodePaths()[Ljava/lang/String;': (self, _args, vm) => {
+          const paths = peerField(self, 'splitSourceDirs');
+          if (!Array.isArray(paths)) return null;
+          return vm.newArray('[Ljava/lang/String;', paths.length, paths.slice());
+        },
+        'getResourcePath()Ljava/lang/String;': (self) => {
+          const paths = peerField(self, 'resourceDirs');
+          return Array.isArray(paths) ? (paths[0] ?? null) : (peerField(self, 'sourceDir') ?? null);
+        },
+        'getBaseResourcePath()Ljava/lang/String;': (self) => {
+          const paths = peerField(self, 'resourceDirs');
+          return Array.isArray(paths) ? (paths[0] ?? null) : (peerField(self, 'sourceDir') ?? null);
+        },
+        'getSplitResourcePaths()[Ljava/lang/String;': (self, _args, vm) => {
+          const paths = peerField(self, 'resourceDirs');
+          if (!Array.isArray(paths)) return null;
+          return vm.newArray('[Ljava/lang/String;', paths.length, paths.slice());
+        },
+        'getAllApkPaths()[Ljava/lang/String;': (self, _args, vm) => {
+          const base = peerField(self, 'sourceDir');
+          const splits = peerField(self, 'splitSourceDirs');
+          const paths = [];
+          if (base) paths.push(base);
+          if (Array.isArray(splits)) paths.push(...splits);
+          return vm.newArray('[Ljava/lang/String;', paths.length, paths);
+        },
+        'setCodePath(Ljava/lang/String;)V': (self, [path]) => {
+          const text = jsString(path);
+          self.sourceDir = text;
+          self.scanSourceDir = text;
+          self.publicSourceDir = text;
+          self.scanPublicSourceDir = text;
+          if (!Array.isArray(self.splitSourceDirs)) self.splitSourceDirs = [text];
+        },
+        'setBaseCodePath(Ljava/lang/String;)V': (self, [path]) => {
+          const text = jsString(path);
+          const splits = Array.isArray(self.splitSourceDirs) ? self.splitSourceDirs.slice() : [];
+          splits[0] = text;
+          self.sourceDir = text;
+          self.scanSourceDir = text;
+          self.publicSourceDir = text;
+          self.scanPublicSourceDir = text;
+          self.splitSourceDirs = splits;
+        },
+        'setSplitCodePaths([Ljava/lang/String;)V': (self, [paths]) => {
+          const values = Array.isArray(paths?.$data) ? paths.$data.map((value) => jsString(value)) : [];
+          self.splitSourceDirs = values.slice();
+          self.splitPublicSourceDirs = values.slice();
+        },
+        'setResourcePath(Ljava/lang/String;)V': (self, [path]) => {
+          self.resourceDirs = [jsString(path)];
+        },
+        'setBaseResourcePath(Ljava/lang/String;)V': (self, [path]) => {
+          const dirs = Array.isArray(self.resourceDirs) ? self.resourceDirs.slice() : [];
+          dirs[0] = jsString(path);
+          self.resourceDirs = dirs;
+        },
+        'setSplitResourcePaths([Ljava/lang/String;)V': (self, [paths]) => {
+          self.resourceDirs = Array.isArray(paths?.$data)
+            ? paths.$data.map((value) => jsString(value))
+            : [];
+        },
+        'setGwpAsanMode(I)V': (self, [mode]) => { self.gwpAsanMode = toInt(mode) | 0; },
+        'setMemtagMode(I)V': (self, [mode]) => { self.memtagMode = toInt(mode) | 0; },
+        'setNativeHeapZeroInitialized(I)V': (self, [value]) => { self.nativeHeapZeroInitialized = toInt(value) | 0; },
+        'setRequestRawExternalStorageAccess(Ljava/lang/Boolean;)V': (self, [value]) => {
+          const raw = value?.$peer?.value ?? value;
+          self.rawExternalStorageAccess = raw === null || raw === undefined ? 0 : (raw ? 1 : 0);
+        },
+        'dump(Landroid/util/Printer;Ljava/lang/String;I)V': (self, [printer, prefix]) => {
+          const target = printer?.$peer ?? printer;
+          const text = `${jsString(prefix) ?? ''}ApplicationInfo{${peerField(self, 'packageName') || ''}`
+            + ` uid=${Number(peerField(self, 'uid')) | 0} flags=0x${(Number(peerField(self, 'flags')) | 0).toString(16)}}`;
+          target?.println?.(text);
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;JI)V': (self, [stream, token]) => {
+          // 浏览器侧没有 protobuf 编码器：记录 token 供调试，不伪造序列化字节。
+          self.lastProtoToken = Number(token);
+        },
         'loadDescription(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;': (self, _args, vm) => {
           const resId = Number(peerField(self, 'descriptionRes')) | 0;
           if (!resId) return null;
@@ -16739,6 +16926,10 @@ function vmShowChild(self, index) {
         'writeToParcel(Landroid/os/Parcel;I)V': () => undefined,
       },
       staticMethods: {
+        'isValidHiddenApiEnforcementPolicy(I)Z': (_self, [policy]) => {
+          const value = toInt(policy) | 0;
+          return value >= 0 && value <= 2 ? 1 : 0;
+        },
         'getCategoryTitle(Landroid/content/Context;I)Ljava/lang/CharSequence;': (_self, [context, category]) => {
           const titles = {
             '-1': 'Undefined',

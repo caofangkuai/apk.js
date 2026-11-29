@@ -182,8 +182,9 @@ npm run site
 1. **`Environment`（64 个方法，缺失 64 → 0）**：所有目录都由同一套路径规则推导。覆盖 `/data` 系列（system/system_de/system_ce/misc/misc_ce/misc_de/vendor_ce/vendor_de、user/user_de、preloads、package_cache）、卷 UUID 变体、`buildPath` / `buildPaths` / `buildExternalStorage*Dirs`、`classifyExternalStorageDirectory`（返回 FileUtils 的 `TYPE_*`）、`maybeTranslateEmulatedPathToInternal`（`/storage/emulated/<u>` → `/data/media/<u>`）。`initForCurrentUser()` 维护的当前用户会参与无参 `getDataSystemCeDirectory()` / `getDataMiscCeDirectory()` 的路径。
 2. **`ServiceState`（74 个方法，缺失 74 → 0）**：`voiceRegState` / `dataRegState` / 运营商 / 漫游 / CDMA 字段都可读写，`getVoiceNetworkType` 由 RIL 制式实时换算；补齐 RIL `*_RADIO_TECHNOLOGY_*` ↔ `NETWORK_TYPE_*` 双向映射、access network 映射、负载 bitmap 换算、`mergeServiceStates`、`createLocationInfoSanitizedCopy`、`newFromBundle` / `fillInNotifierBundle`（真实写入/读取 Bundle 的 key）、网络注册信息列表的增删查。`buildServiceState()` 也改为输出一台固定 LTE 单卡设备的完整默认状态。
 3. **`AudioManager`（126 个方法，缺失 126 → 0）**：每个实例独立保存真实音量状态——每路 stream 的最大/当前/最小/上次可听音量、静音集合、主静音、铃声模式、音频焦点栈、音频策略/首选设备、端口与 patch、参数、监听器等。`adjustStreamVolume` / `setVolumeIndexForAttributes` 会按属性 usage 映射到 stream 并夹紧到合法区间；`getDevices*` 返回真实的内置扬声器/耳机设备；`isOutputDevice` / `isInputDevice` 按 `AudioDeviceInfo` 类型集合判断。
-4. **回归**：新增 `tests/framework-state.mjs`（`npm run test:framework-state`），断言路径拼接、ServiceState 字段与制式换算、Bundle 往返、AudioManager 音量/静音/铃声/焦点真实状态。
-5. **覆盖率**：`check-sdk` 缺失 3464 → 3200（Environment/ServiceState/AudioManager 均 0 缺失）。`docs:coverage` / `test:all` / `build` / `site` 全绿。
+4. **`ApplicationInfo`（56 个方法，缺失 56 → 0）**：按 AOSP 的 `FLAG_*` / `PRIVATE_FLAG_*` / `PRIVATE_FLAG_EXT_*` 真实常量（取自 android-all 12）实现 `isSystemApp` / `isUpdatedSystemApp` / `isVendor` / `isOem` / `isOdm` / `isProduct` / `isSystemExt` / `isInternal` / `isInstantApp` / `isDirectBootAware` / `isPrivilegedApp` 等派生属性；`setCodePath` / `setSplitCodePaths` / `setResourcePath` 与对应 getter 维护真实的 sourceDir/resourceDirs，`getAllApkPaths` 由 base + split 组合，`initForUser` 按 `userId * 100000 + appId` 计算 uid。
+5. **回归**：新增 `tests/framework-state.mjs`（`npm run test:framework-state`），断言路径拼接、ServiceState 字段与制式换算、Bundle 往返、AudioManager 音量/静音/铃声/焦点真实状态、ApplicationInfo 标志位与路径。
+6. **覆盖率**：`check-sdk` 缺失 3464 → 3144（Environment/ServiceState/AudioManager/ApplicationInfo 均 0 缺失）。`docs:coverage` / `test:all` / `build` / `site` 全绿。
 
 ### 本轮已完成（2026-11-29 第二十轮：主题色链、控件偏移与 ALSA 声卡 id）
 
