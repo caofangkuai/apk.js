@@ -1831,6 +1831,12 @@ function emptyJavaList(vm) {
   return list;
 }
 
+function javaListFrom(vm, items) {
+  const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+  list.$peer = { items: [...items] };
+  return list;
+}
+
 /** 由模拟器配置里的 locale（如 zh-CN）推出 ISO 国家码，供电话/网络信息使用。 */
 function localeRegion(vm) {
   const locale = String(vm?.resources?.getConfiguration?.()?.locale || 'en-US');
@@ -1848,8 +1854,163 @@ function buildSignalStrength(vm) {
   return telephonyObject(vm, 'Landroid/telephony/SignalStrength;');
 }
 
+/** 模拟器固定一台「已入网」的 LTE 单卡设备，ServiceState 的默认状态由此而来。 */
+function serviceStateDefaults() {
+  return {
+    voiceRegState: 0,
+    dataRegState: 0,
+    voiceRoaming: false,
+    dataRoaming: false,
+    voiceRoamingType: 0,
+    dataRoamingType: 0,
+    operatorAlphaLong: 'apk.js',
+    operatorAlphaShort: 'apk.js',
+    operatorNumeric: '00101',
+    voiceOperatorAlphaLong: 'apk.js',
+    voiceOperatorAlphaShort: 'apk.js',
+    voiceOperatorNumeric: '00101',
+    dataOperatorAlphaLong: 'apk.js',
+    dataOperatorAlphaShort: 'apk.js',
+    dataOperatorNumeric: '00101',
+    manualSelection: false,
+    emergencyOnly: false,
+    rilVoiceRadioTechnology: 14,
+    rilDataRadioTechnology: 14,
+    networkRegistrationInfoList: [],
+  };
+}
+
 function buildServiceState(vm) {
-  return telephonyObject(vm, 'Landroid/telephony/ServiceState;');
+  const object = telephonyObject(vm, 'Landroid/telephony/ServiceState;');
+  Object.assign(object.$peer, serviceStateDefaults());
+  return object;
+}
+
+// RIL_RADIO_TECHNOLOGY_* 与 TelephonyManager.NETWORK_TYPE_* 的双向映射（见 AOSP ServiceState）。
+const RIL_TECH_TO_NETWORK_TYPE = {
+  0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 4, 6: 7, 7: 5, 8: 6, 9: 8, 10: 9,
+  11: 10, 12: 12, 13: 14, 14: 13, 15: 15, 16: 16, 17: 17, 18: 18, 19: 19, 20: 20,
+};
+const NETWORK_TYPE_TO_RIL_TECH = {
+  0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 7, 6: 8, 7: 6, 8: 9, 9: 10,
+  10: 11, 11: 16, 12: 12, 13: 14, 14: 13, 15: 15, 16: 16, 17: 17, 18: 18, 19: 19, 20: 20,
+};
+const CDMA_RADIO_TECHS = new Set([4, 5, 6, 7, 8, 12, 13]);
+const CDMA_NETWORK_TYPES = new Set([4, 5, 6, 7, 12, 14]);
+const PS_ONLY_RADIO_TECHS = new Set([14, 18, 19, 20]);
+
+const RIL_TECH_NAMES = {
+  GPRS: 1, EDGE: 2, UMTS: 3, CDMA: 4, IS95A: 4, IS95B: 5, '1XRTT': 6, EVDO_0: 7, EVDO_A: 8,
+  HSDPA: 9, HSUPA: 10, HSPA: 11, EVDO_B: 12, EHRPD: 13, LTE: 14, HSPAP: 15, GSM: 16,
+  TD_SCDMA: 17, IWLAN: 18, LTE_CA: 19, NR: 20,
+};
+
+const RIL_TECH_STRINGS = [
+  'UNKNOWN', 'GPRS', 'EDGE', 'UMTS', 'IS95A', 'IS95B', '1XRTT', 'EVDO_0', 'EVDO_A',
+  'HSDPA', 'HSUPA', 'HSPA', 'EVDO_B', 'EHRPD', 'LTE', 'HSPAP', 'GSM', 'TD_SCDMA',
+  'IWLAN', 'LTE_CA', 'NR',
+];
+
+function rilRadioTechnologyToNetworkType(tech) {
+  return RIL_TECH_TO_NETWORK_TYPE[toInt(tech)] ?? 0;
+}
+
+function networkTypeToRilRadioTechnology(type) {
+  return NETWORK_TYPE_TO_RIL_TECH[toInt(type)] ?? 0;
+}
+
+function rilRadioTechnologyToAccessNetworkType(tech) {
+  switch (toInt(tech)) {
+    case 1: case 2: case 16: return 1; // GERAN
+    case 3: case 9: case 10: case 11: case 15: case 17: return 2; // UTRAN
+    case 4: case 5: case 6: case 7: case 8: case 12: case 13: return 3; // CDMA2000
+    case 14: case 19: return 4; // EUTRAN
+    case 20: return 5; // EUTRAN-NR
+    case 18: return 6; // IWLAN
+    default: return 0;
+  }
+}
+
+function radioTechBitmask(tech) {
+  const value = toInt(tech);
+  return value > 0 && value <= 32 ? (1 << (value - 1)) : 0;
+}
+
+function roamingTypeToString(type) {
+  switch (toInt(type)) {
+    case 0: return 'not_roaming';
+    case 1: return 'domestic';
+    case 2: return 'international';
+    default: return 'unknown';
+  }
+}
+
+function frequencyRangeToString(range) {
+  switch (toInt(range)) {
+    case 1: return 'low';
+    case 2: return 'mid';
+    case 3: return 'high';
+    case 4: return 'mmwave';
+    default: return 'unknown';
+  }
+}
+
+function rilServiceStateToString(state) {
+  switch (toInt(state)) {
+    case 0: return 'in_service';
+    case 1: return 'out_of_service';
+    case 2: return 'emergency_only';
+    case 3: return 'power_off';
+    default: return 'unknown';
+  }
+}
+
+function isNrFrequencyRange(range) {
+  const value = toInt(range);
+  return value >= 1 && value <= 4;
+}
+
+function serviceStatePeerOf(value) {
+  return value?.$peer || null;
+}
+
+function serviceStateRegistrationItems(peer) {
+  const list = peer?.networkRegistrationInfoList;
+  return Array.isArray(list) ? list : [];
+}
+
+function registrationField(info, key) {
+  return info?.$peer?.[key] ?? info?.[key];
+}
+
+function serviceStateFromBundle(bundle) {
+  const map = bundle?.$peer?.map;
+  const read = (key, fallback) => (map && map.has(key) ? map.get(key) : fallback);
+  const asBool = (value) => value === true || value === 1;
+  return {
+    voiceRegState: toInt(read('voiceRegState', 0)),
+    dataRegState: toInt(read('dataRegState', 0)),
+    voiceRoamingType: toInt(read('voiceRoamingType', 0)),
+    dataRoamingType: toInt(read('dataRoamingType', 0)),
+    operatorAlphaLong: read('operator-alpha-long', 'apk.js'),
+    operatorAlphaShort: read('operator-alpha-short', 'apk.js'),
+    operatorNumeric: read('operator-numeric', '00101'),
+    voiceOperatorAlphaLong: read('voice-operator-alpha-long', 'apk.js'),
+    voiceOperatorAlphaShort: read('voice-operator-alpha-short', 'apk.js'),
+    voiceOperatorNumeric: read('voice-operator-numeric', '00101'),
+    dataOperatorAlphaLong: read('data-operator-alpha-long', 'apk.js'),
+    dataOperatorAlphaShort: read('data-operator-alpha-short', 'apk.js'),
+    dataOperatorNumeric: read('data-operator-numeric', '00101'),
+    cdmaRoamingIndicator: toInt(read('cdmaRoamingIndicator', 0)),
+    cdmaDefaultRoamingIndicator: toInt(read('cdmaDefaultRoamingIndicator', 0)),
+    cdmaEriIconMode: toInt(read('cdmaEriIconMode', 0)),
+    cdmaEriIconIndex: toInt(read('cdmaEriIconIndex', 0)),
+    emergencyOnly: asBool(read('isEmergencyOnly', false)),
+    rilVoiceRadioTechnology: toInt(read('rilVoiceRadioTechnology', 14)),
+    rilDataRadioTechnology: toInt(read('rilDataRadioTechnology', 14)),
+    channelNumber: toInt(read('channelNumber', 0)),
+    cellBandwidths: Array.isArray(read('cellBandwidths', [])) ? read('cellBandwidths', []).map((v) => toInt(v)) : [],
+  };
 }
 
 function cameraParameters(vm) {
@@ -17377,53 +17538,312 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/telephony/ServiceState;', {
       super: 'Ljava/lang/Object;',
       methods: {
-        'getState()I': () => 0,
-        'getVoiceRegState()I': () => 0,
-        'getDataRegState()I': () => 0,
-        'getVoiceNetworkType()I': () => 13,
-        'getDataNetworkType()I': () => 13,
-        'getOperatorAlphaLong()Ljava/lang/CharSequence;': () => 'apk.js',
-        'getOperatorAlphaShort()Ljava/lang/CharSequence;': () => 'apk.js',
-        'getOperatorNumeric()Ljava/lang/String;': () => '00101',
-        'getRoaming()Z': () => false,
-        'getIsManualSelection()Z': () => false,
-        'getCdmaRoamingIndicator()I': () => 0,
-        'getCdmaDefaultRoamingIndicator()I': () => 0,
-        'getCdmaEriIconMode()I': () => 0,
-        'getCdmaEriIconIndex()I': () => 0,
-        'getChannelNumber()I': () => 0,
-        'getDuplexMode()I': () => 0,
-        'getNrState()I': () => 0,
-        '<init>()V': () => undefined,
+        'getState()I': (self) => toInt(self.voiceRegState ?? 0) | 0,
+        'getVoiceRegState()I': (self) => toInt(self.voiceRegState ?? 0) | 0,
+        'getDataRegState()I': (self) => toInt(self.dataRegState ?? 0) | 0,
+        'getDataRegistrationState()I': (self) => toInt(self.dataRegState ?? 0) | 0,
+        'getVoiceNetworkType()I': (self) =>
+          toInt(self.voiceNetworkType ?? rilRadioTechnologyToNetworkType(self.rilVoiceRadioTechnology ?? 14)) | 0,
+        'getDataNetworkType()I': (self) =>
+          toInt(self.dataNetworkType ?? rilRadioTechnologyToNetworkType(self.rilDataRadioTechnology ?? 14)) | 0,
+        'getOperatorAlphaLong()Ljava/lang/CharSequence;': (self) => self.operatorAlphaLong ?? 'apk.js',
+        'getOperatorAlphaShort()Ljava/lang/CharSequence;': (self) => self.operatorAlphaShort ?? 'apk.js',
+        'getOperatorAlphaLong()Ljava/lang/String;': (self) => self.operatorAlphaLong ?? 'apk.js',
+        'getOperatorAlphaShort()Ljava/lang/String;': (self) => self.operatorAlphaShort ?? 'apk.js',
+        'getOperatorAlpha()Ljava/lang/String;': (self) => self.operatorAlphaLong ?? 'apk.js',
+        'getOperatorNumeric()Ljava/lang/String;': (self) => self.operatorNumeric ?? '00101',
+        'getVoiceOperatorAlphaLong()Ljava/lang/String;': (self) =>
+          self.voiceOperatorAlphaLong ?? self.operatorAlphaLong ?? 'apk.js',
+        'getVoiceOperatorAlphaShort()Ljava/lang/String;': (self) =>
+          self.voiceOperatorAlphaShort ?? self.operatorAlphaShort ?? 'apk.js',
+        'getVoiceOperatorNumeric()Ljava/lang/String;': (self) =>
+          self.voiceOperatorNumeric ?? self.operatorNumeric ?? '00101',
+        'getDataOperatorAlphaShort()Ljava/lang/String;': (self) =>
+          self.dataOperatorAlphaShort ?? self.operatorAlphaShort ?? 'apk.js',
+        'getDataOperatorNumeric()Ljava/lang/String;': (self) =>
+          self.dataOperatorNumeric ?? self.operatorNumeric ?? '00101',
+        'getOperatorAlphaLongRaw()Ljava/lang/String;': (self) => self.operatorAlphaLongRaw ?? null,
+        'getOperatorAlphaShortRaw()Ljava/lang/String;': (self) => self.operatorAlphaShortRaw ?? null,
+        'getRoaming()Z': (self) => !!(self.roaming ?? self.voiceRoaming ?? false),
+        'getVoiceRoaming()Z': (self) => !!(self.voiceRoaming ?? self.roaming ?? false),
+        'getDataRoaming()Z': (self) => !!(self.dataRoaming ?? self.roaming ?? false),
+        'getVoiceRoamingType()I': (self) => toInt(self.voiceRoamingType ?? 0) | 0,
+        'getDataRoamingType()I': (self) => toInt(self.dataRoamingType ?? 0) | 0,
+        'getDataRoamingFromRegistration()Z': (self) => !!self.dataRoamingFromRegistration,
+        'setDataRoamingFromRegistration(Z)V': (self, [value]) => { self.dataRoamingFromRegistration = !!value; },
+        'isEmergencyOnly()Z': (self) => !!self.emergencyOnly,
+        'getIsManualSelection()Z': (self) => !!self.manualSelection,
+        'getCdmaRoamingIndicator()I': (self) => toInt(self.cdmaRoamingIndicator ?? 0) | 0,
+        'getCdmaDefaultRoamingIndicator()I': (self) => toInt(self.cdmaDefaultRoamingIndicator ?? 0) | 0,
+        'getCdmaEriIconMode()I': (self) => toInt(self.cdmaEriIconMode ?? 0) | 0,
+        'getCdmaEriIconIndex()I': (self) => toInt(self.cdmaEriIconIndex ?? 0) | 0,
+        'getChannelNumber()I': (self) => toInt(self.channelNumber ?? 0) | 0,
+        'getDuplexMode()I': (self) => toInt(self.duplexMode ?? 0) | 0,
+        'getNrState()I': (self) => {
+          if (self.nrState !== undefined) return toInt(self.nrState) | 0;
+          return toInt(self.rilDataRadioTechnology ?? 14) === 20 ? 3 : 0;
+        },
+        'getNrFrequencyRange()I': (self) => toInt(self.nrFrequencyRange ?? 0) | 0,
+        'getArfcnRsrpBoost()I': (self) => toInt(self.arfcnRsrpBoost ?? 0) | 0,
+        'getCssIndicator()I': (self) => toInt(self.cssIndicator ?? 0) | 0,
+        'getCdmaNetworkId()I': (self) => toInt(self.cdmaNetworkId ?? 0) | 0,
+        'getCdmaSystemId()I': (self) => toInt(self.cdmaSystemId ?? 0) | 0,
+        'getRilVoiceRadioTechnology()I': (self) => toInt(self.rilVoiceRadioTechnology ?? 14) | 0,
+        'getRilDataRadioTechnology()I': (self) => toInt(self.rilDataRadioTechnology ?? 14) | 0,
+        'getRadioTechnology()I': (self) => Math.max(
+          toInt(self.rilVoiceRadioTechnology ?? 14),
+          toInt(self.rilDataRadioTechnology ?? 14)
+        ) | 0,
+        'isUsingCarrierAggregation()Z': (self) =>
+          toInt(self.rilVoiceRadioTechnology ?? 14) === 19 || toInt(self.rilDataRadioTechnology ?? 14) === 19,
+        'isIwlanPreferred()Z': (self) => !!self.iwlanPreferred,
+        'setIwlanPreferred(Z)V': (self, [value]) => { self.iwlanPreferred = !!value; },
+        '<init>()V': (self) => {
+          Object.assign(self, serviceStateDefaults());
+        },
         '<init>(Landroid/telephony/ServiceState;)V': (self, [other]) => {
-          Object.assign(self, other?.$peer || other || {});
+          Object.assign(self, serviceStateDefaults(), other?.$peer || other || {});
         },
         '<init>(Landroid/os/Parcel;)V': () => undefined,
         'copyFrom(Landroid/telephony/ServiceState;)V': (self, [other]) => {
-          Object.assign(self, other?.$peer || other || {});
+          Object.assign(self, serviceStateDefaults(), other?.$peer || other || {});
         },
         'writeToParcel(Landroid/os/Parcel;I)V': () => undefined,
         'describeContents()I': () => 0,
-        'getCellBandwidths()[I': (self, _args, vm) => vm.newArray('[I', 0, null),
-        'getOperatorAlphaLong()Ljava/lang/String;': (self) => self.operatorAlphaLong ?? 'apk.js',
-        'getOperatorAlphaShort()Ljava/lang/String;': (self) => self.operatorAlphaShort ?? 'apk.js',
-        'hashCode()I': (self) => (toInt(self.state) | (self.roaming ? 2 : 0)),
-        'equals(Ljava/lang/Object;)Z': (self, [other]) => self === (other?.$peer || other),
-        'toString()Ljava/lang/String;': (self) => `ServiceState{state=${toInt(self.state) | 0}, operator=${self.operatorAlphaLong ?? 'apk.js'}}`,
-        'setStateOutOfService()V': (self) => { self.state = 1; },
-        'setStateOff()V': (self) => { self.state = 3; },
-        'setState(I)V': (self, [state]) => { self.state = toInt(state) | 0; },
-        'setRoaming(Z)V': (self, [roaming]) => { self.roaming = !!roaming; },
+        'getCellBandwidths()[I': (self, _args, vm) => {
+          const values = Array.isArray(self.cellBandwidths) ? self.cellBandwidths : [];
+          return vm.newArray('[I', values.length, values.map((value) => toInt(value) | 0));
+        },
+        'hashCode()I': (self) => (
+          (toInt(self.voiceRegState ?? 0) << 8)
+          | (toInt(self.dataRegState ?? 0) << 4)
+          | (self.voiceRoaming || self.dataRoaming ? 2 : 0)
+          | (self.emergencyOnly ? 1 : 0)
+        ) | 0,
+        'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+          const peer = other?.$peer;
+          if (!peer) return self === other;
+          if (self === peer) return true;
+          return toInt(self.voiceRegState ?? 0) === toInt(peer.voiceRegState ?? 0)
+            && toInt(self.dataRegState ?? 0) === toInt(peer.dataRegState ?? 0)
+            && !!(self.voiceRoaming || self.dataRoaming) === !!(peer.voiceRoaming || peer.dataRoaming)
+            && (self.operatorNumeric ?? '00101') === (peer.operatorNumeric ?? '00101');
+        },
+        'toString()Ljava/lang/String;': (self) =>
+          `ServiceState{voice=${toInt(self.voiceRegState ?? 0)}, data=${toInt(self.dataRegState ?? 0)}, operator=${self.operatorAlphaLong ?? 'apk.js'}}`,
+        'setStateOutOfService()V': (self) => {
+          self.voiceRegState = 1;
+          self.dataRegState = 1;
+        },
+        'setStateOff()V': (self) => {
+          self.voiceRegState = 3;
+          self.dataRegState = 3;
+        },
+        'setState(I)V': (self, [state]) => { self.voiceRegState = toInt(state) | 0; },
+        'setVoiceRegState(I)V': (self, [state]) => { self.voiceRegState = toInt(state) | 0; },
+        'setDataRegState(I)V': (self, [state]) => { self.dataRegState = toInt(state) | 0; },
+        'setRoaming(Z)V': (self, [roaming]) => {
+          self.roaming = !!roaming;
+          self.voiceRoaming = !!roaming;
+          self.dataRoaming = !!roaming;
+        },
+        'setVoiceRoaming(Z)V': (self, [roaming]) => { self.voiceRoaming = !!roaming; },
+        'setVoiceRoamingType(I)V': (self, [type]) => { self.voiceRoamingType = toInt(type) | 0; },
+        'setDataRoaming(Z)V': (self, [roaming]) => { self.dataRoaming = !!roaming; },
+        'setDataRoamingType(I)V': (self, [type]) => { self.dataRoamingType = toInt(type) | 0; },
+        'setEmergencyOnly(Z)V': (self, [value]) => { self.emergencyOnly = !!value; },
+        'setCdmaRoamingIndicator(I)V': (self, [value]) => { self.cdmaRoamingIndicator = toInt(value) | 0; },
+        'setCdmaDefaultRoamingIndicator(I)V': (self, [value]) => { self.cdmaDefaultRoamingIndicator = toInt(value) | 0; },
+        'setCdmaEriIconIndex(I)V': (self, [value]) => { self.cdmaEriIconIndex = toInt(value) | 0; },
+        'setCdmaEriIconMode(I)V': (self, [value]) => { self.cdmaEriIconMode = toInt(value) | 0; },
+        'setCellBandwidths([I)V': (self, [bandwidths]) => {
+          const raw = Array.isArray(bandwidths?.$data) ? bandwidths.$data : (Array.isArray(bandwidths) ? bandwidths : []);
+          self.cellBandwidths = raw.map((value) => toInt(value) | 0);
+        },
+        'setChannelNumber(I)V': (self, [value]) => { self.channelNumber = toInt(value) | 0; },
+        'setNrFrequencyRange(I)V': (self, [value]) => { self.nrFrequencyRange = toInt(value) | 0; },
+        'setArfcnRsrpBoost(I)V': (self, [value]) => { self.arfcnRsrpBoost = toInt(value) | 0; },
+        'setCssIndicator(I)V': (self, [value]) => { self.cssIndicator = toInt(value) | 0; },
+        'setCdmaSystemAndNetworkId(II)V': (self, [systemId, networkId]) => {
+          self.cdmaSystemId = toInt(systemId) | 0;
+          self.cdmaNetworkId = toInt(networkId) | 0;
+        },
+        'setRilVoiceRadioTechnology(I)V': (self, [tech]) => {
+          self.rilVoiceRadioTechnology = toInt(tech) | 0;
+          self.voiceNetworkType = rilRadioTechnologyToNetworkType(tech);
+        },
+        'setRilDataRadioTechnology(I)V': (self, [tech]) => {
+          self.rilDataRadioTechnology = toInt(tech) | 0;
+          self.dataNetworkType = rilRadioTechnologyToNetworkType(tech);
+        },
+        'setOperatorAlphaLong(Ljava/lang/String;)V': (self, [name]) => {
+          self.operatorAlphaLong = jsString(name);
+        },
+        'setOperatorAlphaLongRaw(Ljava/lang/String;)V': (self, [name]) => {
+          self.operatorAlphaLongRaw = jsString(name);
+        },
+        'setOperatorAlphaShortRaw(Ljava/lang/String;)V': (self, [name]) => {
+          self.operatorAlphaShortRaw = jsString(name);
+        },
         'setOperatorName(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V': (self, [longName, shortName, numeric]) => {
           self.operatorAlphaLong = jsString(longName);
           self.operatorAlphaShort = jsString(shortName);
           self.operatorNumeric = jsString(numeric);
+          self.voiceOperatorAlphaLong = self.operatorAlphaLong;
+          self.voiceOperatorAlphaShort = self.operatorAlphaShort;
+          self.voiceOperatorNumeric = self.operatorNumeric;
+          self.dataOperatorAlphaLong = self.operatorAlphaLong;
+          self.dataOperatorAlphaShort = self.operatorAlphaShort;
+          self.dataOperatorNumeric = self.operatorNumeric;
         },
         'setIsManualSelection(Z)V': (self, [manual]) => { self.manualSelection = !!manual; },
-        'getCdmaNetworkId()I': () => 0,
-        'getCdmaSystemId()I': () => 0,
-        'getNetworkRegistrationInfoList()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'fillInNotifierBundle(Landroid/os/Bundle;)V': (self, [bundle]) => {
+          const map = bundle?.$peer?.map;
+          if (!map) return;
+          map.set('voiceRegState', toInt(self.voiceRegState ?? 0));
+          map.set('dataRegState', toInt(self.dataRegState ?? 0));
+          map.set('voiceRoamingType', toInt(self.voiceRoamingType ?? 0));
+          map.set('dataRoamingType', toInt(self.dataRoamingType ?? 0));
+          map.set('operator-alpha-long', self.operatorAlphaLong ?? null);
+          map.set('operator-alpha-short', self.operatorAlphaShort ?? null);
+          map.set('operator-numeric', self.operatorNumeric ?? null);
+          map.set('voice-operator-alpha-long', self.voiceOperatorAlphaLong ?? null);
+          map.set('voice-operator-alpha-short', self.voiceOperatorAlphaShort ?? null);
+          map.set('voice-operator-numeric', self.voiceOperatorNumeric ?? null);
+          map.set('data-operator-alpha-long', self.dataOperatorAlphaLong ?? null);
+          map.set('data-operator-alpha-short', self.dataOperatorAlphaShort ?? null);
+          map.set('data-operator-numeric', self.dataOperatorNumeric ?? null);
+          map.set('cdmaRoamingIndicator', toInt(self.cdmaRoamingIndicator ?? 0));
+          map.set('cdmaDefaultRoamingIndicator', toInt(self.cdmaDefaultRoamingIndicator ?? 0));
+          map.set('cdmaEriIconMode', toInt(self.cdmaEriIconMode ?? 0));
+          map.set('cdmaEriIconIndex', toInt(self.cdmaEriIconIndex ?? 0));
+          map.set('isEmergencyOnly', !!self.emergencyOnly);
+          map.set('rilVoiceRadioTechnology', toInt(self.rilVoiceRadioTechnology ?? 14));
+          map.set('rilDataRadioTechnology', toInt(self.rilDataRadioTechnology ?? 14));
+          map.set('channelNumber', toInt(self.channelNumber ?? 0));
+          map.set('cellBandwidths', Array.isArray(self.cellBandwidths) ? [...self.cellBandwidths] : []);
+        },
+        'getNetworkRegistrationInfoList()Ljava/util/List;': (self, _args, vm) =>
+          javaListFrom(vm, serviceStateRegistrationItems(self)),
+        'getNetworkRegistrationInfoListForTransportType(I)Ljava/util/List;': (self, [transportType], vm) => {
+          const type = toInt(transportType);
+          return javaListFrom(vm, serviceStateRegistrationItems(self)
+            .filter((info) => toInt(registrationField(info, 'transportType') ?? -1) === type));
+        },
+        'getNetworkRegistrationInfoListForDomain(I)Ljava/util/List;': (self, [domain], vm) => {
+          const value = toInt(domain);
+          return javaListFrom(vm, serviceStateRegistrationItems(self)
+            .filter((info) => toInt(registrationField(info, 'domain') ?? -1) === value));
+        },
+        'getNetworkRegistrationInfo(II)Landroid/telephony/NetworkRegistrationInfo;': (self, [transportType, domain]) => {
+          const type = toInt(transportType);
+          const value = toInt(domain);
+          return serviceStateRegistrationItems(self).find((info) =>
+            toInt(registrationField(info, 'transportType') ?? -1) === type
+            && toInt(registrationField(info, 'domain') ?? -1) === value) ?? null;
+        },
+        'addNetworkRegistrationInfo(Landroid/telephony/NetworkRegistrationInfo;)V': (self, [info]) => {
+          if (!info) return;
+          if (!Array.isArray(self.networkRegistrationInfoList)) self.networkRegistrationInfoList = [];
+          self.networkRegistrationInfoList.push(info);
+        },
+        'createLocationInfoSanitizedCopy(Z)Landroid/telephony/ServiceState;': (self, [sanitize], vm) => {
+          const object = vm.allocateRawObject('Landroid/telephony/ServiceState;');
+          object.$peer = { vm, ...serviceStateDefaults(), ...self };
+          if (sanitize) {
+            for (const key of ['operatorAlphaLong', 'operatorAlphaShort', 'operatorNumeric',
+              'voiceOperatorAlphaLong', 'voiceOperatorAlphaShort', 'voiceOperatorNumeric',
+              'dataOperatorAlphaLong', 'dataOperatorAlphaShort', 'dataOperatorNumeric',
+              'operatorAlphaLongRaw', 'operatorAlphaShortRaw']) {
+              object.$peer[key] = null;
+            }
+            object.$peer.channelNumber = 0;
+            object.$peer.cdmaSystemId = 0;
+            object.$peer.cdmaNetworkId = 0;
+          }
+          return object;
+        },
         'isSearching()Z': (self) => !!self.searching,
+      },
+      staticMethods: {
+        'newFromBundle(Landroid/os/Bundle;)Landroid/telephony/ServiceState;': (_self, [bundle], vm) => {
+          const object = vm.allocateRawObject('Landroid/telephony/ServiceState;');
+          object.$peer = { vm, ...serviceStateDefaults(), ...serviceStateFromBundle(bundle) };
+          return object;
+        },
+        'getRoamingLogString(I)Ljava/lang/String;': (_self, [type]) => `RoamingType: ${roamingTypeToString(type)}`,
+        'roamingTypeToString(I)Ljava/lang/String;': (_self, [type]) => roamingTypeToString(type),
+        'rilRadioTechnologyToString(I)Ljava/lang/String;': (_self, [tech]) =>
+          RIL_TECH_STRINGS[toInt(tech)] ?? 'UNKNOWN',
+        'frequencyRangeToString(I)Ljava/lang/String;': (_self, [range]) => frequencyRangeToString(range),
+        'rilServiceStateToString(I)Ljava/lang/String;': (_self, [state]) => rilServiceStateToString(state),
+        'rilRadioTechnologyToNetworkType(I)I': (_self, [tech]) => rilRadioTechnologyToNetworkType(tech),
+        'rilRadioTechnologyToAccessNetworkType(I)I': (_self, [tech]) => rilRadioTechnologyToAccessNetworkType(tech),
+        'networkTypeToRilRadioTechnology(I)I': (_self, [type]) => networkTypeToRilRadioTechnology(type),
+        'isGsm(I)Z': (_self, [networkType]) => (CDMA_NETWORK_TYPES.has(toInt(networkType)) ? 0 : 1),
+        'isCdma(I)Z': (_self, [networkType]) => (CDMA_NETWORK_TYPES.has(toInt(networkType)) ? 1 : 0),
+        'isPsOnlyTech(I)Z': (_self, [tech]) => (PS_ONLY_RADIO_TECHS.has(toInt(tech)) ? 1 : 0),
+        'bearerBitmapHasCdma(I)Z': (_self, [bitmap]) => {
+          const value = toInt(bitmap);
+          for (const tech of CDMA_RADIO_TECHS) {
+            if ((value & radioTechBitmask(tech)) !== 0) return 1;
+          }
+          return 0;
+        },
+        'bitmaskHasTech(II)Z': (_self, [bitmap, tech]) => ((toInt(bitmap) & radioTechBitmask(tech)) !== 0 ? 1 : 0),
+        'getBitmaskForTech(I)I': (_self, [tech]) => radioTechBitmask(tech),
+        'getBitmaskFromString(Ljava/lang/String;)I': (_self, [text]) => {
+          let mask = 0;
+          for (const name of jsString(text).split(/[|,\s]+/)) {
+            const tech = RIL_TECH_NAMES[name.trim().toUpperCase()];
+            if (tech) mask |= radioTechBitmask(tech);
+          }
+          return mask | 0;
+        },
+        'convertNetworkTypeBitmaskToBearerBitmask(I)I': (_self, [bitmask]) => {
+          const value = toInt(bitmask);
+          let mask = 0;
+          for (let type = 1; type <= 20; type++) {
+            if ((value & radioTechBitmask(type)) === 0) continue;
+            mask |= radioTechBitmask(networkTypeToRilRadioTechnology(type));
+          }
+          return mask | 0;
+        },
+        'convertBearerBitmaskToNetworkTypeBitmask(I)I': (_self, [bitmask]) => {
+          const value = toInt(bitmask);
+          let mask = 0;
+          for (let tech = 1; tech <= 20; tech++) {
+            if ((value & radioTechBitmask(tech)) === 0) continue;
+            mask |= radioTechBitmask(rilRadioTechnologyToNetworkType(tech));
+          }
+          return mask | 0;
+        },
+        'mergeServiceStates(Landroid/telephony/ServiceState;Landroid/telephony/ServiceState;)Landroid/telephony/ServiceState;': (_self, [base, voice], vm) => {
+          const basePeer = serviceStatePeerOf(base);
+          const voicePeer = serviceStatePeerOf(voice);
+          if (!basePeer) return voice ?? null;
+          if (!voicePeer) return base;
+          if (toInt(voicePeer.voiceRegState ?? 0) !== 0) return base;
+          if (toInt(basePeer.voiceRegState ?? 0) !== 0) return voice;
+          // 两路都在服务：以 base 为底，用 voice 的语音侧字段覆盖。
+          const object = vm.allocateRawObject('Landroid/telephony/ServiceState;');
+          object.$peer = { vm, ...basePeer };
+          for (const key of ['voiceRegState', 'voiceRoaming', 'voiceRoamingType', 'voiceOperatorAlphaLong',
+            'voiceOperatorAlphaShort', 'voiceOperatorNumeric', 'voiceNetworkType', 'rilVoiceRadioTechnology']) {
+            if (voicePeer[key] !== undefined) object.$peer[key] = voicePeer[key];
+          }
+          return object;
+        },
+        'getBetterNRFrequencyRange(II)I': (_self, [left, right]) => {
+          const a = toInt(left);
+          const b = toInt(right);
+          const aValid = isNrFrequencyRange(a);
+          const bValid = isNrFrequencyRange(b);
+          if (aValid && (!bValid || a >= b)) return a;
+          if (bValid) return b;
+          return 0;
+        },
+        'isFrequencyRangeValid(I)Z': (_self, [range]) => (isNrFrequencyRange(range) ? 1 : 0),
       },
     })
   );
@@ -18913,6 +19333,114 @@ function audioDefs() {
     info.address = entry.address;
     return info;
   };
+
+  const AUDIO_AFFECTED_BY_RINGER = new Set([1, 2, 5]);
+  const AUDIO_AFFECTED_BY_MUTE = new Set([1, 2, 4, 5]);
+  const AUDIO_SINK_TYPES = new Set([1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
+  const AUDIO_SOURCE_TYPES = new Set([15, 16, 17, 18, 19]);
+  const AUDIO_STREAM_DEFAULT = { 0: 3, 1: 4, 2: 5, 3: 8, 4: 5, 5: 5, 8: 10, 10: 8 };
+  let audioRttEnabled = false;
+  const simulatedAudioPatches = [];
+
+  const audioStreamMaxVolume = (stream) => {
+    switch (toInt(stream)) {
+      case 0: return 5;
+      case 1: case 2: case 4: case 5: return 7;
+      default: return 15;
+    }
+  };
+
+  const audioDefaultStreamVolume = (stream) => {
+    const value = toInt(stream);
+    const max = audioStreamMaxVolume(value);
+    return Math.min(max, AUDIO_STREAM_DEFAULT[value] ?? Math.floor(max / 2));
+  };
+
+  /** 每个 AudioManager 实例独立保存音量/静音/焦点等状态；缺省时补齐字段。 */
+  const ensureAudioState = (self) => {
+    if (!self.volumes) self.volumes = new Map();
+    if (!self.attributeVolumes) self.attributeVolumes = new Map();
+    if (!self.mutedStreams) self.mutedStreams = new Set();
+    if (!self.lastAudibleVolumes) self.lastAudibleVolumes = new Map();
+    if (!self.strategyDevices) self.strategyDevices = new Map();
+    if (!self.captureDevices) self.captureDevices = new Map();
+    if (!self.parameters) self.parameters = new Map();
+    if (!self.focusStack) self.focusStack = [];
+    if (!self.focusRequests) self.focusRequests = [];
+    if (!self.mediaButtons) self.mediaButtons = [];
+    if (!self.audioPolicies) self.audioPolicies = [];
+    if (!self.audioPortListeners) self.audioPortListeners = new Set();
+    if (!self.strategyListeners) self.strategyListeners = new Set();
+    if (!self.captureListeners) self.captureListeners = new Set();
+    if (!self.volumeGroupCallbacks) self.volumeGroupCallbacks = new Set();
+    if (!self.volumeBehavior) self.volumeBehavior = new Map();
+    if (!self.outputDelays) self.outputDelays = new Map();
+    if (!self.avrcpVolume) self.avrcpVolume = new Map();
+    if (self.ringerMode === undefined) self.ringerMode = 2;
+    if (self.mode === undefined) self.mode = 0;
+    if (self.masterMute === undefined) self.masterMute = false;
+    return self;
+  };
+
+  const audioStreamForUsage = (usage) => {
+    switch (toInt(usage)) {
+      case 2: case 3: return 0;
+      case 4: return 4;
+      case 5: case 7: case 8: case 9: return 5;
+      case 6: return 2;
+      case 11: return 10;
+      case 13: return 1;
+      default: return 3;
+    }
+  };
+
+  const audioUsageOf = (attributes) => {
+    const peer = attributes?.$peer || attributes;
+    if (!peer) return 0;
+    if (typeof peer.getUsage === 'function') return toInt(peer.getUsage());
+    return toInt(peer.usage ?? 0);
+  };
+
+  const audioVolumeForStream = (self, stream) => {
+    ensureAudioState(self);
+    const value = toInt(stream);
+    if (!self.volumes.has(value)) self.volumes.set(value, audioDefaultStreamVolume(value));
+    return self.volumes.get(value);
+  };
+
+  const audioSetStreamVolume = (self, stream, index) => {
+    ensureAudioState(self);
+    const value = toInt(stream);
+    const next = Math.max(0, Math.min(audioStreamMaxVolume(value), toInt(index)));
+    self.volumes.set(value, next);
+    if (next > 0) self.lastAudibleVolumes.set(value, next);
+    return next;
+  };
+
+  const audioAdjustStreamVolume = (self, stream, direction) => {
+    const current = audioVolumeForStream(self, stream);
+    const step = toInt(direction) > 0 ? 1 : (toInt(direction) < 0 ? -1 : 0);
+    return audioSetStreamVolume(self, stream, current + step);
+  };
+
+  const audioFillPortList = (vm, list, ports) => {
+    if (!list) return 0;
+    if (!list.$peer) list.$peer = { items: [] };
+    if (!Array.isArray(list.$peer.items)) list.$peer.items = [];
+    for (const port of ports) {
+      const object = vm.allocateRawObject('Landroid/media/AudioPort;');
+      object.$peer = { vm, ...port };
+      list.$peer.items.push(object);
+    }
+    return ports.length;
+  };
+
+  const audioRequestFocus = (self, gain) => {
+    ensureAudioState(self);
+    self.focusStack.push({ gain: toInt(gain) });
+    return 1;
+  };
+
   return [
     nativeDef('Landroid/media/AudioDeviceInfo;', {
       super: 'Ljava/lang/Object;',
@@ -18949,6 +19477,12 @@ function audioDefs() {
     }),
     nativeDef('Landroid/media/AudioManager;', {
       super: 'Ljava/lang/Object;',
+      ctor: class AudioManagerPeer {
+        constructor(vm) {
+          this.vm = vm;
+          ensureAudioState(this);
+        }
+      },
       staticFields: new Map([
         ['STREAM_VOICE_CALL:I', 0],
         ['STREAM_SYSTEM:I', 1],
@@ -18959,7 +19493,16 @@ function audioDefs() {
         ['STREAM_DTMF:I', 8],
         ['STREAM_ACCESSIBILITY:I', 10],
         ['AUDIOFOCUS_GAIN:I', 1],
+        ['AUDIOFOCUS_GAIN_TRANSIENT:I', 2],
+        ['AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK:I', 3],
+        ['AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE:I', 4],
         ['AUDIOFOCUS_LOSS:I', -1],
+        ['AUDIOFOCUS_LOSS_TRANSIENT:I', -2],
+        ['AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:I', -3],
+        ['AUDIOFOCUS_REQUEST_GRANTED:I', 1],
+        ['AUDIOFOCUS_REQUEST_FAILED:I', 0],
+        ['AUDIOFOCUS_REQUEST_DELAYED:I', 2],
+        ['AUDIOFOCUS_NONE:I', 0],
         ['ADJUST_RAISE:I', 1],
         ['ADJUST_LOWER:I', -1],
         ['ADJUST_SAME:I', 0],
@@ -18971,105 +19514,688 @@ function audioDefs() {
         ['RINGER_MODE_SILENT:I', 0],
         ['RINGER_MODE_VIBRATE:I', 1],
         ['USE_DEFAULT_STREAM_TYPE:I', -2147483648],
+        ['SUCCESS:I', 0],
+        ['ERROR:I', -1],
+        ['ERROR_BAD_VALUE:I', -2],
+        ['ERROR_INVALID_OPERATION:I', -3],
+        ['VOLUME_BEHAVIOR_DEFAULT:I', 0],
+        ['VOLUME_BEHAVIOR_ABSOLUTE:I', 1],
+        ['VOLUME_BEHAVIOR_RELATIVE:I', 2],
+        ['VOLUME_BEHAVIOR_ABSOLUTE_MULTIAPPLICATION:I', 3],
+        ['FLAG_SHOW_UI:I', 1],
+        ['FLAG_VIBRATE:I', 2],
+        ['FLAG_PLAY_SOUND:I', 4],
+        ['FLAG_ALLOW_RINGER_MODES:I', 8],
+        ['FLAG_REMOVE_SOUND_AND_VIBRATE:I', 16],
+        ['FLAG_SHOW_VIBRATE_HINT:I', 32],
+        ['FLAG_SHOW_SILENT_HINT:I', 64],
+        ['FLAG_SHOW_UI_WARNINGS:I', 128],
+        ['FLAG_FIXED_VOLUME:I', 512],
+        ['FLAG_BLUETOOTH_ABS_VOLUME:I', 2048],
+        ['FLAG_SHOW_SILENT_HINT_WITH_PLUGGING:I', 4096],
       ]),
       methods: {
-        'getStreamMaxVolume(I)I': () => 15,
-        'getStreamVolume(I)I': () => 8,
-        'setStreamVolume(III)V': () => undefined,
-        'adjustStreamVolume(III)V': () => undefined,
-        'adjustVolume(II)V': () => undefined,
-        'setStreamMute(IZ)V': () => undefined,
-        'isStreamMute(I)Z': () => false,
-        'getMode()I': () => 0,
-        'setMode(I)V': () => undefined,
-        'getRingerMode()I': () => 2,
-        'setRingerMode(I)V': () => undefined,
-        'isMusicActive()Z': () => false,
-        'isSpeakerphoneOn()Z': () => true,
-        'setSpeakerphoneOn(Z)V': () => undefined,
-        'isBluetoothScoOn()Z': () => false,
-        'setBluetoothScoOn(Z)V': () => undefined,
-        'isWiredHeadsetOn()Z': () => false,
-        'requestAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;III)I': () => 1,
-        'requestAudioFocus(Landroid/media/AudioFocusRequest;)I': () => 1,
-        'abandonAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;)I': () => 1,
-        'abandonAudioFocusRequest(Landroid/media/AudioFocusRequest;)I': () => 1,
-        'registerAudioDeviceCallback(Landroid/media/AudioDeviceCallback;Landroid/os/Handler;)V': () => undefined,
-        'unregisterAudioDeviceCallback(Landroid/media/AudioDeviceCallback;)V': () => undefined,
+        '<init>(Landroid/content/Context;)V': (_self) => undefined,
+        'getStreamMaxVolume(I)I': (_self, [stream]) => audioStreamMaxVolume(stream),
+        'getStreamVolume(I)I': (self, [stream]) => audioVolumeForStream(self, stream),
+        'setStreamVolume(III)V': (self, [stream, index]) => { audioSetStreamVolume(self, stream, index); },
+        'adjustStreamVolume(III)V': (self, [stream, direction]) => { audioAdjustStreamVolume(self, stream, direction); },
+        'adjustVolume(II)V': (self, [direction]) => {
+          ensureAudioState(self);
+          const forced = self.forcedStream ?? -2147483648;
+          const stream = forced === -2147483648 ? 3 : forced;
+          audioAdjustStreamVolume(self, stream, direction);
+        },
+        'setStreamMute(IZ)V': (self, [stream, mute]) => {
+          ensureAudioState(self);
+          if (mute) self.mutedStreams.add(toInt(stream));
+          else self.mutedStreams.delete(toInt(stream));
+        },
+        'isStreamMute(I)Z': (self, [stream]) => (ensureAudioState(self).mutedStreams.has(toInt(stream)) ? 1 : 0),
+        'setMasterMute(ZI)V': (self, [mute]) => { ensureAudioState(self).masterMute = !!mute; },
+        'isMasterMute()Z': (self) => !!ensureAudioState(self).masterMute,
+        'getMode()I': (self) => toInt(ensureAudioState(self).mode) | 0,
+        'setMode(I)V': (self, [mode]) => { ensureAudioState(self).mode = toInt(mode) | 0; },
+        'getRingerMode()I': (self) => toInt(ensureAudioState(self).ringerMode) | 0,
+        'setRingerMode(I)V': (self, [mode]) => {
+          const value = toInt(mode);
+          if (value >= 0 && value <= 2) ensureAudioState(self).ringerMode = value;
+        },
+        'setRingerModeInternal(I)V': (self, [mode]) => {
+          const value = toInt(mode);
+          if (value >= 0 && value <= 2) ensureAudioState(self).ringerMode = value;
+        },
+        'getRingerModeInternal()I': (self) => toInt(ensureAudioState(self).ringerMode) | 0,
+        'isMusicActive()Z': (self) => !!ensureAudioState(self).musicActive,
+        'isMusicActiveRemotely()Z': () => 0,
+        'isSpeakerphoneOn()Z': (self) => (ensureAudioState(self).speakerphoneOn !== false ? 1 : 0),
+        'setSpeakerphoneOn(Z)V': (self, [on]) => { ensureAudioState(self).speakerphoneOn = !!on; },
+        'isBluetoothScoOn()Z': (self) => (ensureAudioState(self).bluetoothScoOn ? 1 : 0),
+        'setBluetoothScoOn(Z)V': (self, [on]) => { ensureAudioState(self).bluetoothScoOn = !!on; },
+        'isWiredHeadsetOn()Z': (self) => (ensureAudioState(self).wiredHeadsetOn ? 1 : 0),
+        'setWiredHeadsetOn(Z)V': (self, [on]) => { ensureAudioState(self).wiredHeadsetOn = !!on; },
+        'requestAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;III)I': (self, _args) =>
+          audioRequestFocus(self, 1),
+        'requestAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;II)I': (self) => audioRequestFocus(self, 1),
+        'requestAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;Landroid/media/AudioAttributes;II)I': (self) =>
+          audioRequestFocus(self, 1),
+        'requestAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;Landroid/media/AudioAttributes;IILandroid/media/audiopolicy/AudioPolicy;)I': (self) =>
+          audioRequestFocus(self, 1),
+        'requestAudioFocus(Landroid/media/AudioFocusRequest;)I': (self) => audioRequestFocus(self, 1),
+        'requestAudioFocus(Landroid/media/AudioFocusRequest;Landroid/media/audiopolicy/AudioPolicy;)I': (self) =>
+          audioRequestFocus(self, 1),
+        'abandonAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;)I': (self) => {
+          ensureAudioState(self).focusStack.pop();
+          return 1;
+        },
+        'abandonAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;Landroid/media/AudioAttributes;)I': (self) => {
+          ensureAudioState(self).focusStack.pop();
+          return 1;
+        },
+        'abandonAudioFocusRequest(Landroid/media/AudioFocusRequest;)I': (self) => {
+          ensureAudioState(self).focusStack.pop();
+          return 1;
+        },
+        'registerAudioFocusRequest(Landroid/media/AudioFocusRequest;)V': (self, [request]) => {
+          const state = ensureAudioState(self);
+          if (request) state.focusRequests.push(request);
+        },
+        'unregisterAudioFocusRequest(Landroid/media/AudioManager$OnAudioFocusChangeListener;)V': (self, [listener]) => {
+          const state = ensureAudioState(self);
+          state.focusRequests = state.focusRequests.filter((entry) => (entry?.$peer?.listener ?? entry?.listener) !== listener);
+        },
+        'requestAudioFocusForTest(Landroid/media/AudioFocusRequest;Ljava/lang/String;II)I': (self) => audioRequestFocus(self, 1),
+        'abandonAudioFocusForTest(Landroid/media/AudioFocusRequest;Ljava/lang/String;)I': (self) => {
+          ensureAudioState(self).focusStack.pop();
+          return 1;
+        },
+        'requestAudioFocusForCall(II)V': (self, [streamType, durationHint]) => {
+          ensureAudioState(self).callFocus = { streamType: toInt(streamType), durationHint: toInt(durationHint) };
+        },
+        'abandonAudioFocusForCall()V': (self) => { ensureAudioState(self).callFocus = null; },
+        'getFocusRampTimeMs(ILandroid/media/AudioAttributes;)I': () => 0,
+        'getFadeOutDurationOnFocusLossMillis(Landroid/media/AudioAttributes;)J': (_self, [attributes]) => {
+          const usage = audioUsageOf(attributes);
+          return BigInt(usage === 1 || usage === 14 || usage === 0 ? 200 : 0);
+        },
+        'setFocusRequestResult(Landroid/media/AudioFocusInfo;ILandroid/media/audiopolicy/AudioPolicy;)V': (self, [info, result]) => {
+          ensureAudioState(self).lastFocusResult = { info, result: toInt(result) };
+        },
+        'dispatchAudioFocusChange(Landroid/media/AudioFocusInfo;ILandroid/media/audiopolicy/AudioPolicy;)I': (self, [info, change]) => {
+          ensureAudioState(self).lastFocusChange = { info, change: toInt(change) };
+          return 1;
+        },
+        'isAudioFocusExclusive()Z': (self) => {
+          const stack = ensureAudioState(self).focusStack;
+          return stack.length > 0 && stack[stack.length - 1].gain === 4 ? 1 : 0;
+        },
+        'registerAudioDeviceCallback(Landroid/media/AudioDeviceCallback;Landroid/os/Handler;)V': (self, [callback]) => {
+          const state = ensureAudioState(self);
+          if (!state.deviceCallbacks) state.deviceCallbacks = new Set();
+          if (callback) state.deviceCallbacks.add(callback);
+        },
+        'unregisterAudioDeviceCallback(Landroid/media/AudioDeviceCallback;)V': (self, [callback]) => {
+          ensureAudioState(self).deviceCallbacks?.delete(callback);
+        },
         'getDevices(I)[Landroid/media/AudioDeviceInfo;': (_self, [_flags], vm) => {
           const entries = outputDevices();
           const array = vm.newArray('[Landroid/media/AudioDeviceInfo;', entries.length, null);
           entries.forEach((entry, index) => { array.$data[index] = makeDeviceInfo(vm, entry, index + 1); });
           return array;
         },
+        'getDevicesForStream(I)I': (_self, [stream]) => (toInt(stream) === 0 ? (1 << 1) : (1 << 2)),
+        'getDevicesForAttributes(Landroid/media/AudioAttributes;)Ljava/util/List;': (_self, _args, vm) => {
+          const entries = outputDevices();
+          return javaListFrom(vm, entries.map((entry, index) => makeDeviceInfo(vm, entry, index + 1)));
+        },
         'getProperty(Ljava/lang/String;)Ljava/lang/String;': (_self, [key]) => {
           const name = jsString(key);
           if (name === 'ro.product.model') return 'apk.js Browser';
           return '';
         },
-        'dispatchMediaKeyEvent(Landroid/view/KeyEvent;)V': () => undefined,
-        'isVolumeFixed()Z': () => false,
-        'adjustSuggestedStreamVolume(III)V': () => undefined,
+        'preDispatchKeyEvent(Landroid/view/KeyEvent;I)V': (self, [event, policyFlags]) => {
+          const state = ensureAudioState(self);
+          const keyCode = event?.$peer?.keyCode ?? event?.keyCode;
+          if (keyCode !== undefined) state.lastPreDispatchedKey = toInt(keyCode);
+          state.lastPreDispatchPolicyFlags = toInt(policyFlags);
+        },
+        'dispatchMediaKeyEvent(Landroid/view/KeyEvent;)V': (self, [event]) => {
+          const state = ensureAudioState(self);
+          const keyCode = event?.$peer?.keyCode ?? event?.keyCode;
+          if (keyCode !== undefined) state.lastMediaKey = toInt(keyCode);
+        },
+        'isVolumeFixed()Z': () => 0,
+        'adjustSuggestedStreamVolume(III)V': (self, [suggestedStream, direction]) => {
+          ensureAudioState(self);
+          const stream = (self.forcedStream ?? -2147483648) === -2147483648 ? toInt(suggestedStream) : self.forcedStream;
+          audioAdjustStreamVolume(self, stream, direction);
+        },
         'getStreamMinVolume(I)I': () => 0,
-        'getStreamVolumeDb(III)F': () => -40,
-        'setStreamSolo(IZ)V': () => undefined,
-        'shouldVibrate(I)Z': () => true,
-        'getVibrateSetting(I)I': () => 1,
-        'setVibrateSetting(II)V': () => undefined,
-        'setAllowedCapturePolicy(I)V': (self, [policy]) => { self.allowedCapturePolicy = toInt(policy); },
-        'getAllowedCapturePolicy()I': (self) => self.allowedCapturePolicy || 1,
-        'isBluetoothScoAvailableOffCall()Z': () => true,
-        'startBluetoothSco()V': () => undefined,
-        'stopBluetoothSco()V': () => undefined,
-        'setBluetoothA2dpOn(Z)V': () => undefined,
-        'isBluetoothA2dpOn()Z': () => false,
-        'setWiredHeadsetOn(Z)V': () => undefined,
-        'setMicrophoneMute(Z)V': (self, [mute]) => { self.microphoneMute = !!mute; },
-        'isMicrophoneMute()Z': (self) => !!self.microphoneMute,
-        'addOnModeChangedListener(Ljava/util/concurrent/Executor;Landroid/media/AudioManager$OnModeChangedListener;)V': () => undefined,
-        'removeOnModeChangedListener(Landroid/media/AudioManager$OnModeChangedListener;)V': () => undefined,
-        'isCallScreeningModeSupported()Z': () => false,
-        'setRouting(III)V': () => undefined,
-        'getRouting(I)I': () => 0,
-        'generateAudioSessionId()I': () => 1,
-        'setParameters(Ljava/lang/String;)V': () => undefined,
-        'getParameters(Ljava/lang/String;)Ljava/lang/String;': () => '',
-        'playSoundEffect(I)V': () => undefined,
-        'playSoundEffect(IF)V': () => undefined,
-        'loadSoundEffects()V': () => undefined,
-        'unloadSoundEffects()V': () => undefined,
-        'requestAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;II)I': () => 1,
-        'registerMediaButtonEventReceiver(Landroid/content/ComponentName;)V': () => undefined,
-        'registerMediaButtonEventReceiver(Landroid/app/PendingIntent;)V': () => undefined,
-        'unregisterMediaButtonEventReceiver(Landroid/content/ComponentName;)V': () => undefined,
-        'unregisterMediaButtonEventReceiver(Landroid/app/PendingIntent;)V': () => undefined,
-        'registerRemoteControlClient(Landroid/media/RemoteControlClient;)V': () => undefined,
-        'unregisterRemoteControlClient(Landroid/media/RemoteControlClient;)V': () => undefined,
-        'registerRemoteController(Landroid/media/RemoteController;)Z': () => true,
-        'unregisterRemoteController(Landroid/media/RemoteController;)V': () => undefined,
-        'registerAudioPlaybackCallback(Landroid/media/AudioManager$AudioPlaybackCallback;Landroid/os/Handler;)V': () => undefined,
-        'unregisterAudioPlaybackCallback(Landroid/media/AudioManager$AudioPlaybackCallback;)V': () => undefined,
+        'getStreamMinVolumeInt(I)I': () => 0,
+        'getLastAudibleStreamVolume(I)I': (self, [stream]) => {
+          ensureAudioState(self);
+          return self.lastAudibleVolumes.get(toInt(stream)) ?? audioVolumeForStream(self, stream);
+        },
+        'getStreamVolumeDb(III)F': (self, [stream, index]) => {
+          const max = audioStreamMaxVolume(stream);
+          const ratio = max > 0 ? Math.max(0, Math.min(1, toInt(index) / max)) : 0;
+          return -40 + 40 * ratio;
+        },
+        'setStreamSolo(IZ)V': (self, [stream, solo]) => {
+          ensureAudioState(self);
+          if (solo) self.soloStream = toInt(stream);
+          else delete self.soloStream;
+        },
+        'shouldVibrate(I)Z': (self) => (ensureAudioState(self).ringerMode === 1 ? 1 : 0),
+        'getVibrateSetting(I)I': (self) => (ensureAudioState(self).ringerMode === 1 ? 1 : 0),
+        'setVibrateSetting(II)V': (self, [stream, setting]) => {
+          const state = ensureAudioState(self);
+          if (!state.vibrateSettings) state.vibrateSettings = new Map();
+          state.vibrateSettings.set(toInt(stream), toInt(setting));
+        },
+        'setAllowedCapturePolicy(I)V': (self, [policy]) => { ensureAudioState(self).allowedCapturePolicy = toInt(policy); },
+        'getAllowedCapturePolicy()I': (self) => toInt(ensureAudioState(self).allowedCapturePolicy ?? 1) | 0,
+        'isBluetoothScoAvailableOffCall()Z': () => 1,
+        'startBluetoothSco()V': (self) => { ensureAudioState(self).bluetoothScoOn = true; },
+        'startBluetoothScoVirtualCall()V': (self) => { ensureAudioState(self).bluetoothScoOn = true; },
+        'stopBluetoothSco()V': (self) => { ensureAudioState(self).bluetoothScoOn = false; },
+        'setBluetoothA2dpOn(Z)V': (self, [on]) => { ensureAudioState(self).bluetoothA2dpOn = !!on; },
+        'isBluetoothA2dpOn()Z': (self) => (ensureAudioState(self).bluetoothA2dpOn ? 1 : 0),
+        'setMicrophoneMute(Z)V': (self, [mute]) => { ensureAudioState(self).microphoneMute = !!mute; },
+        'setMicrophoneMuteFromSwitch(Z)V': (self, [mute]) => {
+          const state = ensureAudioState(self);
+          state.microphoneMuteFromSwitch = !!mute;
+          state.microphoneMute = !!mute;
+        },
+        'isMicrophoneMute()Z': (self) => (ensureAudioState(self).microphoneMute ? 1 : 0),
+        'addOnModeChangedListener(Ljava/util/concurrent/Executor;Landroid/media/AudioManager$OnModeChangedListener;)V': (self, [executor, listener]) => {
+          const state = ensureAudioState(self);
+          if (!state.modeListeners) state.modeListeners = new Set();
+          if (listener) state.modeListeners.add(listener);
+        },
+        'removeOnModeChangedListener(Landroid/media/AudioManager$OnModeChangedListener;)V': (self, [listener]) => {
+          ensureAudioState(self).modeListeners?.delete(listener);
+        },
+        'isCallScreeningModeSupported()Z': () => 0,
+        'setRouting(III)V': (self, [mode, routes, mask]) => {
+          const state = ensureAudioState(self);
+          if (!state.routes) state.routes = new Map();
+          state.routes.set(toInt(mode), { routes: toInt(routes), mask: toInt(mask) });
+        },
+        'getRouting(I)I': (self, [mode]) => {
+          const entry = ensureAudioState(self).routes?.get(toInt(mode));
+          return entry ? entry.routes | 0 : 0;
+        },
+        'generateAudioSessionId()I': (self) => {
+          const state = ensureAudioState(self);
+          state.nextSessionId = (state.nextSessionId ?? 0) + 1;
+          return state.nextSessionId;
+        },
+        'setParameters(Ljava/lang/String;)V': (self, [values]) => {
+          const state = ensureAudioState(self);
+          for (const pair of String(jsString(values)).split(';')) {
+            const index = pair.indexOf('=');
+            if (index <= 0) continue;
+            state.parameters.set(pair.slice(0, index).trim(), pair.slice(index + 1).trim());
+          }
+        },
+        'getParameters(Ljava/lang/String;)Ljava/lang/String;': (self, [keys]) => {
+          const state = ensureAudioState(self);
+          return String(jsString(keys)).split(';').filter(Boolean).map((key) => {
+            const name = key.trim();
+            return `${name}=${state.parameters.get(name) ?? ''}`;
+          }).join(';');
+        },
+        'setParameter(Ljava/lang/String;Ljava/lang/String;)V': (self, [key, value]) => {
+          ensureAudioState(self).parameters.set(jsString(key), jsString(value));
+        },
+        'playSoundEffect(I)V': (self, [effect]) => {
+          ensureAudioState(self).lastSoundEffect = { effect: toInt(effect), volume: 1 };
+        },
+        'playSoundEffect(IF)V': (self, [effect, volume]) => {
+          ensureAudioState(self).lastSoundEffect = { effect: toInt(effect), volume: Number(volume) };
+        },
+        'playSoundEffect(II)V': (self, [effect, userId]) => {
+          ensureAudioState(self).lastSoundEffect = { effect: toInt(effect), userId: toInt(userId) };
+        },
+        'loadSoundEffects()V': (self) => { ensureAudioState(self).soundEffectsLoaded = true; },
+        'unloadSoundEffects()V': (self) => { ensureAudioState(self).soundEffectsLoaded = false; },
+        'registerMediaButtonEventReceiver(Landroid/content/ComponentName;)V': (self, [receiver]) => {
+          const state = ensureAudioState(self);
+          if (receiver) state.mediaButtons.push(receiver);
+        },
+        'registerMediaButtonEventReceiver(Landroid/app/PendingIntent;)V': (self, [receiver]) => {
+          const state = ensureAudioState(self);
+          if (receiver) state.mediaButtons.push(receiver);
+        },
+        'registerMediaButtonIntent(Landroid/app/PendingIntent;Landroid/content/ComponentName;)V': (self, [intent, component]) => {
+          const state = ensureAudioState(self);
+          if (intent) state.mediaButtons.push({ intent, component });
+        },
+        'unregisterMediaButtonEventReceiver(Landroid/content/ComponentName;)V': (self, [receiver]) => {
+          const state = ensureAudioState(self);
+          state.mediaButtons = state.mediaButtons.filter((entry) => entry !== receiver);
+        },
+        'unregisterMediaButtonEventReceiver(Landroid/app/PendingIntent;)V': (self, [receiver]) => {
+          const state = ensureAudioState(self);
+          state.mediaButtons = state.mediaButtons.filter((entry) => entry !== receiver);
+        },
+        'unregisterMediaButtonIntent(Landroid/app/PendingIntent;)V': (self, [intent]) => {
+          const state = ensureAudioState(self);
+          state.mediaButtons = state.mediaButtons.filter((entry) => (entry?.intent ?? entry) !== intent);
+        },
+        'registerRemoteControlClient(Landroid/media/RemoteControlClient;)V': (self, [client]) => {
+          const state = ensureAudioState(self);
+          if (!state.remoteClients) state.remoteClients = new Set();
+          if (client) state.remoteClients.add(client);
+        },
+        'unregisterRemoteControlClient(Landroid/media/RemoteControlClient;)V': (self, [client]) => {
+          ensureAudioState(self).remoteClients?.delete(client);
+        },
+        'registerRemoteController(Landroid/media/RemoteController;)Z': (self, [controller]) => {
+          const state = ensureAudioState(self);
+          if (!state.remoteControllers) state.remoteControllers = new Set();
+          if (controller) state.remoteControllers.add(controller);
+          return 1;
+        },
+        'unregisterRemoteController(Landroid/media/RemoteController;)V': (self, [controller]) => {
+          ensureAudioState(self).remoteControllers?.delete(controller);
+        },
+        'registerAudioPlaybackCallback(Landroid/media/AudioManager$AudioPlaybackCallback;Landroid/os/Handler;)V': (self, [callback]) => {
+          const state = ensureAudioState(self);
+          if (!state.playbackCallbacks) state.playbackCallbacks = new Set();
+          if (callback) state.playbackCallbacks.add(callback);
+        },
+        'unregisterAudioPlaybackCallback(Landroid/media/AudioManager$AudioPlaybackCallback;)V': (self, [callback]) => {
+          ensureAudioState(self).playbackCallbacks?.delete(callback);
+        },
         'getActivePlaybackConfigurations()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
-        'registerAudioRecordingCallback(Landroid/media/AudioManager$AudioRecordingCallback;Landroid/os/Handler;)V': () => undefined,
-        'unregisterAudioRecordingCallback(Landroid/media/AudioManager$AudioRecordingCallback;)V': () => undefined,
+        'registerAudioRecordingCallback(Landroid/media/AudioManager$AudioRecordingCallback;Landroid/os/Handler;)V': (self, [callback]) => {
+          const state = ensureAudioState(self);
+          if (!state.recordingCallbacks) state.recordingCallbacks = new Set();
+          if (callback) state.recordingCallbacks.add(callback);
+        },
+        'unregisterAudioRecordingCallback(Landroid/media/AudioManager$AudioRecordingCallback;)V': (self, [callback]) => {
+          ensureAudioState(self).recordingCallbacks?.delete(callback);
+        },
         'getActiveRecordingConfigurations()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
         'getMicrophones()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
-        'setEncodedSurroundMode(I)Z': () => true,
-        'getEncodedSurroundMode()I': () => 0,
-        'setSurroundFormatEnabled(IZ)Z': () => true,
-        'isSurroundFormatEnabled(I)Z': () => true,
+        'setEncodedSurroundMode(I)Z': (self, [mode]) => {
+          ensureAudioState(self);
+          const previous = toInt(self.encodedSurroundMode ?? 0);
+          self.encodedSurroundMode = toInt(mode) | 0;
+          return previous !== self.encodedSurroundMode ? 1 : 0;
+        },
+        'getEncodedSurroundMode()I': (self) => toInt(ensureAudioState(self).encodedSurroundMode ?? 0) | 0,
+        'setSurroundFormatEnabled(IZ)Z': (self, [format, enabled]) => {
+          const state = ensureAudioState(self);
+          if (!state.surroundFormats) state.surroundFormats = new Map();
+          const previous = !!state.surroundFormats.get(toInt(format));
+          state.surroundFormats.set(toInt(format), !!enabled);
+          return previous !== !!enabled ? 1 : 0;
+        },
+        'isSurroundFormatEnabled(I)Z': (self, [format]) => (ensureAudioState(self).surroundFormats?.get(toInt(format)) ? 1 : 0),
         'getAudioHwSyncForSession(I)I': () => 0,
-        'setCommunicationDevice(Landroid/media/AudioDeviceInfo;)Z': () => true,
-        'clearCommunicationDevice()V': () => undefined,
-        'getCommunicationDevice()Landroid/media/AudioDeviceInfo;': () => null,
-        'getAvailableCommunicationDevices()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
-        'addOnCommunicationDeviceChangedListener(Ljava/util/concurrent/Executor;Landroid/media/AudioManager$OnCommunicationDeviceChangedListener;)V': () => undefined,
-        'removeOnCommunicationDeviceChangedListener(Landroid/media/AudioManager$OnCommunicationDeviceChangedListener;)V': () => undefined,
+        'setCommunicationDevice(Landroid/media/AudioDeviceInfo;)Z': (self, [device]) => {
+          const state = ensureAudioState(self);
+          state.communicationDevice = device ?? null;
+          return device ? 1 : 0;
+        },
+        'clearCommunicationDevice()V': (self) => { ensureAudioState(self).communicationDevice = null; },
+        'getCommunicationDevice()Landroid/media/AudioDeviceInfo;': (self) => ensureAudioState(self).communicationDevice ?? null,
+        'getAvailableCommunicationDevices()Ljava/util/List;': (_self, _args, vm) => {
+          const entries = outputDevices();
+          return javaListFrom(vm, entries.map((entry, index) => makeDeviceInfo(vm, entry, index + 1)));
+        },
+        'addOnCommunicationDeviceChangedListener(Ljava/util/concurrent/Executor;Landroid/media/AudioManager$OnCommunicationDeviceChangedListener;)V': (self, [executor, listener]) => {
+          const state = ensureAudioState(self);
+          if (!state.communicationListeners) state.communicationListeners = new Set();
+          if (listener) state.communicationListeners.add(listener);
+        },
+        'removeOnCommunicationDeviceChangedListener(Landroid/media/AudioManager$OnCommunicationDeviceChangedListener;)V': (self, [listener]) => {
+          ensureAudioState(self).communicationListeners?.delete(listener);
+        },
+        'getUiSoundsStreamType()I': () => 1,
+        'setVolumeIndexForAttributes(Landroid/media/AudioAttributes;II)V': (self, [attributes, index]) => {
+          const state = ensureAudioState(self);
+          const usage = audioUsageOf(attributes);
+          const stream = audioStreamForUsage(usage);
+          const value = Math.max(0, Math.min(audioStreamMaxVolume(stream), toInt(index)));
+          state.attributeVolumes.set(usage, value);
+          audioSetStreamVolume(self, stream, value);
+        },
+        'getVolumeIndexForAttributes(Landroid/media/AudioAttributes;)I': (self, [attributes]) => {
+          const state = ensureAudioState(self);
+          const usage = audioUsageOf(attributes);
+          if (state.attributeVolumes.has(usage)) return state.attributeVolumes.get(usage);
+          return audioVolumeForStream(self, audioStreamForUsage(usage));
+        },
+        'getMaxVolumeIndexForAttributes(Landroid/media/AudioAttributes;)I': (self, [attributes]) =>
+          audioStreamMaxVolume(audioStreamForUsage(audioUsageOf(attributes))),
+        'getMinVolumeIndexForAttributes(Landroid/media/AudioAttributes;)I': () => 0,
+        'setSupportedSystemUsages([I)V': (self, [usages]) => {
+          const raw = Array.isArray(usages?.$data) ? usages.$data : (Array.isArray(usages) ? usages : []);
+          ensureAudioState(self).supportedSystemUsages = raw.map((value) => toInt(value) | 0);
+        },
+        'getSupportedSystemUsages()[I': (self, _args, vm) => {
+          const values = ensureAudioState(self).supportedSystemUsages ?? [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13];
+          return vm.newArray('[I', values.length, values.slice());
+        },
+        'forceVolumeControlStream(I)V': (self, [stream]) => { ensureAudioState(self).forcedStream = toInt(stream) | 0; },
+        'setPreferredDeviceForStrategy(Landroid/media/audiopolicy/AudioProductStrategy;Landroid/media/AudioDeviceAttributes;)Z': (self, [strategy, device]) => {
+          const state = ensureAudioState(self);
+          const key = toInt(strategy?.$peer?.id ?? strategy?.id ?? 0);
+          state.strategyDevices.set(key, device ? [device] : []);
+          return 1;
+        },
+        'setPreferredDevicesForStrategy(Landroid/media/audiopolicy/AudioProductStrategy;Ljava/util/List;)Z': (self, [strategy, devices]) => {
+          const state = ensureAudioState(self);
+          const key = toInt(strategy?.$peer?.id ?? strategy?.id ?? 0);
+          const items = devices?.$peer?.items ?? (Array.isArray(devices) ? devices : []);
+          state.strategyDevices.set(key, [...items]);
+          return 1;
+        },
+        'removePreferredDeviceForStrategy(Landroid/media/audiopolicy/AudioProductStrategy;)Z': (self, [strategy]) => {
+          const state = ensureAudioState(self);
+          const key = toInt(strategy?.$peer?.id ?? strategy?.id ?? 0);
+          const existed = state.strategyDevices.has(key);
+          state.strategyDevices.delete(key);
+          return existed ? 1 : 0;
+        },
+        'getPreferredDeviceForStrategy(Landroid/media/audiopolicy/AudioProductStrategy;)Landroid/media/AudioDeviceAttributes;': (self, [strategy]) => {
+          const state = ensureAudioState(self);
+          const key = toInt(strategy?.$peer?.id ?? strategy?.id ?? 0);
+          return state.strategyDevices.get(key)?.[0] ?? null;
+        },
+        'getPreferredDevicesForStrategy(Landroid/media/audiopolicy/AudioProductStrategy;)Ljava/util/List;': (self, [strategy], vm) => {
+          const state = ensureAudioState(self);
+          const key = toInt(strategy?.$peer?.id ?? strategy?.id ?? 0);
+          return javaListFrom(vm, state.strategyDevices.get(key) ?? []);
+        },
+        'addOnPreferredDeviceForStrategyChangedListener(Ljava/util/concurrent/Executor;Landroid/media/AudioManager$OnPreferredDeviceForStrategyChangedListener;)V': (self, [executor, listener]) => {
+          const state = ensureAudioState(self);
+          if (listener) state.strategyListeners.add(listener);
+        },
+        'removeOnPreferredDeviceForStrategyChangedListener(Landroid/media/AudioManager$OnPreferredDeviceForStrategyChangedListener;)V': (self, [listener]) => {
+          ensureAudioState(self).strategyListeners.delete(listener);
+        },
+        'addOnPreferredDevicesForStrategyChangedListener(Ljava/util/concurrent/Executor;Landroid/media/AudioManager$OnPreferredDevicesForStrategyChangedListener;)V': (self, [executor, listener]) => {
+          const state = ensureAudioState(self);
+          if (listener) state.strategyListeners.add(listener);
+        },
+        'removeOnPreferredDevicesForStrategyChangedListener(Landroid/media/AudioManager$OnPreferredDevicesForStrategyChangedListener;)V': (self, [listener]) => {
+          ensureAudioState(self).strategyListeners.delete(listener);
+        },
+        'setPreferredDeviceForCapturePreset(ILandroid/media/AudioDeviceAttributes;)Z': (self, [preset, device]) => {
+          ensureAudioState(self).captureDevices.set(toInt(preset), device ? [device] : []);
+          return 1;
+        },
+        'clearPreferredDevicesForCapturePreset(I)Z': (self, [preset]) => {
+          const state = ensureAudioState(self);
+          const existed = state.captureDevices.has(toInt(preset));
+          state.captureDevices.delete(toInt(preset));
+          return existed ? 1 : 0;
+        },
+        'getPreferredDevicesForCapturePreset(I)Ljava/util/List;': (self, [preset], vm) =>
+          javaListFrom(vm, ensureAudioState(self).captureDevices.get(toInt(preset)) ?? []),
+        'addOnPreferredDevicesForCapturePresetChangedListener(Ljava/util/concurrent/Executor;Landroid/media/AudioManager$OnPreferredDevicesForCapturePresetChangedListener;)V': (self, [executor, listener]) => {
+          const state = ensureAudioState(self);
+          if (listener) state.captureListeners.add(listener);
+        },
+        'removeOnPreferredDevicesForCapturePresetChangedListener(Landroid/media/AudioManager$OnPreferredDevicesForCapturePresetChangedListener;)V': (self, [listener]) => {
+          ensureAudioState(self).captureListeners.delete(listener);
+        },
+        'registerAudioPolicy(Landroid/media/audiopolicy/AudioPolicy;)I': (self, [policy]) => {
+          const state = ensureAudioState(self);
+          if (policy) state.audioPolicies.push(policy);
+          return 1;
+        },
+        'unregisterAudioPolicyAsync(Landroid/media/audiopolicy/AudioPolicy;)V': (self, [policy]) => {
+          const state = ensureAudioState(self);
+          state.audioPolicies = state.audioPolicies.filter((entry) => entry !== policy);
+        },
+        'unregisterAudioPolicy(Landroid/media/audiopolicy/AudioPolicy;)V': (self, [policy]) => {
+          const state = ensureAudioState(self);
+          state.audioPolicies = state.audioPolicies.filter((entry) => entry !== policy);
+        },
+        'hasRegisteredDynamicPolicy()Z': (self) => (ensureAudioState(self).audioPolicies.length > 0 ? 1 : 0),
+        'reloadAudioSettings()V': (self) => {
+          ensureAudioState(self);
+          self.volumes.clear();
+          self.attributeVolumes.clear();
+          self.mutedStreams.clear();
+          self.lastAudibleVolumes.clear();
+        },
+        'avrcpSupportsAbsoluteVolume(Ljava/lang/String;Z)V': (self, [address, supported]) => {
+          ensureAudioState(self).avrcpVolume.set(jsString(address), !!supported);
+        },
+        'isSilentMode()Z': (self) => (ensureAudioState(self).ringerMode === 0 ? 1 : 0),
+        'setDeviceVolumeBehavior(Landroid/media/AudioDeviceAttributes;I)V': (self, [attributes, behavior]) => {
+          const state = ensureAudioState(self);
+          const value = toInt(behavior);
+          if (value < 0 || value > 3) return;
+          const address = attributes?.$peer?.address ?? attributes?.address ?? '';
+          state.volumeBehavior.set(String(address), value);
+        },
+        'getDeviceVolumeBehavior(Landroid/media/AudioDeviceAttributes;)I': (self, [attributes]) => {
+          const state = ensureAudioState(self);
+          const address = attributes?.$peer?.address ?? attributes?.address ?? '';
+          return toInt(state.volumeBehavior.get(String(address)) ?? 0) | 0;
+        },
+        'isFullVolumeDevice()Z': () => 0,
+        'setWiredDeviceConnectionState(IILjava/lang/String;Ljava/lang/String;)V': (self, [type, state]) => {
+          const audio = ensureAudioState(self);
+          if (toInt(type) === 3 || toInt(type) === 4) audio.wiredHeadsetOn = toInt(state) !== 0;
+        },
+        'setBluetoothHearingAidDeviceConnectionState(Landroid/bluetooth/BluetoothDevice;IZI)V': (self, [device, state]) => {
+          ensureAudioState(self).bluetoothScoOn = toInt(state) !== 0;
+        },
+        'setBluetoothA2dpDeviceConnectionStateSuppressNoisyIntent(Landroid/bluetooth/BluetoothDevice;IIZI)V': (self, [device, state]) => {
+          ensureAudioState(self).bluetoothA2dpOn = toInt(state) !== 0;
+        },
+        'handleBluetoothA2dpDeviceConfigChange(Landroid/bluetooth/BluetoothDevice;)V': (self, [device]) => {
+          ensureAudioState(self).lastBluetoothDevice = device ?? null;
+        },
+        'getRingtonePlayer()Landroid/media/IRingtonePlayer;': () => null,
+        'setAdditionalOutputDeviceDelay(Landroid/media/AudioDeviceInfo;J)Z': (self, [device, delay]) => {
+          const state = ensureAudioState(self);
+          const id = device?.$peer?.id ?? device?.id;
+          if (id === undefined) return 0;
+          state.outputDelays.set(toInt(id), BigInt(delay ?? 0));
+          return 1;
+        },
+        'getAdditionalOutputDeviceDelay(Landroid/media/AudioDeviceInfo;)J': (self, [device]) => {
+          const state = ensureAudioState(self);
+          const id = device?.$peer?.id ?? device?.id;
+          return state.outputDelays.get(toInt(id)) ?? 0n;
+        },
+        'getMaxAdditionalOutputDeviceDelay(Landroid/media/AudioDeviceInfo;)J': () => 0n,
+        'getOutputLatency(I)I': () => 0,
+        'setVolumeController(Landroid/media/IVolumeController;)V': (self, [controller]) => {
+          ensureAudioState(self).volumeController = controller ?? null;
+        },
+        'notifyVolumeControllerVisible(Landroid/media/IVolumeController;Z)V': (self, [controller, visible]) => {
+          const state = ensureAudioState(self);
+          state.volumeController = controller ?? null;
+          state.volumeControllerVisible = !!visible;
+        },
+        'isStreamAffectedByRingerMode(I)Z': (_self, [stream]) => (AUDIO_AFFECTED_BY_RINGER.has(toInt(stream)) ? 1 : 0),
+        'isStreamAffectedByMute(I)Z': (_self, [stream]) => (AUDIO_AFFECTED_BY_MUTE.has(toInt(stream)) ? 1 : 0),
+        'disableSafeMediaVolume()V': (self) => { ensureAudioState(self).safeMediaVolumeDisabled = true; },
+        'setVolumePolicy(Landroid/media/VolumePolicy;)V': (self, [policy]) => {
+          ensureAudioState(self).volumePolicy = policy ?? null;
+        },
+        'setHdmiSystemAudioSupported(Z)I': (self, [supported]) => {
+          const state = ensureAudioState(self);
+          const previous = state.hdmiSystemAudio ? 1 : 0;
+          state.hdmiSystemAudio = !!supported;
+          return previous;
+        },
+        'isHdmiSystemAudioSupported()Z': (self) => (ensureAudioState(self).hdmiSystemAudio ? 1 : 0),
+        'registerAudioPortUpdateListener(Landroid/media/AudioManager$OnAudioPortUpdateListener;)V': (self, [listener]) => {
+          const state = ensureAudioState(self);
+          if (listener) state.audioPortListeners.add(listener);
+        },
+        'unregisterAudioPortUpdateListener(Landroid/media/AudioManager$OnAudioPortUpdateListener;)V': (self, [listener]) => {
+          ensureAudioState(self).audioPortListeners.delete(listener);
+        },
+        'getHwOffloadEncodingFormatsSupportedForA2DP()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'setAudioServerStateCallback(Ljava/util/concurrent/Executor;Landroid/media/AudioManager$AudioServerStateCallback;)V': (self, [executor, callback]) => {
+          ensureAudioState(self).audioServerCallback = callback ?? null;
+        },
+        'clearAudioServerStateCallback()V': (self) => { ensureAudioState(self).audioServerCallback = null; },
+        'isAudioServerRunning()Z': (self) => (ensureAudioState(self).audioServerRunning === false ? 0 : 1),
+        'getSurroundFormats()Ljava/util/Map;': (_self, _args, vm) => vm.allocateRawObject('Ljava/util/HashMap;'),
+        'getReportedSurroundFormats()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'registerVolumeGroupCallback(Ljava/util/concurrent/Executor;Landroid/media/AudioManager$VolumeGroupCallback;)V': (self, [executor, callback]) => {
+          const state = ensureAudioState(self);
+          if (callback) state.volumeGroupCallbacks.add(callback);
+        },
+        'unregisterVolumeGroupCallback(Landroid/media/AudioManager$VolumeGroupCallback;)V': (self, [callback]) => {
+          ensureAudioState(self).volumeGroupCallbacks.delete(callback);
+        },
+        'setMultiAudioFocusEnabled(Z)V': (self, [enabled]) => { ensureAudioState(self).multiAudioFocusEnabled = !!enabled; },
+        'adjustSuggestedStreamVolumeForUid(IIILjava/lang/String;III)V': (self, [suggestedStream, direction]) => {
+          ensureAudioState(self);
+          const stream = (self.forcedStream ?? -2147483648) === -2147483648 ? toInt(suggestedStream) : self.forcedStream;
+          audioAdjustStreamVolume(self, stream, direction);
+        },
+        'adjustStreamVolumeForUid(IIILjava/lang/String;III)V': (self, [stream, direction]) => {
+          audioAdjustStreamVolume(self, stream, direction);
+        },
+        'setStreamVolumeForUid(IIILjava/lang/String;III)V': (self, [stream, index]) => {
+          audioSetStreamVolume(self, stream, index);
+        },
       },
       staticMethods: {
-        'isOffloadedPlaybackSupported(Landroid/media/AudioFormat;Landroid/media/AudioAttributes;)Z': () => false,
+        'adjustToString(I)Ljava/lang/String;': (_self, [direction]) => {
+          switch (toInt(direction)) {
+            case 1: return 'RAISE';
+            case -1: return 'LOWER';
+            case 0: return 'SAME';
+            default: return 'UNKNOWN';
+          }
+        },
+        'flagsToString(I)Ljava/lang/String;': (_self, [flags]) => {
+          const value = toInt(flags);
+          const names = [];
+          const table = {
+            1: 'SHOW_UI', 2: 'VIBRATE', 4: 'PLAY_SOUND', 8: 'ALLOW_RINGER_MODES',
+            16: 'REMOVE_SOUND_AND_VIBRATE', 32: 'SHOW_VIBRATE_HINT', 64: 'SHOW_SILENT_HINT',
+            128: 'SHOW_UI_WARNINGS', 512: 'FIXED_VOLUME', 2048: 'BLUETOOTH_ABS_VOLUME',
+            4096: 'SHOW_SILENT_HINT_WITH_PLUGGING',
+          };
+          for (const bit of Object.keys(table)) {
+            if ((value & Number(bit)) !== 0) names.push(table[bit]);
+          }
+          return names.length ? names.join('|') : String(value);
+        },
+        'audioFocusToString(I)Ljava/lang/String;': (_self, [focus]) => {
+          switch (toInt(focus)) {
+            case 1: return 'GAIN';
+            case 2: return 'GAIN_TRANSIENT';
+            case 3: return 'GAIN_TRANSIENT_MAY_DUCK';
+            case 4: return 'GAIN_TRANSIENT_EXCLUSIVE';
+            case -1: return 'LOSS';
+            case -2: return 'LOSS_TRANSIENT';
+            case -3: return 'LOSS_TRANSIENT_CAN_DUCK';
+            default: return 'UNKNOWN';
+          }
+        },
+        'isValidRingerMode(I)Z': (_self, [mode]) => (toInt(mode) >= 0 && toInt(mode) <= 2 ? 1 : 0),
+        'isOutputDevice(I)Z': (_self, [type]) => (AUDIO_SINK_TYPES.has(toInt(type)) ? 1 : 0),
+        'isInputDevice(I)Z': (_self, [type]) => (AUDIO_SOURCE_TYPES.has(toInt(type)) ? 1 : 0),
+        'getNthNavigationRepeatSoundEffect(I)I': () => 0,
+        'setNavigationRepeatSoundEffectsEnabled(Z)V': (self, [enabled]) => {
+          ensureAudioState(self).navigationRepeatSoundEffects = !!enabled;
+        },
+        'areNavigationRepeatSoundEffectsEnabled()Z': (self) =>
+          (ensureAudioState(self).navigationRepeatSoundEffects ? 1 : 0),
+        'setHomeSoundEffectEnabled(Z)V': (self, [enabled]) => {
+          ensureAudioState(self).homeSoundEffect = !!enabled;
+        },
+        'isHomeSoundEffectEnabled()Z': (self) => (ensureAudioState(self).homeSoundEffect ? 1 : 0),
+        'enforceValidVolumeBehavior(I)V': (_self, [behavior], vm) => {
+          const value = toInt(behavior);
+          if (value < 0 || value > 3) {
+            vm.throwException('Ljava/lang/IllegalArgumentException;', `Unknown volume behavior ${value}`);
+          }
+        },
+        'listAudioPorts(Ljava/util/ArrayList;)I': (_self, [ports], vm) =>
+          audioFillPortList(vm, ports, [{ id: 1, role: 1, type: 2, name: 'Speaker', address: '' }]),
+        'listPreviousAudioPorts(Ljava/util/ArrayList;)I': () => 0,
+        'listAudioDevicePorts(Ljava/util/ArrayList;)I': (_self, [ports], vm) =>
+          audioFillPortList(vm, ports, [{ id: 1, role: 1, type: 2, name: 'Speaker', address: '' }]),
+        'listPreviousAudioDevicePorts(Ljava/util/ArrayList;)I': () => 0,
+        'createAudioPatch([Landroid/media/AudioPatch;[Landroid/media/AudioPortConfig;[Landroid/media/AudioPortConfig;)I': (_self, [patches, sources, sinks], vm) => {
+          const raw = Array.isArray(patches?.$data) ? patches.$data : (Array.isArray(patches) ? patches : []);
+          raw.forEach((patch) => {
+            const object = vm.allocateRawObject('Landroid/media/AudioPatch;');
+            object.$peer = { vm, sources, sinks };
+            simulatedAudioPatches.push(object);
+          });
+          return 0;
+        },
+        'releaseAudioPatch(Landroid/media/AudioPatch;)I': (_self, [patch]) => {
+          const index = simulatedAudioPatches.indexOf(patch);
+          if (index >= 0) simulatedAudioPatches.splice(index, 1);
+          return 0;
+        },
+        'listAudioPatches(Ljava/util/ArrayList;)I': (_self, [patches]) => {
+          if (!patches) return 0;
+          if (!patches.$peer) patches.$peer = { items: [] };
+          if (!Array.isArray(patches.$peer.items)) patches.$peer.items = [];
+          patches.$peer.items.push(...simulatedAudioPatches);
+          return simulatedAudioPatches.length;
+        },
+        'setAudioPortGain(Landroid/media/AudioPort;Landroid/media/AudioGainConfig;)I': () => 0,
+        'getDevicesStatic(I)[Landroid/media/AudioDeviceInfo;': (_self, [_flags], vm) => {
+          const entries = outputDevices();
+          const array = vm.newArray('[Landroid/media/AudioDeviceInfo;', entries.length, null);
+          entries.forEach((entry, index) => { array.$data[index] = makeDeviceInfo(vm, entry, index + 1); });
+          return array;
+        },
+        'getDeviceForPortId(II)Landroid/media/AudioDeviceInfo;': (_self, [portId], vm) => {
+          const entries = outputDevices();
+          const index = entries.findIndex((entry, position) => position + 1 === toInt(portId));
+          return index >= 0 ? makeDeviceInfo(vm, entries[index], index + 1) : null;
+        },
+        'setPortIdForMicrophones(Ljava/util/ArrayList;)V': (_self, [microphones]) => {
+          const items = microphones?.$peer?.items ?? (Array.isArray(microphones) ? microphones : []);
+          items.forEach((item, index) => {
+            if (item?.$peer) item.$peer.portId = index + 1;
+            else if (item && typeof item === 'object') item.portId = index + 1;
+          });
+        },
+        'microphoneInfoFromAudioDeviceInfo(Landroid/media/AudioDeviceInfo;)Landroid/media/MicrophoneInfo;': (_self, [device], vm) => {
+          if (!device) return null;
+          const info = vm.allocateRawObject('Landroid/media/MicrophoneInfo;');
+          info.$peer = {
+            vm,
+            deviceId: toInt(device?.$peer?.id ?? device?.id ?? 0),
+            type: toInt(device?.$peer?.type ?? device?.type ?? 0),
+            address: String(device?.$peer?.address ?? device?.address ?? ''),
+          };
+          return info;
+        },
+        'getAudioProductStrategies()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getAudioVolumeGroups()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'hasHapticChannelsImpl(Landroid/content/Context;Landroid/net/Uri;)Z': () => 0,
+        'hasHapticChannels(Landroid/content/Context;Landroid/net/Uri;)Z': () => 0,
+        'setRttEnabled(Z)V': (_self, [enabled]) => { audioRttEnabled = !!enabled; },
+        'getDeviceInfoFromType(I)Landroid/media/AudioDeviceInfo;': (_self, [type], vm) => {
+          const entries = outputDevices();
+          const index = entries.findIndex((entry) => entry.type === toInt(type));
+          return index >= 0 ? makeDeviceInfo(vm, entries[index], index + 1) : null;
+        },
+        'getDeviceInfoFromTypeAndAddress(ILjava/lang/String;)Landroid/media/AudioDeviceInfo;': (_self, [type, address], vm) => {
+          const entries = outputDevices();
+          const index = entries.findIndex((entry) => entry.type === toInt(type) && entry.address === jsString(address));
+          return index >= 0 ? makeDeviceInfo(vm, entries[index], index + 1) : null;
+        },
+        'isOffloadedPlaybackSupported(Landroid/media/AudioFormat;Landroid/media/AudioAttributes;)Z': () => 0,
         'getPlaybackOffloadSupport(Landroid/media/AudioFormat;Landroid/media/AudioAttributes;)I': () => 0,
-        'isHapticPlaybackSupported()Z': () => false,
+        'isHapticPlaybackSupported()Z': () => 0,
       },
     }),
     nativeDef('Landroid/media/MediaCodecInfo;', {

@@ -170,10 +170,20 @@ npm run site
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
 - 入口分层：`apk.js`（核心引擎）/ `android-framework.js`（宿主类 + 模拟器）。
 - 拦截层：`src/runtime/xposed.js`（Xposed 风格 API）；`src/runtime/hooks.js` 只剩生命周期事件。
-- 测试套件：coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、diagnose、touch、interaction、widgets、drawables、scrollbars、compat。
+- 测试套件：coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、diagnose、touch、interaction、widgets、drawables、scrollbars、compat、framework-state。
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-11-29 第二十一轮：系统状态类宿主补全）
+
+按 `check-sdk` 的缺失清单补全三个高频系统类，全部落在真实状态上（非空 stub）：
+
+1. **`Environment`（64 个方法，缺失 64 → 0）**：所有目录都由同一套路径规则推导。覆盖 `/data` 系列（system/system_de/system_ce/misc/misc_ce/misc_de/vendor_ce/vendor_de、user/user_de、preloads、package_cache）、卷 UUID 变体、`buildPath` / `buildPaths` / `buildExternalStorage*Dirs`、`classifyExternalStorageDirectory`（返回 FileUtils 的 `TYPE_*`）、`maybeTranslateEmulatedPathToInternal`（`/storage/emulated/<u>` → `/data/media/<u>`）。`initForCurrentUser()` 维护的当前用户会参与无参 `getDataSystemCeDirectory()` / `getDataMiscCeDirectory()` 的路径。
+2. **`ServiceState`（74 个方法，缺失 74 → 0）**：`voiceRegState` / `dataRegState` / 运营商 / 漫游 / CDMA 字段都可读写，`getVoiceNetworkType` 由 RIL 制式实时换算；补齐 RIL `*_RADIO_TECHNOLOGY_*` ↔ `NETWORK_TYPE_*` 双向映射、access network 映射、负载 bitmap 换算、`mergeServiceStates`、`createLocationInfoSanitizedCopy`、`newFromBundle` / `fillInNotifierBundle`（真实写入/读取 Bundle 的 key）、网络注册信息列表的增删查。`buildServiceState()` 也改为输出一台固定 LTE 单卡设备的完整默认状态。
+3. **`AudioManager`（126 个方法，缺失 126 → 0）**：每个实例独立保存真实音量状态——每路 stream 的最大/当前/最小/上次可听音量、静音集合、主静音、铃声模式、音频焦点栈、音频策略/首选设备、端口与 patch、参数、监听器等。`adjustStreamVolume` / `setVolumeIndexForAttributes` 会按属性 usage 映射到 stream 并夹紧到合法区间；`getDevices*` 返回真实的内置扬声器/耳机设备；`isOutputDevice` / `isInputDevice` 按 `AudioDeviceInfo` 类型集合判断。
+4. **回归**：新增 `tests/framework-state.mjs`（`npm run test:framework-state`），断言路径拼接、ServiceState 字段与制式换算、Bundle 往返、AudioManager 音量/静音/铃声/焦点真实状态。
+5. **覆盖率**：`check-sdk` 缺失 3464 → 3200（Environment/ServiceState/AudioManager 均 0 缺失）。`docs:coverage` / `test:all` / `build` / `site` 全绿。
 
 ### 本轮已完成（2026-11-29 第二十轮：主题色链、控件偏移与 ALSA 声卡 id）
 

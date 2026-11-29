@@ -6885,16 +6885,196 @@ JAVA_CORE_CLASSES['Landroid/os/storage/StorageVolume;'] = nativeDef('Landroid/os
   },
 });
 
+/** 模拟器只有 USER_SYSTEM 一个用户；initForCurrentUser 负责把它归位。 */
+let environmentCurrentUser = 0;
+
+const STANDARD_DIRECTORY_NAMES = new Set([
+  'Music', 'Podcasts', 'Ringtones', 'Alarms', 'Notifications',
+  'Pictures', 'Movies', 'Download', 'DCIM', 'Documents', 'Screenshots', 'Audiobooks',
+]);
+
+// 与 AOSP FileUtils 的 TYPE_* 常量保持一致，classifyExternalStorageDirectory 会返回这些值。
+const EXTERNAL_DIRECTORY_TYPES = {
+  Music: 2,
+  Podcasts: 3,
+  Ringtones: 4,
+  Alarms: 5,
+  Notifications: 6,
+  Pictures: 7,
+  Movies: 8,
+  Download: 9,
+  DCIM: 10,
+  Documents: 11,
+  Screenshots: 12,
+  Audiobooks: 13,
+};
+
+/** 把 Java String[]（或 JS 数组）里的元素转成路径片段列表。 */
+function fileSegments(value) {
+  const raw = Array.isArray(value?.$data) ? value.$data : (Array.isArray(value) ? value : []);
+  return raw.map((entry) => (entry === null || entry === undefined ? '' : jsString(entry)));
+}
+
+/** 把若干片段依次拼到基础路径上，空片段跳过（对应 AOSP Environment.buildPath）。 */
+function environmentBuildPath(base, segments) {
+  let path = filePathOf(base);
+  for (const segment of segments) {
+    const text = segment === null || segment === undefined ? '' : String(segment);
+    if (!text) continue;
+    path = joinPaths(path, text);
+  }
+  return path;
+}
+
+/** 构造 File[]（对应 Environment.buildPaths 的返回类型）。 */
+function environmentFileArray(vm, paths) {
+  const array = vm.newArray('[Ljava/io/File;', paths.length, null);
+  paths.forEach((path, index) => {
+    array.$data[index] = vm.makeFile(path);
+  });
+  return array;
+}
+
+/** 模拟器里 /storage/emulated/<user> 实际落在 /data/media/<user>。 */
+function translateEmulatedPath(path) {
+  const normalized = VIRTUAL_FS.normalize(path || '/');
+  const match = /^\/storage\/emulated\/(\d+)(\/.*)?$/.exec(normalized);
+  if (!match) return normalized;
+  return `/data/media/${match[1]}${match[2] || ''}`;
+}
+
 JAVA_CORE_CLASSES['Landroid/os/Environment;'] = nativeDef('Landroid/os/Environment;', {
   super: 'Ljava/lang/Object;',
   staticMethods: {
+    'initForCurrentUser()V': () => {
+      environmentCurrentUser = 0;
+    },
     'getExternalStorageDirectory()Ljava/io/File;': (_self, _args, vm) =>
       wrapFilePath(vm, '/storage/emulated/0'),
     'getExternalStoragePublicDirectory(Ljava/lang/String;)Ljava/io/File;': (_self, [type], vm) =>
       wrapFilePath(vm, joinPaths('/storage/emulated/0', jsString(type))),
     'getDataDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/data'),
+    'getDataDirectory(Ljava/lang/String;)Ljava/io/File;': (_self, [volumeUuid], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data', [volumeUuid === null ? '' : jsString(volumeUuid)])),
+    'getDataDirectoryPath()Ljava/lang/String;': () => '/data',
+    'getDataDirectoryPath(Ljava/lang/String;)Ljava/lang/String;': (_self, [volumeUuid]) =>
+      environmentBuildPath('/data', [volumeUuid === null ? '' : jsString(volumeUuid)]),
     'getRootDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/system'),
     'getDownloadCacheDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/cache'),
+    'getStorageDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/storage'),
+    'getOemDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/oem'),
+    'getOdmDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/odm'),
+    'getVendorDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/vendor'),
+    'getProductDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/product'),
+    'getProductServicesDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/product_services'),
+    'getSystemExtDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/system_ext'),
+    'getApexDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/apex'),
+    'getExpandDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/data/app/expand'),
+    'getUserSystemDirectory(I)Ljava/io/File;': (_self, [userId], vm) =>
+      wrapFilePath(vm, `/data/system/users/${toInt(userId) >>> 0}`),
+    'getUserConfigDirectory(I)Ljava/io/File;': (_self, [userId], vm) =>
+      wrapFilePath(vm, `/data/misc/user/${toInt(userId) >>> 0}`),
+    'getDataSystemDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/data/system'),
+    'getDataSystemDeDirectory()Ljava/io/File;': (_self, _args, vm) =>
+      wrapFilePath(vm, `/data/system_de/${environmentCurrentUser}`),
+    'getDataSystemDeDirectory(I)Ljava/io/File;': (_self, [userId], vm) =>
+      wrapFilePath(vm, `/data/system_de/${toInt(userId) >>> 0}`),
+    'getDataSystemCeDirectory()Ljava/io/File;': (_self, _args, vm) =>
+      wrapFilePath(vm, `/data/system_ce/${environmentCurrentUser}`),
+    'getDataSystemCeDirectory(I)Ljava/io/File;': (_self, [userId], vm) =>
+      wrapFilePath(vm, `/data/system_ce/${toInt(userId) >>> 0}`),
+    'getDataMiscDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/data/misc'),
+    'getDataMiscCeDirectory()Ljava/io/File;': (_self, _args, vm) =>
+      wrapFilePath(vm, `/data/misc_ce/${environmentCurrentUser}`),
+    'getDataMiscCeDirectory(I)Ljava/io/File;': (_self, [userId], vm) =>
+      wrapFilePath(vm, `/data/misc_ce/${toInt(userId) >>> 0}`),
+    'getDataMiscDeDirectory(I)Ljava/io/File;': (_self, [userId], vm) =>
+      wrapFilePath(vm, `/data/misc_de/${toInt(userId) >>> 0}`),
+    'getDataVendorCeDirectory(I)Ljava/io/File;': (_self, [userId], vm) =>
+      wrapFilePath(vm, `/data/vendor_ce/${toInt(userId) >>> 0}`),
+    'getDataVendorDeDirectory(I)Ljava/io/File;': (_self, [userId], vm) =>
+      wrapFilePath(vm, `/data/vendor_de/${toInt(userId) >>> 0}`),
+    'getDataRefProfilesDePackageDirectory(Ljava/lang/String;)Ljava/io/File;': (_self, [pkg], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data/misc/profiles/ref', [jsString(pkg)])),
+    'getDataProfilesDePackageDirectory(ILjava/lang/String;)Ljava/io/File;': (_self, [userId, pkg], vm) =>
+      wrapFilePath(vm, environmentBuildPath(`/data/misc_de/${toInt(userId) >>> 0}/profiles`, [jsString(pkg)])),
+    'getDataAppDirectory(Ljava/lang/String;)Ljava/io/File;': (_self, [volumeUuid], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data', [volumeUuid === null ? '' : jsString(volumeUuid), 'app'])),
+    'getDataStagingDirectory(Ljava/lang/String;)Ljava/io/File;': (_self, [volumeUuid], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data', [volumeUuid === null ? '' : jsString(volumeUuid), 'app-staging'])),
+    'getDataUserCeDirectory(Ljava/lang/String;)Ljava/io/File;': (_self, [volumeUuid], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data', [volumeUuid === null ? '' : jsString(volumeUuid), 'user'])),
+    'getDataUserCeDirectory(Ljava/lang/String;I)Ljava/io/File;': (_self, [volumeUuid, userId], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data', [
+        volumeUuid === null ? '' : jsString(volumeUuid), 'user', String(toInt(userId) >>> 0),
+      ])),
+    'getDataUserCePackageDirectory(Ljava/lang/String;ILjava/lang/String;)Ljava/io/File;': (_self, [volumeUuid, userId, pkg], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data', [
+        volumeUuid === null ? '' : jsString(volumeUuid), 'user', String(toInt(userId) >>> 0), jsString(pkg),
+      ])),
+    'getDataUserDeDirectory(Ljava/lang/String;)Ljava/io/File;': (_self, [volumeUuid], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data', [volumeUuid === null ? '' : jsString(volumeUuid), 'user_de'])),
+    'getDataUserDeDirectory(Ljava/lang/String;I)Ljava/io/File;': (_self, [volumeUuid, userId], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data', [
+        volumeUuid === null ? '' : jsString(volumeUuid), 'user_de', String(toInt(userId) >>> 0),
+      ])),
+    'getDataUserDePackageDirectory(Ljava/lang/String;ILjava/lang/String;)Ljava/io/File;': (_self, [volumeUuid, userId, pkg], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data', [
+        volumeUuid === null ? '' : jsString(volumeUuid), 'user_de', String(toInt(userId) >>> 0), jsString(pkg),
+      ])),
+    'getDataPreloadsDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/data/preloads'),
+    'getDataPreloadsDemoDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/data/preloads/demo'),
+    'getDataPreloadsAppsDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/data/preloads/apps'),
+    'getDataPreloadsMediaDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/data/preloads/media'),
+    'getDataPreloadsFileCacheDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/data/preloads/file_cache'),
+    'getDataPreloadsFileCacheDirectory(Ljava/lang/String;)Ljava/io/File;': (_self, [pkg], vm) =>
+      wrapFilePath(vm, environmentBuildPath('/data/preloads/file_cache', [jsString(pkg)])),
+    'getPackageCacheDirectory()Ljava/io/File;': (_self, _args, vm) => wrapFilePath(vm, '/data/package_cache'),
+    'getInternalMediaDirectories()Ljava/util/Collection;': (_self, _args, vm) =>
+      makeList(vm, [vm.makeFile('/data/media'), vm.makeFile('/data/media/0')]),
+    'getLegacyExternalStorageDirectory()Ljava/io/File;': (_self, _args, vm) =>
+      wrapFilePath(vm, '/storage/emulated/0'),
+    'getLegacyExternalStorageObbDirectory()Ljava/io/File;': (_self, _args, vm) =>
+      wrapFilePath(vm, '/storage/emulated/0/Android/obb'),
+    'isStandardDirectory(Ljava/lang/String;)Z': (_self, [name]) => (STANDARD_DIRECTORY_NAMES.has(jsString(name)) ? 1 : 0),
+    'classifyExternalStorageDirectory(Ljava/io/File;)I': (_self, [dir]) => {
+      const path = VIRTUAL_FS.normalize(filePathOf(dir) || '/');
+      const match = /^\/(?:storage\/emulated\/\d+|storage\/[^/]+|mnt\/media_rw\/[^/]+|mnt\/extsd)(?:\/(.*))?$/.exec(path);
+      if (!match) return 0;
+      const relative = (match[1] || '').split('/')[0];
+      if (!relative) return 1;
+      return EXTERNAL_DIRECTORY_TYPES[relative] ?? 1;
+    },
+    'buildExternalStorageAndroidDataDirs()[Ljava/io/File;': (_self, _args, vm) =>
+      environmentFileArray(vm, ['/storage/emulated/0/Android/data']),
+    'buildExternalStorageAndroidObbDirs()[Ljava/io/File;': (_self, _args, vm) =>
+      environmentFileArray(vm, ['/storage/emulated/0/Android/obb']),
+    'buildExternalStorageAppDataDirs(Ljava/lang/String;)[Ljava/io/File;': (_self, [pkg], vm) =>
+      environmentFileArray(vm, [environmentBuildPath('/storage/emulated/0/Android/data', [jsString(pkg)])]),
+    'buildExternalStorageAppMediaDirs(Ljava/lang/String;)[Ljava/io/File;': (_self, [pkg], vm) =>
+      environmentFileArray(vm, [environmentBuildPath('/storage/emulated/0/Android/media', [jsString(pkg)])]),
+    'buildExternalStorageAppObbDirs(Ljava/lang/String;)[Ljava/io/File;': (_self, [pkg], vm) =>
+      environmentFileArray(vm, [environmentBuildPath('/storage/emulated/0/Android/obb', [jsString(pkg)])]),
+    'buildExternalStorageAppFilesDirs(Ljava/lang/String;)[Ljava/io/File;': (_self, [pkg], vm) =>
+      environmentFileArray(vm, [environmentBuildPath('/storage/emulated/0/Android/data', [jsString(pkg), 'files'])]),
+    'buildExternalStorageAppCacheDirs(Ljava/lang/String;)[Ljava/io/File;': (_self, [pkg], vm) =>
+      environmentFileArray(vm, [environmentBuildPath('/storage/emulated/0/Android/data', [jsString(pkg), 'cache'])]),
+    'buildExternalStoragePublicDirs(Ljava/lang/String;)[Ljava/io/File;': (_self, [type], vm) =>
+      environmentFileArray(vm, [joinPaths('/storage/emulated/0', jsString(type))]),
+    'isExternalStorageLegacy()Z': () => 0,
+    'isExternalStorageLegacy(Ljava/io/File;)Z': () => 0,
+    'isExternalStorageManager()Z': () => 0,
+    'isExternalStorageManager(Ljava/io/File;)Z': () => 0,
+    'setUserRequired(Z)V': () => undefined,
+    'buildPath(Ljava/io/File;[Ljava/lang/String;)Ljava/io/File;': (_self, [base, segments], vm) =>
+      wrapFilePath(vm, environmentBuildPath(base, fileSegments(segments))),
+    'buildPaths([Ljava/io/File;[Ljava/lang/String;)[Ljava/io/File;': (_self, [bases, segments], vm) => {
+      const baseList = Array.isArray(bases?.$data) ? bases.$data : (Array.isArray(bases) ? bases : []);
+      const parts = fileSegments(segments);
+      return environmentFileArray(vm, baseList.map((base) => environmentBuildPath(base, parts)));
+    },
+    'maybeTranslateEmulatedPathToInternal(Ljava/io/File;)Ljava/io/File;': (_self, [file], vm) =>
+      wrapFilePath(vm, translateEmulatedPath(filePathOf(file))),
     'getExternalStorageState()Ljava/lang/String;': () => 'mounted',
     'getExternalStorageState(Ljava/io/File;)Ljava/lang/String;': () => 'mounted',
     'getStorageState(Ljava/io/File;)Ljava/lang/String;': () => 'mounted',
