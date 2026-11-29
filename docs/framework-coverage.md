@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：476
-- 方法/构造函数键（静态统计）：10487
+- 注册的 native 类：477
+- 方法/构造函数键（静态统计）：10623
 
 ## Native 类清单
 
@@ -38,6 +38,7 @@
 | `Landroid/app/Fragment;` | registry.js |
 | `Landroid/app/FragmentManager;` | registry.js |
 | `Landroid/app/FragmentTransaction;` | registry.js |
+| `Landroid/app/IServiceConnection;` | registry.js |
 | `Landroid/app/NotificationManager;` | registry.js |
 | `Landroid/app/ProgressDialog;` | registry.js |
 | `Landroid/bluetooth/BluetoothManager;` | java-core.js |

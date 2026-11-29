@@ -2096,6 +2096,144 @@ function sharedPrefsStore(vm, name) {
   return store.get(name);
 }
 
+/** 转义 XML 文本节点与属性值，保证 SharedPreferences 文件可被真实解析。 */
+function prefsXmlEscape(text) {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function prefsXmlUnescape(text) {
+  return String(text)
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/** 把内存中的偏好表序列化成 AOSP 兼容的 XML 文本。 */
+function serializeSharedPrefs(store) {
+  const lines = ["<?xml version='1.0' encoding='utf-8' standalone='yes' ?>", '<map>'];
+  for (const [key, value] of store) {
+    const name = prefsXmlEscape(key);
+    if (typeof value === 'string') {
+      lines.push(`    <string name="${name}">${prefsXmlEscape(value)}</string>`);
+    } else if (typeof value === 'bigint') {
+      lines.push(`    <long name="${name}" value="${value}" />`);
+    } else if (typeof value === 'boolean') {
+      lines.push(`    <boolean name="${name}" value="${value}" />`);
+    } else if (typeof value === 'number') {
+      if (Number.isInteger(value)) lines.push(`    <int name="${name}" value="${value}" />`);
+      else lines.push(`    <float name="${name}" value="${value}" />`);
+    } else if (value && Array.isArray(value.$peer?.setItems ?? value.$peer?.items)) {
+      lines.push(`    <set name="${name}">`);
+      for (const item of (value.$peer.setItems ?? value.$peer.items)) {
+        lines.push(`        <string>${prefsXmlEscape(jsString(item))}</string>`);
+      }
+      lines.push('    </set>');
+    }
+  }
+  lines.push('</map>');
+  return lines.join('\n');
+}
+
+/** 解析 SharedPreferences XML（AOSP 写入的格式），恢复键值表的真实类型。 */
+function parseSharedPrefs(text) {
+  const store = new Map();
+  if (!text) return store;
+  let rest = String(text);
+  const setPattern = /<set\s+name="([^"]*)"[^>]*>([\s\S]*?)<\/set>/g;
+  let setMatch;
+  while ((setMatch = setPattern.exec(rest)) !== null) {
+    const items = [];
+    const itemPattern = /<string>([\s\S]*?)<\/string>/g;
+    let itemMatch;
+    while ((itemMatch = itemPattern.exec(setMatch[2])) !== null) items.push(prefsXmlUnescape(itemMatch[1]));
+    store.set(prefsXmlUnescape(setMatch[1]), { $peer: { setItems: items } });
+  }
+  rest = rest.replace(setPattern, '');
+  const entryPattern = /<(string|int|long|float|boolean|double)\s+name="([^"]*)"(?:\s+value="([^"]*)")?\s*(?:\/>|>([\s\S]*?)<\/\1>)/g;
+  let match;
+  while ((match = entryPattern.exec(rest)) !== null) {
+    const [, kind, rawKey, rawValue, rawText] = match;
+    const key = prefsXmlUnescape(rawKey);
+    if (kind === 'string') {
+      store.set(key, prefsXmlUnescape(rawText ?? ''));
+    } else if (kind === 'long') {
+      store.set(key, BigInt(rawValue ?? '0'));
+    } else if (kind === 'boolean') {
+      store.set(key, rawValue === 'true' ? 1 : 0);
+    } else if (kind === 'float' || kind === 'double') {
+      store.set(key, Number(rawValue ?? 0) || 0);
+    } else {
+      store.set(key, Number.parseInt(rawValue ?? '0', 10) || 0);
+    }
+  }
+  return store;
+}
+
+/** 从磁盘 XML 重新载入某个偏好的内存表；文件不存在时保留现有内容。 */
+export function reloadSharedPreferencesFor(vm, name) {
+  const path = vm.$sharedPrefsPaths?.get(name);
+  if (!path) return false;
+  const bytes = VIRTUAL_FS.read(path);
+  if (!bytes) return false;
+  const text = new TextDecoder('utf-8').decode(bytes);
+  if (!vm.$sharedPrefs) vm.$sharedPrefs = new Map();
+  vm.$sharedPrefs.set(name, parseSharedPrefs(text));
+  return true;
+}
+
+/** 把内存表写回磁盘 XML，真实落盘到虚拟文件系统。 */
+export function persistSharedPreferencesFor(vm, name) {
+  const path = vm.$sharedPrefsPaths?.get(name);
+  if (!path) return false;
+  const store = sharedPrefsStore(vm, name);
+  VIRTUAL_FS.write(path, new TextEncoder().encode(serializeSharedPrefs(store)));
+  return true;
+}
+
+/** 创建与文件绑定的 SharedPreferences 对象；首次创建时从磁盘载入已有内容。 */
+export function sharedPreferencesFor(vm, name, filePath = null) {
+  const object = vm.allocateRawObject('Landroid/content/SharedPreferences;');
+  object.$peer = { name: String(name ?? 'default'), path: filePath ?? null };
+  if (!vm.$prefsObjects) vm.$prefsObjects = new Map();
+  vm.$prefsObjects.set(object.$peer.name, object);
+  if (filePath) {
+    if (!vm.$sharedPrefsPaths) vm.$sharedPrefsPaths = new Map();
+    vm.$sharedPrefsPaths.set(object.$peer.name, filePath);
+    reloadSharedPreferencesFor(vm, object.$peer.name);
+  }
+  return object;
+}
+
+function sharedPrefsListeners(vm, name) {
+  if (!vm.$prefsListeners) vm.$prefsListeners = new Map();
+  if (!vm.$prefsListeners.has(name)) vm.$prefsListeners.set(name, new Set());
+  return vm.$prefsListeners.get(name);
+}
+
+/** 向已注册的监听者派发 onSharedPreferenceChanged，回调在写入完成后触发。 */
+function notifySharedPrefsChanged(vm, name, keys) {
+  const listeners = vm.$prefsListeners?.get(name);
+  if (!listeners || listeners.size === 0 || keys.length === 0) return;
+  const prefs = vm.$prefsObjects?.get(name) ?? null;
+  for (const key of keys) {
+    for (const listener of [...listeners]) {
+      try {
+        vm.invokeInterface(listener, 'onSharedPreferenceChanged',
+          '(Landroid/content/SharedPreferences;Ljava/lang/String;)V', [prefs, key]);
+      } catch (_) {
+        // 单个监听器异常不影响其他监听器和持久化结果。
+      }
+    }
+  }
+}
+
 JAVA_CORE_CLASSES['Landroid/content/SharedPreferences;'] = nativeDef('Landroid/content/SharedPreferences;', {
   super: 'Ljava/lang/Object;',
   ctor: peerClass(function (vm, object, name) {
@@ -2144,8 +2282,12 @@ JAVA_CORE_CLASSES['Landroid/content/SharedPreferences;'] = nativeDef('Landroid/c
       editor.$peer = { name: self.name, pending: new Map(), clear: false };
       return editor;
     },
-    'registerOnSharedPreferenceChangeListener(Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;)V': () => undefined,
-    'unregisterOnSharedPreferenceChangeListener(Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;)V': () => undefined,
+    'registerOnSharedPreferenceChangeListener(Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;)V': (self, [listener], vm) => {
+      if (listener) sharedPrefsListeners(vm, self.name).add(listener);
+    },
+    'unregisterOnSharedPreferenceChangeListener(Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;)V': (self, [listener], vm) => {
+      if (listener) sharedPrefsListeners(vm, self.name).delete(listener);
+    },
   },
 });
 
@@ -2191,6 +2333,8 @@ JAVA_CORE_CLASSES['Landroid/content/SharedPreferences$Editor;'] = nativeDef('Lan
     },
     'commit()Z': (self, _args, vm) => {
       const store = sharedPrefsStore(vm, self.name);
+      const changed = new Set(self.pending.keys());
+      if (self.clear) for (const key of store.keys()) changed.add(key);
       if (self.clear) store.clear();
       for (const [key, value] of self.pending) {
         if (value === undefined) store.delete(key);
@@ -2198,10 +2342,14 @@ JAVA_CORE_CLASSES['Landroid/content/SharedPreferences$Editor;'] = nativeDef('Lan
       }
       self.pending.clear();
       self.clear = false;
+      persistSharedPreferencesFor(vm, self.name);
+      notifySharedPrefsChanged(vm, self.name, [...changed]);
       return 1;
     },
     'apply()V': (self, _args, vm) => {
       const store = sharedPrefsStore(vm, self.name);
+      const changed = new Set(self.pending.keys());
+      if (self.clear) for (const key of store.keys()) changed.add(key);
       if (self.clear) store.clear();
       for (const [key, value] of self.pending) {
         if (value === undefined) store.delete(key);
@@ -2209,6 +2357,8 @@ JAVA_CORE_CLASSES['Landroid/content/SharedPreferences$Editor;'] = nativeDef('Lan
       }
       self.pending.clear();
       self.clear = false;
+      persistSharedPreferencesFor(vm, self.name);
+      notifySharedPrefsChanged(vm, self.name, [...changed]);
     },
   },
 });
@@ -2432,7 +2582,15 @@ function executorDef(descriptor) {
   });
 }
 
-JAVA_CORE_CLASSES['Ljava/util/concurrent/Executor;'] = nativeDef('Ljava/util/concurrent/Executor;', { super: 'Ljava/lang/Object;' });
+JAVA_CORE_CLASSES['Ljava/util/concurrent/Executor;'] = nativeDef('Ljava/util/concurrent/Executor;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'execute(Ljava/lang/Runnable;)V': (self, [runnable], vm) => {
+      if (vm.handler) vm.handler.post(runnable);
+      else vm.runRunnable(runnable);
+    },
+  },
+});
 JAVA_CORE_CLASSES['Ljava/util/concurrent/ExecutorService;'] = executorDef('Ljava/util/concurrent/ExecutorService;');
 JAVA_CORE_CLASSES['Ljava/util/concurrent/ScheduledExecutorService;'] = nativeDef('Ljava/util/concurrent/ScheduledExecutorService;', {
   super: 'Ljava/util/concurrent/ExecutorService;',

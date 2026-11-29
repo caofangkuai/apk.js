@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { JavaVM } from '../src/runtime/vm.js';
 import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
-import { JAVA_CORE_CLASSES } from '../src/framework/java-core.js';
+import { JAVA_CORE_CLASSES, VIRTUAL_FS } from '../src/framework/java-core.js';
 
 const vm = new JavaVM({});
 registerFrameworkNativeClasses(vm);
@@ -518,5 +518,151 @@ stat(ACT, 'dumpPackageStateStatic(Ljava/io/FileDescriptor;Ljava/lang/String;)V',
   [{ $peer: { path: '/data/local/tmp/am-dump.txt' } }, 'com.example']);
 assert.match(vm.$activityManagerState.dumpText, /Package \[com\.example\]/);
 assert.equal(peerCall(ACT, 'getBugreportWhitelistedPackages()Ljava/util/List;', activityService).$peer.items.length, 0);
+
+/* 25. Context / ContextWrapper：偏好文件、广播、执行器、服务与上下文派生 */
+const CTX = 'Landroid/content/Context;';
+const CTXW = 'Landroid/content/ContextWrapper;';
+const SP = 'Landroid/content/SharedPreferences;';
+const SPE = 'Landroid/content/SharedPreferences$Editor;';
+
+const ctx = {};
+const ctxCall = (key, args = [], target = ctx) => peerCall(CTX, key, target, args);
+
+assert.equal(stat(CTX, 'getToken(Landroid/content/Context;)Landroid/os/IBinder;', [ctx]), null);
+ctxCall('setTheme(I)V', [16973839]);
+assert.equal(ctxCall('getThemeResId()I'), 16973839);
+assert.equal(ctxCall('getDisplayId()I'), 0);
+ctxCall('updateDisplay(I)V', [3]);
+assert.equal(ctxCall('getDisplayId()I'), 3);
+assert.equal(ctxCall('getUserId()I'), 0);
+assert.equal(ctxCall('getUser()Landroid/os/UserHandle;').$peer.id, 0);
+assert.equal(ctxCall('isCredentialProtectedStorage()Z'), 1);
+assert.equal(ctxCall('isConfigurationContext()Z'), 0);
+assert.equal(ctxCall('getSharedPreferencesPath(Ljava/lang/String;)Ljava/io/File;', ['settings']).$peer.path,
+  '/data/user/0/app/shared_prefs/settings.xml');
+assert.equal(ctxCall('getPreloadsFileCache()Ljava/io/File;').$peer.path, '/data/preloads/file_cache/app');
+assert.equal(ctxCall('getCrateDir(Ljava/lang/String;)Ljava/io/File;', ['cache']).$peer.path,
+  '/data/user/0/app/crate/cache');
+
+// 偏好文件：写入真实 XML，清空内存后可由 reload 恢复
+const prefs = ctxCall('getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;', ['settings', 0]);
+const editor = peerCall(SP, 'edit()Landroid/content/SharedPreferences$Editor;', prefs);
+peerCall(SPE, 'putString(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;', editor, ['theme', 'dark']);
+peerCall(SPE, 'putInt(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;', editor, ['count', 2]);
+assert.equal(peerCall(SPE, 'commit()Z', editor), 1);
+const prefsXml = new TextDecoder().decode(VIRTUAL_FS.read('/data/user/0/app/shared_prefs/settings.xml'));
+assert.match(prefsXml, /<string name="theme">dark<\/string>/);
+assert.match(prefsXml, /<int name="count" value="2" \/>/);
+
+let changedKey = null;
+const prefListener = { onSharedPreferenceChanged: (_prefs, key) => { changedKey = key; } };
+peerCall(SP, 'registerOnSharedPreferenceChangeListener(Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;)V',
+  prefs, [prefListener]);
+const editor2 = peerCall(SP, 'edit()Landroid/content/SharedPreferences$Editor;', prefs);
+peerCall(SPE, 'putBoolean(Ljava/lang/String;Z)Landroid/content/SharedPreferences$Editor;', editor2, ['enabled', true]);
+peerCall(SPE, 'apply()V', editor2);
+assert.equal(changedKey, 'enabled');
+peerCall(SP, 'unregisterOnSharedPreferenceChangeListener(Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;)V',
+  prefs, [prefListener]);
+
+vm.$sharedPrefs.delete('settings');
+ctxCall('reloadSharedPreferences()V');
+assert.equal(peerCall(SP, 'getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', prefs, ['theme', null]), 'dark');
+assert.equal(peerCall(SP, 'getInt(Ljava/lang/String;I)I', prefs, ['count', 0]), 2);
+assert.equal(peerCall(SP, 'getBoolean(Ljava/lang/String;Z)Z', prefs, ['enabled', false]), 1);
+
+// 广播：动态注册、优先级排序、结果接收器与注销
+const ping = vm.allocateRawObject('Landroid/content/Intent;');
+ping.$peer = { action: 'com.example.PING', categories: [] };
+const receipts = [];
+const receiverLow = { onReceive: (_context, intent) => receipts.push(['low', intent]) };
+const receiverHigh = { onReceive: (_context, intent) => receipts.push(['high', intent]) };
+ctxCall('registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;',
+  [receiverLow, { $peer: { actions: ['com.example.PING'], categories: [] } }]);
+ctxCall('registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;',
+  [receiverHigh, { $peer: { actions: ['com.example.PING'], categories: [], priority: 10 } }]);
+ctxCall('sendBroadcast(Landroid/content/Intent;)V', [ping]);
+assert.equal(receipts.length, 2);
+assert.equal(receipts[0][0], 'low');
+assert.ok(receipts[0][1] === ping, '低优先级接收器收到同一 Intent 实例');
+assert.equal(receipts[1][0], 'high');
+assert.ok(receipts[1][1] === ping, '高优先级接收器收到同一 Intent 实例');
+
+receipts.length = 0;
+let resultReceiverCalled = false;
+ctxCall('sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V',
+  [ping, null, { onReceive: () => { resultReceiverCalled = true; } }, null, 0, null, null]);
+assert.equal(resultReceiverCalled, true);
+assert.deepEqual(receipts.map((entry) => entry[0]), ['high', 'low']);
+
+ctxCall('unregisterReceiver(Landroid/content/BroadcastReceiver;)V', [receiverLow]);
+ctxCall('unregisterReceiver(Landroid/content/BroadcastReceiver;)V', [receiverHigh]);
+receipts.length = 0;
+ctxCall('sendBroadcast(Landroid/content/Intent;)V', [ping]);
+assert.equal(receipts.length, 0);
+
+// 主线程执行器：无 Handler 时同步执行 Runnable
+const executor = ctxCall('getMainExecutor()Ljava/util/concurrent/Executor;');
+let ran = false;
+call('Ljava/util/concurrent/Executor;', 'execute(Ljava/lang/Runnable;)V', executor, [{ run: () => { ran = true; } }]);
+assert.equal(ran, true);
+
+// 服务：启动/停止与绑定/解绑真实组件和回调
+const serviceIntent = vm.allocateRawObject('Landroid/content/Intent;');
+serviceIntent.$peer = { component: 'com.example.Svc', packageName: 'com.example' };
+const component = ctxCall('startService(Landroid/content/Intent;)Landroid/content/ComponentName;', [serviceIntent]);
+assert.equal(component.$peer.cls, 'com.example.Svc');
+assert.equal(vm.$startedServices.size, 1);
+assert.equal(ctxCall('stopService(Landroid/content/Intent;)Z', [serviceIntent]), true);
+assert.equal(vm.$startedServices.size, 0);
+
+let bound = null;
+const connection = {
+  onServiceConnected: (name, binder) => { bound = [name, binder]; },
+  onServiceDisconnected: () => { bound = null; },
+};
+assert.equal(ctxCall('bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z', [serviceIntent, connection, 1]), true);
+assert.equal(bound[0].$peer.cls, 'com.example.Svc');
+assert.equal(bound[1].$peer.descriptor, 'com.example/com.example.Svc');
+const dispatcher = ctxCall('getServiceDispatcher(Landroid/content/ServiceConnection;Landroid/os/Handler;I)Landroid/app/IServiceConnection;',
+  [connection, null, 0]);
+assert.equal(dispatcher.$peer.connection, connection);
+ctxCall('unbindService(Landroid/content/ServiceConnection;)V', [connection]);
+assert.equal(bound, null);
+assert.equal(vm.$boundServices.size, 0);
+
+// ContextWrapper：构造/附加、委托与上下文派生
+const base = {};
+const wrapper = {};
+call(CTXW, '<init>(Landroid/content/Context;)V', wrapper, [base]);
+assert.equal(call(CTXW, 'getBaseContext()Landroid/content/Context;', wrapper), base);
+assert.equal(call(CTXW, 'getSharedPreferencesPath(Ljava/lang/String;)Ljava/io/File;', wrapper, ['w']).$peer.path,
+  '/data/user/0/app/shared_prefs/w.xml');
+assert.equal(call(CTXW, 'getMainExecutor()Ljava/util/concurrent/Executor;', wrapper), executor);
+assert.throws(() => call(CTXW, 'attachBaseContext(Landroid/content/Context;)V', wrapper, [{}]));
+
+const wrapperToken = vm.allocateRawObject('Landroid/os/IBinder;');
+const tokenContext = call(CTXW, 'createTokenContext(Landroid/os/IBinder;Landroid/view/Display;)Landroid/content/Context;',
+  wrapper, [wrapperToken, null]);
+assert.ok(stat(CTX, 'getToken(Landroid/content/Context;)Landroid/os/IBinder;', [tokenContext.$peer]) === wrapperToken);
+const userContext = call(CTXW, 'createContextAsUser(Landroid/os/UserHandle;I)Landroid/content/Context;',
+  wrapper, [userHandle(7), 0]);
+assert.equal(call(CTX, 'getUserId()I', userContext.$peer), 7);
+assert.equal(call(CTX, 'getUser()Landroid/os/UserHandle;', userContext.$peer).$peer.id, 7);
+
+const featureContext = call(CTX, 'createFeatureContext(Ljava/lang/String;)Landroid/content/Context;', ctx, ['camera']);
+assert.equal(call(CTX, 'getFeatureId()Ljava/lang/String;', featureContext.$peer), 'camera');
+const deviceContext = call(CTX, 'createCredentialProtectedStorageContext()Landroid/content/Context;', ctx);
+assert.equal(call(CTX, 'isCredentialProtectedStorage()Z', deviceContext.$peer), 1);
+const displayAdjustments = call(CTX, 'getDisplayAdjustments(I)Landroid/view/DisplayAdjustments;', ctx, [2]);
+assert.equal(displayAdjustments.$peer.displayId, 2);
+
+const autofillOptions = vm.allocateRawObject('Landroid/content/AutofillOptions;');
+call(CTXW, 'setAutofillOptions(Landroid/content/AutofillOptions;)V', wrapper, [autofillOptions]);
+assert.ok(call(CTXW, 'getAutofillOptions()Landroid/content/AutofillOptions;', wrapper).$peer === autofillOptions);
+call(CTX, 'setAutofillClient(Landroid/view/autofill/AutofillManager$AutofillClient;)V', ctx, [{ client: true }]);
+assert.equal(call(CTX, 'getAutofillClient()Landroid/view/autofill/AutofillManager$AutofillClient;', ctx).client, true);
+assert.equal(call(CTX, 'isAutofillCompatibilityEnabled()Z', ctx), 0);
+call(CTX, 'destroy()V', ctx);
 
 console.log('framework state OK');

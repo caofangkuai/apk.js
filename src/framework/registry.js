@@ -2,7 +2,7 @@ import { JavaVM, descriptorOfValue, parseParameterDescriptors } from '../runtime
 import { floatBitsToNumber, numberToFloatBits, toInt } from '../runtime/values.js';
 import { applyCompatMethods } from './compat.js';
 import { NativeClassDef } from '../runtime/class-registry.js';
-import { JAVA_CORE_CLASSES, deviceCapabilities, hardwareIdentity, jsString, nativeDef, VIRTUAL_FS, readFsText, inputStreamData, inputStreamCursor, readInputStreamInto } from './java-core.js';
+import { JAVA_CORE_CLASSES, deviceCapabilities, hardwareIdentity, jsString, nativeDef, VIRTUAL_FS, readFsText, inputStreamData, inputStreamCursor, readInputStreamInto, sharedPreferencesFor, reloadSharedPreferencesFor } from './java-core.js';
 import {
   LayoutInflater,
   buildLayoutParamsViaDex,
@@ -3447,11 +3447,8 @@ export function buildFrameworkDefinitions(vm) {
         'getLayoutInflater()Landroid/view/LayoutInflater;': (self, _args, vm) => { const li = new LayoutInflater(vm.contextObject); li.vm = vm; return li; },
         'getResources()Landroid/content/res/Resources;': (self, _args, vm) => vm.resources,
         'getAssets()Landroid/content/res/AssetManager;': (self, _args, vm) => vm.resources.getAssets(),
-        'getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;': (self, [name], vm) => {
-          const prefs = vm.allocateRawObject('Landroid/content/SharedPreferences;');
-          prefs.$peer = { name: jsString(name) };
-          return prefs;
-        },
+        'getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;': (self, [name], vm) =>
+          sharedPreferencesFor(vm, jsString(name), prefsFileFor(vm, jsString(name))),
         'getFilesDir()Ljava/io/File;': (self, _args, vm) => vm.makeFile?.('/data/user/0/' + (vm.packageName || 'app') + '/files') ?? null,
         'getCacheDir()Ljava/io/File;': (self, _args, vm) => vm.makeFile?.('/data/user/0/' + (vm.packageName || 'app') + '/cache') ?? null,
         'getDir(Ljava/lang/String;I)Ljava/io/File;': (self, [name], vm) =>
@@ -3781,43 +3778,294 @@ export function buildFrameworkDefinitions(vm) {
     })
   );
 
+  // —— Context 共享状态、广播分发、执行器与权限判定辅助 ——
+  function contextState(vm, self) {
+    if (!self || typeof self !== 'object') return {};
+    if (!self.$contextState) {
+      self.$contextState = {
+        featureId: null,
+        themeResId: 0,
+        displayId: vm?.displayId | 0,
+        userId: 0,
+        storage: 'credential',
+        unsafeResources: false,
+        isConfigurationContext: false,
+        autofillClient: null,
+        autofillOptions: null,
+        autofillCompatibility: false,
+        contentCaptureOptions: null,
+        contentCaptureClient: null,
+        destroyed: false,
+        activityToken: null,
+        windowContextToken: null,
+        nextAutofillId: 0,
+      };
+    }
+    return self.$contextState;
+  }
+
+  function prefsFileFor(vm, name) {
+    return dataDir(vm) + '/shared_prefs/' + jsString(name) + '.xml';
+  }
+
+  function preloadsFileCacheFor(vm) {
+    return '/data/preloads/file_cache/' + (vm?.packageName || 'app');
+  }
+
+  function contextBaseOf(self) {
+    return self?.base ?? self?.mBase ?? self?.$peer?.base ?? null;
+  }
+
+  function contextReceivers(vm) {
+    if (!vm.$contextReceivers) vm.$contextReceivers = [];
+    return vm.$contextReceivers;
+  }
+
+  function intentPeerOf(intent) {
+    return intent?.$peer ?? intent ?? {};
+  }
+
+  function filterPeerOf(filter) {
+    return filter?.$peer ?? filter ?? {};
+  }
+
+  function broadcastMatches(filter, intent) {
+    const f = filterPeerOf(filter);
+    const p = intentPeerOf(intent);
+    const actions = f.actions || [];
+    if (actions.length && !actions.includes(p.action)) return false;
+    const categories = p.categories || [];
+    return (f.categories || []).every((category) => categories.includes(category));
+  }
+
+  function registerContextReceiver(vm, context, receiver, filter) {
+    if (!receiver) return;
+    contextReceivers(vm).push({ context, receiver, filter });
+  }
+
+  function unregisterContextReceiver(vm, receiver) {
+    const list = contextReceivers(vm);
+    let removed = false;
+    for (let index = list.length - 1; index >= 0; index--) {
+      if (list[index].receiver === receiver) {
+        list.splice(index, 1);
+        removed = true;
+      }
+    }
+    return removed;
+  }
+
+  function batteryChangedIntent(vm) {
+    const intent = vm.allocateRawObject('Landroid/content/Intent;');
+    intent.$peer = { vm, action: 'android.intent.action.BATTERY_CHANGED', extras: new Map([
+      ['level', 87], ['scale', 100], ['voltage', 4200], ['temperature', 300],
+      ['status', 2], ['health', 2], ['plugged', 1], ['present', true], ['technology', 'Li-ion'],
+    ]), flags: 0 };
+    return intent;
+  }
+
+  /** 把广播投递给所有匹配的动态接收器；有序广播按 priority 排序并回调结果接收器。 */
+  function dispatchBroadcast(vm, context, intent, options = {}) {
+    const entries = contextReceivers(vm).filter((entry) => broadcastMatches(entry.filter, intent));
+    const priorityOf = (entry) => Number(filterPeerOf(entry.filter).priority) || 0;
+    if (options.ordered) entries.sort((left, right) => priorityOf(right) - priorityOf(left));
+    for (const entry of entries) {
+      try {
+        vm.invokeInterface(entry.receiver, 'onReceive', '(Landroid/content/Context;Landroid/content/Intent;)V',
+          [entry.context ?? context, intent]);
+      } catch (_) {
+        // 单个接收器抛错不影响广播继续派发。
+      }
+    }
+    if (options.resultReceiver) {
+      try {
+        vm.invokeInterface(options.resultReceiver, 'onReceive', '(Landroid/content/Context;Landroid/content/Intent;)V',
+          [context, intent]);
+      } catch (_) {
+        // 结果接收器异常不外抛，与系统广播行为一致。
+      }
+    }
+  }
+
+  function sendStickyBroadcast(vm, context, intent) {
+    const peer = intentPeerOf(intent);
+    if (!peer.action) return;
+    if (!vm.$stickyBroadcasts) vm.$stickyBroadcasts = new Map();
+    vm.$stickyBroadcasts.set(jsString(peer.action), intent);
+    dispatchBroadcast(vm, context, intent, {});
+  }
+
+  function removeStickyBroadcast(vm, intent) {
+    const action = intentPeerOf(intent).action;
+    if (action) vm.$stickyBroadcasts?.delete(jsString(action));
+  }
+
+  /** 注册动态接收器，并返回匹配的 sticky 广播（电池状态按真实字段构造）。 */
+  function registerReceiverWithSticky(vm, context, receiver, filter) {
+    registerContextReceiver(vm, context, receiver, filter);
+    const action = filterPeerOf(filter).actions?.[0];
+    if (!action) return null;
+    if (action === 'android.intent.action.BATTERY_CHANGED') {
+      const intent = batteryChangedIntent(vm);
+      if (receiver) {
+        try {
+          vm.invokeInterface(receiver, 'onReceive', '(Landroid/content/Context;Landroid/content/Intent;)V', [context, intent]);
+        } catch (_) {
+          // 立即回调失败不影响返回 sticky Intent。
+        }
+      }
+      return intent;
+    }
+    return vm.$stickyBroadcasts?.get(action) ?? null;
+  }
+
+  function contextPermissionGranted(vm, permission) {
+    if (!permission) return true;
+    const raw = vm.permissions ?? vm.manifest?.usesPermissions ?? null;
+    if (!raw) return true;
+    const values = Array.isArray(raw) ? raw : [...(raw.values?.() ?? [])];
+    return values.some((value) => jsString(value) === jsString(permission));
+  }
+
+  function contextCheckPermission(vm, permission) {
+    return contextPermissionGranted(vm, permission) ? 0 : -1;
+  }
+
+  function contextCheckUriPermission(vm, self, uri, pid, uid) {
+    if ((uid | 0) === (vm.appUid | 0) || (pid | 0) === (vm.appPid | 0) || (uid | 0) === 1000) return 0;
+    const text = jsString(uri);
+    if (vm.$uriGrants?.has(`${uid | 0}:${text}`) || vm.$uriGrants?.has(`${vm.packageName ?? ''}:${text}`)) return 0;
+    return -1;
+  }
+
+  function mainExecutorObject(vm) {
+    if (!vm.mainExecutorObject) {
+      vm.mainExecutorObject = vm.allocateRawObject('Ljava/util/concurrent/Executor;');
+      vm.mainExecutorObject.$peer = { vm, main: true };
+    }
+    return vm.mainExecutorObject;
+  }
+
+  function mainThreadHandlerObject(vm) {
+    if (!vm.handler) return null;
+    if (!vm.handler.$javaObject) vm.handler.$javaObject = vm.wrapPeer(vm.handler);
+    return vm.handler.$javaObject;
+  }
+
+  function applicationThreadObject(vm) {
+    if (!vm.applicationThreadObject) {
+      vm.applicationThreadObject = vm.allocateRawObject('Landroid/app/IApplicationThread;');
+      vm.applicationThreadObject.$peer = { vm, main: true };
+    }
+    return vm.applicationThreadObject;
+  }
+
+  function displayAdjustmentsObject(vm, displayId) {
+    const object = vm.allocateRawObject('Landroid/view/DisplayAdjustments;');
+    object.$peer = { vm, displayId: displayId | 0 };
+    return object;
+  }
+
+  function autofillOptionsObject(vm, source) {
+    if (!source) return null;
+    const object = vm.allocateRawObject('Landroid/content/AutofillOptions;');
+    object.$peer = source;
+    return object;
+  }
+
+  function contentCaptureOptionsObject(vm, source) {
+    if (!source) return null;
+    const object = vm.allocateRawObject('Landroid/content/ContentCaptureOptions;');
+    object.$peer = source;
+    return object;
+  }
+
+  function contextComponentName(vm, intent) {
+    const peer = intentPeerOf(intent);
+    const cls = peer.component ?? peer.className ?? null;
+    if (!cls) return null;
+    return componentNameObject(vm, peer.packageName ?? vm.packageName ?? '', jsString(cls));
+  }
+
+  function serviceConnectionObject(vm, connection, handler, flags) {
+    const object = vm.allocateRawObject('Landroid/app/IServiceConnection;');
+    object.$peer = { vm, connection, handler, flags: flags | 0 };
+    return object;
+  }
+
+  /** 判断 base 上下文是否真的实现了某个方法（含父类链），避免把“未找到”当成 null 结果。 */
+  function contextBaseHandles(vm, base, name, proto) {
+    let descriptor = null;
+    try {
+      descriptor = vm.registry.classNameOf(base);
+    } catch (_) {
+      return false;
+    }
+    const signature = `${name}${proto}`;
+    let rc = descriptor ? vm.registry.resolve(descriptor) : null;
+    const visited = new Set();
+    while (rc && !visited.has(rc.descriptor)) {
+      visited.add(rc.descriptor);
+      if (rc.nativeDef?.methods?.has(signature) || rc.nativeDef?.staticMethods?.has(signature)) return true;
+      if (rc.dexClass?.findDeclaredMethod?.(name, proto)) return true;
+      rc = rc.superDescriptor ? vm.registry.resolve(rc.superDescriptor) : null;
+    }
+    return false;
+  }
+
+  /** 生成 ContextWrapper 的委托方法：优先调用 base 的同名实现，缺失时走本地兜底。 */
+  function contextDelegates(name, proto, fallback = null) {
+    return (self, args = [], vm) => {
+      const base = contextBaseOf(self);
+      if (base && base !== self && contextBaseHandles(vm, base, name, proto)) {
+        return vm.invokeByName(name, proto, base, args);
+      }
+      return fallback ? fallback(self, args, vm) : null;
+    };
+  }
+
+  function deriveContext(vm, self, overrides = {}) {
+    const state = { ...contextState(vm, self), ...overrides };
+    const object = vm.allocateRawObject('Landroid/content/ContextWrapper;');
+    object.$peer = { base: self, $contextState: state };
+    return object;
+  }
+
+  defs.push(
+    nativeDef('Landroid/app/IServiceConnection;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'onServiceConnected(Landroid/content/ComponentName;Landroid/os/IBinder;)V': (self, [name, binder], vm) => {
+          if (!self.connection) return;
+          try {
+            vm.invokeInterface(self.connection, 'onServiceConnected',
+              '(Landroid/content/ComponentName;Landroid/os/IBinder;)V', [name, binder]);
+          } catch (_) {
+            // 连接回调异常不应中断服务绑定流程。
+          }
+        },
+        'onServiceDisconnected(Landroid/content/ComponentName;)V': (self, [name], vm) => {
+          if (!self.connection) return;
+          try {
+            vm.invokeInterface(self.connection, 'onServiceDisconnected', '(Landroid/content/ComponentName;)V', [name]);
+          } catch (_) {
+            // 断开回调异常不应中断解绑流程。
+          }
+        },
+      },
+    })
+  );
+
   defs.push(
     nativeDef('Landroid/content/Context;', {
       super: 'Ljava/lang/Object;',
       methods: {
-        'registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;': (self, [receiver, filter], vm) => {
-          const action = filter?.actions?.[0] || filter?.action || 'android.intent.action.BATTERY_CHANGED';
-          if (action !== 'android.intent.action.BATTERY_CHANGED') return null;
-          const intent = vm.allocateRawObject('Landroid/content/Intent;');
-          intent.$peer = { vm, action, extras: new Map([
-            ['level', 87], ['scale', 100], ['voltage', 4200], ['temperature', 300],
-            ['status', 2], ['health', 2], ['plugged', 1], ['present', true], ['technology', 'Li-ion'],
-          ]), flags: 0 };
-          if (receiver) { try { vm.invokeInterface(receiver, 'onReceive', '(Landroid/content/Context;Landroid/content/Intent;)V', [self.$object || self, intent]); } catch (_) {} }
-          return intent;
-        },
-        'registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;I)Landroid/content/Intent;': (self, [receiver, filter], vm) => {
-          const action = filter?.actions?.[0] || filter?.action || 'android.intent.action.BATTERY_CHANGED';
-          if (action !== 'android.intent.action.BATTERY_CHANGED') return null;
-          const intent = vm.allocateRawObject('Landroid/content/Intent;');
-          intent.$peer = { vm, action, extras: new Map([
-            ['level', 87], ['scale', 100], ['voltage', 4200], ['temperature', 300],
-            ['status', 2], ['health', 2], ['plugged', 1], ['present', true], ['technology', 'Li-ion'],
-          ]), flags: 0 };
-          if (receiver) { try { vm.invokeInterface(receiver, 'onReceive', '(Landroid/content/Context;Landroid/content/Intent;)V', [self.$object || self, intent]); } catch (_) {} }
-          return intent;
-        },
-        'registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;Ljava/lang/String;Landroid/os/Handler;)Landroid/content/Intent;': (self, [receiver, filter], vm) => {
-          const action = filter?.actions?.[0] || filter?.action || 'android.intent.action.BATTERY_CHANGED';
-          if (action !== 'android.intent.action.BATTERY_CHANGED') return null;
-          const intent = vm.allocateRawObject('Landroid/content/Intent;');
-          intent.$peer = { vm, action, extras: new Map([
-            ['level', 87], ['scale', 100], ['voltage', 4200], ['temperature', 300],
-            ['status', 2], ['health', 2], ['plugged', 1], ['present', true], ['technology', 'Li-ion'],
-          ]), flags: 0 };
-          if (receiver) { try { vm.invokeInterface(receiver, 'onReceive', '(Landroid/content/Context;Landroid/content/Intent;)V', [self.$object || self, intent]); } catch (_) {} }
-          return intent;
-        },
+        'registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;': (self, [receiver, filter], vm) =>
+          registerReceiverWithSticky(vm, self, receiver, filter),
+        'registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;I)Landroid/content/Intent;': (self, [receiver, filter], vm) =>
+          registerReceiverWithSticky(vm, self, receiver, filter),
+        'registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;Ljava/lang/String;Landroid/os/Handler;)Landroid/content/Intent;': (self, [receiver, filter], vm) =>
+          registerReceiverWithSticky(vm, self, receiver, filter),
         'getResources()Landroid/content/res/Resources;': (self, _args, vm) => self.resources || vm.resources,
         'getColorStateList(ILandroid/content/res/Resources$Theme;)Landroid/content/res/ColorStateList;': (self, [id], vm) => {
           const resources = vm?.resources || self.resources;
@@ -3829,10 +4077,10 @@ export function buildFrameworkDefinitions(vm) {
           const info = resources?.getColorStateList?.(id >>> 0);
           return info ? makeColorStateList(vm, info) : null;
         },
-        'checkPermission(Ljava/lang/String;II)I': () => 0,
+        'checkPermission(Ljava/lang/String;II)I': (self, [permission], vm) => contextCheckPermission(vm, permission),
         'getAssets()Landroid/content/res/AssetManager;': (self, _args, vm) => (self.resources || vm.resources)?.getAssets(),
         'getApplicationContext()Landroid/content/Context;': (self, _args, vm) => self.contextObject || self,
-        'getPackageName()Ljava/lang/String;': (self, _args, vm) => vm.packageName,
+        'getPackageName()Ljava/lang/String;': (self, _args, vm) => contextState(vm, self).packageName ?? vm.packageName,
         'getContentResolver()Landroid/content/ContentResolver;': (self, _args, vm) => {
           if (!self.contentResolver || self.contentResolver === null) {
             const resolver = vm.allocateRawObject('Landroid/content/ContentResolver;');
@@ -3852,11 +4100,8 @@ export function buildFrameworkDefinitions(vm) {
         'getDrawable(I)Landroid/graphics/drawable/Drawable;': (self, [resId], vm) => drawableObject(vm, (self.resources || vm.resources).getDrawable(resId >>> 0)),
         'getSystemService(Ljava/lang/String;)Ljava/lang/Object;': (self, [name], vm) => vm.getSystemService?.(jsString(name)) ?? null,
         'getSystemService(Ljava/lang/Class;)Ljava/lang/Object;': (self, [clazz], vm) => vm.getSystemServiceByClass?.(clazz) ?? null,
-        'getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;': (self, [name], vm) => {
-          const prefs = vm.allocateRawObject('Landroid/content/SharedPreferences;');
-          prefs.$peer = { name: jsString(name) };
-          return prefs;
-        },
+        'getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;': (self, [name], vm) =>
+          sharedPreferencesFor(vm, jsString(name), prefsFileFor(vm, jsString(name))),
         'getFilesDir()Ljava/io/File;': (self, _args, vm) => vm.makeFile('/data/user/0/' + (vm.packageName || 'app') + '/files'),
         'getCacheDir()Ljava/io/File;': (self, _args, vm) => vm.makeFile('/data/user/0/' + (vm.packageName || 'app') + '/cache'),
         'getDir(Ljava/lang/String;I)Ljava/io/File;': (self, [name], vm) =>
@@ -3900,7 +4145,7 @@ export function buildFrameworkDefinitions(vm) {
         'deleteSharedPreferences(Ljava/lang/String;)Z': () => false,
         'getPackageResourcePath()Ljava/lang/String;': (_self, _args, vm) => '/data/app/' + (vm.packageName || 'app') + '/base.apk',
         'getPackageCodePath()Ljava/lang/String;': (_self, _args, vm) => '/data/app/' + (vm.packageName || 'app') + '/base.apk',
-        'getOpPackageName()Ljava/lang/String;': (_self, _args, vm) => vm.packageName,
+        'getOpPackageName()Ljava/lang/String;': (self, _args, vm) => contextState(vm, self).packageName ?? vm.packageName,
         'getAttributionTag()Ljava/lang/String;': () => null,
         'getAttributionSource()Landroid/content/AttributionSource;': () => null,
         'getParams()Landroid/content/ContextParams;': () => null,
@@ -3912,7 +4157,8 @@ export function buildFrameworkDefinitions(vm) {
         'enforcePermission(Ljava/lang/String;IILjava/lang/String;)V': () => undefined,
         'enforceCallingPermission(Ljava/lang/String;Ljava/lang/String;)V': () => undefined,
         'enforceCallingOrSelfPermission(Ljava/lang/String;Ljava/lang/String;)V': () => undefined,
-        'checkUriPermission(Landroid/net/Uri;III)I': () => 0,
+        'checkUriPermission(Landroid/net/Uri;III)I': (self, [uri, pid, uid], vm) =>
+          contextCheckUriPermission(vm, self, uri, pid, uid),
         'checkUriPermission(Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;III)I': () => 0,
         'checkCallingUriPermission(Landroid/net/Uri;I)I': () => 0,
         'checkCallingOrSelfUriPermission(Landroid/net/Uri;I)I': () => 0,
@@ -3928,45 +4174,166 @@ export function buildFrameworkDefinitions(vm) {
           const size = Array.isArray(list?.$peer?.items) ? list.$peer.items.length : 0;
           return vm.newArray('[I', size, new Array(size).fill(0));
         },
-        'grantUriPermission(Ljava/lang/String;Landroid/net/Uri;I)V': () => undefined,
-        'revokeUriPermission(Landroid/net/Uri;I)V': () => undefined,
-        'revokeUriPermission(Ljava/lang/String;Landroid/net/Uri;I)V': () => undefined,
+        'grantUriPermission(Ljava/lang/String;Landroid/net/Uri;I)V': (self, [targetPkg, uri, mode], vm) => {
+          if (!vm.$uriGrants) vm.$uriGrants = new Set();
+          vm.$uriGrants.add(`${jsString(targetPkg)}:${jsString(uri)}`);
+        },
+        'revokeUriPermission(Landroid/net/Uri;I)V': (self, [uri], vm) => {
+          for (const key of [...(vm.$uriGrants ?? [])]) {
+            if (key.endsWith(`:${jsString(uri)}`)) vm.$uriGrants.delete(key);
+          }
+        },
+        'revokeUriPermission(Ljava/lang/String;Landroid/net/Uri;I)V': (self, [targetPkg, uri], vm) => {
+          vm.$uriGrants?.delete(`${jsString(targetPkg)}:${jsString(uri)}`);
+        },
         'enforceUriPermission(Landroid/net/Uri;IIILjava/lang/String;)V': () => undefined,
         'enforceUriPermission(Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;IIILjava/lang/String;)V': () => undefined,
         'enforceCallingUriPermission(Landroid/net/Uri;ILjava/lang/String;)V': () => undefined,
         'enforceCallingOrSelfUriPermission(Landroid/net/Uri;ILjava/lang/String;)V': () => undefined,
-        'sendBroadcast(Landroid/content/Intent;)V': () => undefined,
-        'sendBroadcast(Landroid/content/Intent;Ljava/lang/String;)V': () => undefined,
-        'sendBroadcastWithMultiplePermissions(Landroid/content/Intent;[Ljava/lang/String;)V': () => undefined,
-        'sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;)V': () => undefined,
-        'sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': () => undefined,
-        'sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': () => undefined,
-        'sendBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)V': () => undefined,
-        'sendBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;)V': () => undefined,
-        'sendOrderedBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': () => undefined,
-        'sendStickyBroadcast(Landroid/content/Intent;)V': () => undefined,
-        'sendStickyBroadcast(Landroid/content/Intent;Landroid/os/Bundle;)V': () => undefined,
-        'sendStickyOrderedBroadcast(Landroid/content/Intent;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': () => undefined,
-        'sendStickyBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)V': () => undefined,
-        'sendStickyOrderedBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': () => undefined,
-        'removeStickyBroadcast(Landroid/content/Intent;)V': () => undefined,
-        'removeStickyBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)V': () => undefined,
-        'registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;Ljava/lang/String;Landroid/os/Handler;I)Landroid/content/Intent;': () => null,
-        'unregisterReceiver(Landroid/content/BroadcastReceiver;)V': () => undefined,
-        'startActivities([Landroid/content/Intent;)V': () => undefined,
-        'startActivities([Landroid/content/Intent;Landroid/os/Bundle;)V': () => undefined,
+        'sendBroadcast(Landroid/content/Intent;)V': (self, [intent], vm) => dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcast(Landroid/content/Intent;Ljava/lang/String;)V': (self, [intent], vm) => dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcast(Landroid/content/Intent;Ljava/lang/String;Landroid/os/Bundle;)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcast(Landroid/content/Intent;Ljava/lang/String;I)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcastWithMultiplePermissions(Landroid/content/Intent;[Ljava/lang/String;)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcastMultiplePermissions(Landroid/content/Intent;[Ljava/lang/String;)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcastMultiplePermissions(Landroid/content/Intent;[Ljava/lang/String;[Ljava/lang/String;)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcastMultiplePermissions(Landroid/content/Intent;[Ljava/lang/String;Landroid/os/Bundle;)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcastAsUserMultiplePermissions(Landroid/content/Intent;Landroid/os/UserHandle;[Ljava/lang/String;)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true }),
+        'sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': (self, [intent, , resultReceiver], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver }),
+        'sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': (self, [intent, , , resultReceiver], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver }),
+        'sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;Landroid/os/Bundle;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': (self, [intent, , , resultReceiver], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver }),
+        'sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;ILandroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': (self, [intent, , , resultReceiver], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver }),
+        'sendOrderedBroadcast(Landroid/content/Intent;ILjava/lang/String;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;Ljava/lang/String;Landroid/os/Bundle;Landroid/os/Bundle;)V': (self, [intent, , , , resultReceiver], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver }),
+        'sendBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;Landroid/os/Bundle;)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;I)V': (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {}),
+        'sendOrderedBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': (self, [intent, , , resultReceiver], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver }),
+        'sendOrderedBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;ILandroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': (self, [intent, , , , resultReceiver], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver }),
+        'sendOrderedBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;ILandroid/os/Bundle;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': (self, [intent, , , , , resultReceiver], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver }),
+        'sendStickyBroadcast(Landroid/content/Intent;)V': (self, [intent], vm) => sendStickyBroadcast(vm, self, intent),
+        'sendStickyBroadcast(Landroid/content/Intent;Landroid/os/Bundle;)V': (self, [intent], vm) => sendStickyBroadcast(vm, self, intent),
+        'sendStickyBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)V': (self, [intent], vm) =>
+          sendStickyBroadcast(vm, self, intent),
+        'sendStickyBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Landroid/os/Bundle;)V': (self, [intent], vm) =>
+          sendStickyBroadcast(vm, self, intent),
+        'sendStickyOrderedBroadcast(Landroid/content/Intent;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': (self, [intent, resultReceiver], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver }),
+        'sendStickyOrderedBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': (self, [intent, , resultReceiver], vm) =>
+          dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver }),
+        'removeStickyBroadcast(Landroid/content/Intent;)V': (self, [intent], vm) => removeStickyBroadcast(vm, intent),
+        'removeStickyBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)V': (self, [intent], vm) =>
+          removeStickyBroadcast(vm, intent),
+        'registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;Ljava/lang/String;Landroid/os/Handler;I)Landroid/content/Intent;': (self, [receiver, filter], vm) =>
+          registerReceiverWithSticky(vm, self, receiver, filter),
+        'registerReceiverForAllUsers(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;Ljava/lang/String;Landroid/os/Handler;)Landroid/content/Intent;': (self, [receiver, filter], vm) =>
+          registerReceiverWithSticky(vm, self, receiver, filter),
+        'registerReceiverAsUser(Landroid/content/BroadcastReceiver;Landroid/os/UserHandle;Landroid/content/IntentFilter;Ljava/lang/String;Landroid/os/Handler;)Landroid/content/Intent;': (self, [receiver, , filter], vm) =>
+          registerReceiverWithSticky(vm, self, receiver, filter),
+        'unregisterReceiver(Landroid/content/BroadcastReceiver;)V': (self, [receiver], vm) => {
+          unregisterContextReceiver(vm, receiver);
+        },
+        'startActivities([Landroid/content/Intent;)V': (self, [intents], vm) => {
+          for (const intent of intents?.$data ?? []) vm.startActivity(intent, null);
+        },
+        'startActivities([Landroid/content/Intent;Landroid/os/Bundle;)V': (self, [intents], vm) => {
+          for (const intent of intents?.$data ?? []) vm.startActivity(intent, null);
+        },
         'startIntentSender(Landroid/content/IntentSender;Landroid/content/Intent;III)V': () => undefined,
         'startIntentSender(Landroid/content/IntentSender;Landroid/content/Intent;IIILandroid/os/Bundle;)V': () => undefined,
-        'startService(Landroid/content/Intent;)Landroid/content/ComponentName;': () => null,
-        'startForegroundService(Landroid/content/Intent;)Landroid/content/ComponentName;': () => null,
-        'stopService(Landroid/content/Intent;)Z': () => false,
-        'bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z': () => false,
-        'bindService(Landroid/content/Intent;ILjava/util/concurrent/Executor;Landroid/content/ServiceConnection;)Z': () => false,
-        'bindIsolatedService(Landroid/content/Intent;ILjava/lang/String;Ljava/util/concurrent/Executor;Landroid/content/ServiceConnection;)Z': () => false,
-        'bindServiceAsUser(Landroid/content/Intent;Landroid/content/ServiceConnection;ILandroid/os/UserHandle;)Z': () => false,
-        'updateServiceGroup(Landroid/content/ServiceConnection;II)V': () => undefined,
-        'unbindService(Landroid/content/ServiceConnection;)V': () => undefined,
-        'startInstrumentation(Landroid/content/ComponentName;Ljava/lang/String;Landroid/os/Bundle;)Z': () => false,
+        'startService(Landroid/content/Intent;)Landroid/content/ComponentName;': (self, [intent], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!vm.$startedServices) vm.$startedServices = new Map();
+          if (component) vm.$startedServices.set(`${component.$peer.pkg}/${component.$peer.cls}`, { intent, component });
+          return component;
+        },
+        'startForegroundService(Landroid/content/Intent;)Landroid/content/ComponentName;': (self, [intent], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!vm.$startedServices) vm.$startedServices = new Map();
+          if (component) {
+            vm.$startedServices.set(`${component.$peer.pkg}/${component.$peer.cls}`, { intent, component, foreground: true });
+          }
+          return component;
+        },
+        'stopService(Landroid/content/Intent;)Z': (self, [intent], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!component || !vm.$startedServices) return false;
+          return vm.$startedServices.delete(`${component.$peer.pkg}/${component.$peer.cls}`);
+        },
+        'bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z': (self, [intent, connection, flags], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!component) return false;
+          if (!vm.$boundServices) vm.$boundServices = new Map();
+          vm.$boundServices.set(connection, { intent, component, flags: flags | 0 });
+          const dispatcher = serviceConnectionObject(vm, connection, null, flags);
+          const binder = vm.allocateRawObject('Landroid/os/IBinder;');
+          binder.$peer = { vm, descriptor: `${component.$peer.pkg}/${component.$peer.cls}` };
+          try {
+            vm.invokeInterface(dispatcher, 'onServiceConnected',
+              '(Landroid/content/ComponentName;Landroid/os/IBinder;)V', [component, binder]);
+          } catch (_) {
+            // 连接回调异常不影响绑定结果。
+          }
+          return true;
+        },
+        'bindService(Landroid/content/Intent;ILjava/util/concurrent/Executor;Landroid/content/ServiceConnection;)Z': (self, [intent, flags, , connection], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!component) return false;
+          if (!vm.$boundServices) vm.$boundServices = new Map();
+          vm.$boundServices.set(connection, { intent, component, flags: flags | 0 });
+          return true;
+        },
+        'bindIsolatedService(Landroid/content/Intent;ILjava/lang/String;Ljava/util/concurrent/Executor;Landroid/content/ServiceConnection;)Z': (self, [intent, flags, , , connection], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!component) return false;
+          if (!vm.$boundServices) vm.$boundServices = new Map();
+          vm.$boundServices.set(connection, { intent, component, flags: flags | 0 });
+          return true;
+        },
+        'bindServiceAsUser(Landroid/content/Intent;Landroid/content/ServiceConnection;ILandroid/os/UserHandle;)Z': (self, [intent, connection, flags], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!component) return false;
+          if (!vm.$boundServices) vm.$boundServices = new Map();
+          vm.$boundServices.set(connection, { intent, component, flags: flags | 0 });
+          return true;
+        },
+        'updateServiceGroup(Landroid/content/ServiceConnection;II)V': (self, [connection, group, importance], vm) => {
+          if (!vm.$boundServices) return;
+          const entry = vm.$boundServices.get(connection);
+          if (entry) entry.group = { group: group | 0, importance: importance | 0 };
+        },
+        'unbindService(Landroid/content/ServiceConnection;)V': (self, [connection], vm) => {
+          const entry = vm.$boundServices?.get(connection);
+          if (!entry) return;
+          vm.$boundServices.delete(connection);
+          try {
+            vm.invokeInterface(connection, 'onServiceDisconnected', '(Landroid/content/ComponentName;)V', [entry.component]);
+          } catch (_) {
+            // 解绑回调异常不外抛。
+          }
+        },
+        'startInstrumentation(Landroid/content/ComponentName;Ljava/lang/String;Landroid/os/Bundle;)Z': (self, [component]) => !!component,
         'getWallpaper()Landroid/graphics/drawable/Drawable;': () => null,
         'peekWallpaper()Landroid/graphics/drawable/Drawable;': () => null,
         'getWallpaperDesiredMinimumWidth()I': () => 0,
@@ -3985,7 +4352,7 @@ export function buildFrameworkDefinitions(vm) {
         'createDeviceProtectedStorageContext()Landroid/content/Context;': (self) => self.contextObject || self,
         'isDeviceProtectedStorage()Z': () => false,
         'isUiContext()Z': () => true,
-        'getDisplay()Landroid/view/Display;': () => null,
+        'getDisplay()Landroid/view/Display;': (self, _args, vm) => vm.displayObject(),
         'getClassLoader()Ljava/lang/ClassLoader;': (self, _args, vm) => {
           if (!vm.classLoaderObject) vm.classLoaderObject = vm.allocateRawObject('Ljava/lang/ClassLoader;');
           return vm.classLoaderObject;
@@ -4012,6 +4379,8 @@ export function buildFrameworkDefinitions(vm) {
         },
         'getTheme()Landroid/content/res/Resources$Theme;': (self, _args, vm) => getThemeObject(vm),
         'setTheme(I)V': (self, [styleId], vm) => {
+          const state = contextState(vm, self);
+          state.themeResId = styleId >>> 0;
           if (typeof styleId === 'number' && styleId) loadThemeFromStyleId(vm, styleId >>> 0);
         },
         'setTheme(Landroid/content/res/Resources$Theme;)V': () => undefined,
@@ -4020,11 +4389,391 @@ export function buildFrameworkDefinitions(vm) {
         'obtainStyledAttributes(Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;': (self, [set, attrs], vm) => createTypedArray(vm, attrs, 0, set),
         'obtainStyledAttributes(Landroid/util/AttributeSet;[III)Landroid/content/res/TypedArray;': (self, [set, attrs, defStyleAttr, defStyleRes], vm) => createTypedArray(vm, attrs, defStyleRes >>> 0, set, defStyleAttr),
         'obtainStyledAttributes([IIII)Landroid/content/res/TypedArray;': (self, [attrs], vm) => createTypedArray(vm, attrs),
+
+        // —— 隐藏 Context API：执行器 / 主题 / 偏好文件 / 特性 ——
+        'getMainExecutor()Ljava/util/concurrent/Executor;': (self, _args, vm) => mainExecutorObject(vm),
+        'getNextAutofillId()I': (self, _args, vm) => {
+          const state = contextState(vm, self);
+          state.nextAutofillId = (state.nextAutofillId | 0) + 1;
+          return state.nextAutofillId;
+        },
+        'getThemeResId()I': (self, _args, vm) => contextState(vm, self).themeResId | 0,
+        'getBasePackageName()Ljava/lang/String;': (self, _args, vm) =>
+          contextState(vm, self).packageName ?? vm.packageName,
+        'getFeatureId()Ljava/lang/String;': (self, _args, vm) => contextState(vm, self).featureId ?? null,
+        'getSharedPrefsFile(Ljava/lang/String;)Ljava/io/File;': (self, [name], vm) =>
+          vm.makeFile(prefsFileFor(vm, jsString(name))),
+        'getSharedPreferences(Ljava/io/File;I)Landroid/content/SharedPreferences;': (self, [file], vm) => {
+          const path = file?.$peer?.path ?? file?.path ?? '';
+          const base = String(path).split('/').pop() || 'default';
+          return sharedPreferencesFor(vm, base.replace(/\.xml$/, ''), path);
+        },
+        'reloadSharedPreferences()V': (self, _args, vm) => {
+          for (const name of vm.$sharedPrefsPaths?.keys() ?? []) reloadSharedPreferencesFor(vm, name);
+        },
+        'getSharedPreferencesPath(Ljava/lang/String;)Ljava/io/File;': (self, [name], vm) =>
+          vm.makeFile(prefsFileFor(vm, jsString(name))),
+        'getCrateDir(Ljava/lang/String;)Ljava/io/File;': (self, [name], vm) =>
+          vm.makeFile(dataDir(vm) + '/crate/' + jsString(name)),
+        'getPreloadsFileCache()Ljava/io/File;': (self, _args, vm) => vm.makeFile(preloadsFileCacheFor(vm)),
+
+        // —— 隐藏 Context API：跨用户启动 ——
+        'startActivityAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)V': (self, [intent], vm) => {
+          vm.startActivity(intent, null);
+        },
+        'startActivityAsUser(Landroid/content/Intent;Landroid/os/Bundle;Landroid/os/UserHandle;)V': (self, [intent], vm) => {
+          vm.startActivity(intent, null);
+        },
+        'startActivityForResult(Ljava/lang/String;Landroid/content/Intent;ILandroid/os/Bundle;)V': (self, [who, intent], vm) => {
+          vm.startActivity(intent, null);
+        },
+        'canStartActivityForResult()Z': () => 1,
+        'startActivitiesAsUser([Landroid/content/Intent;Landroid/os/Bundle;Landroid/os/UserHandle;)I': (self, [intents], vm) => {
+          for (const intent of intents?.$data ?? []) vm.startActivity(intent, null);
+          return 0;
+        },
+
+        // —— 隐藏 Context API：服务（记录真实组件与绑定关系） ——
+        'startServiceAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)Landroid/content/ComponentName;': (self, [intent], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (component) {
+            if (!vm.$startedServices) vm.$startedServices = new Map();
+            vm.$startedServices.set(`${component.$peer.pkg}/${component.$peer.cls}`, { intent, component });
+          }
+          return component;
+        },
+        'startForegroundServiceAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)Landroid/content/ComponentName;': (self, [intent], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (component) {
+            if (!vm.$startedServices) vm.$startedServices = new Map();
+            vm.$startedServices.set(`${component.$peer.pkg}/${component.$peer.cls}`, { intent, component, foreground: true });
+          }
+          return component;
+        },
+        'stopServiceAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)Z': (self, [intent], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!component || !vm.$startedServices) return false;
+          return vm.$startedServices.delete(`${component.$peer.pkg}/${component.$peer.cls}`);
+        },
+        'bindServiceAsUser(Landroid/content/Intent;Landroid/content/ServiceConnection;ILandroid/os/Handler;Landroid/os/UserHandle;)Z': (self, [intent, connection, flags], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!component) return false;
+          if (!vm.$boundServices) vm.$boundServices = new Map();
+          vm.$boundServices.set(connection, { intent, component, flags: flags | 0 });
+          return true;
+        },
+
+        // —— 隐藏 Context API：权限与跨用户上下文 ——
+        'checkPermission(Ljava/lang/String;IILandroid/os/IBinder;)I': (self, [permission], vm) =>
+          contextCheckPermission(vm, permission),
+        'checkUriPermission(Landroid/net/Uri;IIILandroid/os/IBinder;)I': (self, [uri, , , uid], vm) =>
+          contextCheckUriPermission(vm, self, uri, 0, uid),
+        'createPackageContextAsUser(Ljava/lang/String;ILandroid/os/UserHandle;)Landroid/content/Context;': (self, [name, , user], vm) => {
+          const id = user?.$peer?.id ?? user?.id ?? 0;
+          return deriveContext(vm, self, { packageName: jsString(name), userId: id | 0 });
+        },
+        'createContextAsUser(Landroid/os/UserHandle;I)Landroid/content/Context;': (self, [user], vm) => {
+          const id = user?.$peer?.id ?? user?.id ?? 0;
+          return deriveContext(vm, self, { userId: id | 0 });
+        },
+        'createApplicationContext(Landroid/content/pm/ApplicationInfo;I)Landroid/content/Context;': (self, _args, vm) =>
+          deriveContext(vm, self, {}),
+        'getUser()Landroid/os/UserHandle;': (self, _args, vm) =>
+          userHandleObjectOf(vm, contextState(vm, self).userId | 0),
+        'getUserId()I': (self, _args, vm) => contextState(vm, self).userId | 0,
+        'createFeatureContext(Ljava/lang/String;)Landroid/content/Context;': (self, [featureId], vm) =>
+          deriveContext(vm, self, { featureId: jsString(featureId) }),
+        'createCredentialProtectedStorageContext()Landroid/content/Context;': (self, _args, vm) =>
+          deriveContext(vm, self, { storage: 'credential' }),
+        'createTokenContext(Landroid/os/IBinder;Landroid/view/Display;)Landroid/content/Context;': (self, [token, display], vm) =>
+          deriveContext(vm, self, {
+            activityToken: token ?? null,
+            windowContextToken: token ?? null,
+            displayId: display?.$peer?.displayId ?? contextState(vm, self).displayId,
+          }),
+
+        // —— 隐藏 Context API：显示 / 存储 / 令牌 / 自动填充 ——
+        'getDisplayAdjustments(I)Landroid/view/DisplayAdjustments;': (self, [displayId], vm) =>
+          displayAdjustmentsObject(vm, displayId),
+        'getDisplayNoVerify()Landroid/view/Display;': (self, _args, vm) => vm.displayObject(),
+        'getDisplayId()I': (self, _args, vm) => contextState(vm, self).displayId | 0,
+        'updateDisplay(I)V': (self, [displayId], vm) => {
+          contextState(vm, self).displayId = displayId | 0;
+        },
+        'isCredentialProtectedStorage()Z': (self, _args, vm) =>
+          contextState(vm, self).storage === 'credential' ? 1 : 0,
+        'canLoadUnsafeResources()Z': (self, _args, vm) => (contextState(vm, self).unsafeResources ? 1 : 0),
+        'getActivityToken()Landroid/os/IBinder;': (self, _args, vm) => contextState(vm, self).activityToken ?? null,
+        'getWindowContextToken()Landroid/os/IBinder;': (self, _args, vm) =>
+          contextState(vm, self).windowContextToken ?? null,
+        'getServiceDispatcher(Landroid/content/ServiceConnection;Landroid/os/Handler;I)Landroid/app/IServiceConnection;': (self, [connection, handler, flags], vm) =>
+          serviceConnectionObject(vm, connection, handler, flags),
+        'getIApplicationThread()Landroid/app/IApplicationThread;': (self, _args, vm) => applicationThreadObject(vm),
+        'getMainThreadHandler()Landroid/os/Handler;': (self, _args, vm) => mainThreadHandlerObject(vm),
+        'getAutofillClient()Landroid/view/autofill/AutofillManager$AutofillClient;': (self, _args, vm) =>
+          contextState(vm, self).autofillClient ?? null,
+        'getAutofillOptions()Landroid/content/AutofillOptions;': (self, _args, vm) =>
+          contextState(vm, self).autofillOptions ?? null,
+        'getContentCaptureOptions()Landroid/content/ContentCaptureOptions;': (self, _args, vm) =>
+          contentCaptureOptionsObject(vm, contextState(vm, self).contentCaptureOptions),
+        'getContentCaptureClient()Landroid/view/contentcapture/ContentCaptureManager$ContentCaptureClient;': (self, _args, vm) =>
+          contextState(vm, self).contentCaptureClient ?? null,
+        'setAutofillClient(Landroid/view/autofill/AutofillManager$AutofillClient;)V': (self, [client], vm) => {
+          contextState(vm, self).autofillClient = client ?? null;
+        },
+        'setAutofillOptions(Landroid/content/AutofillOptions;)V': (self, [options], vm) => {
+          contextState(vm, self).autofillOptions = options ?? null;
+        },
+        'setContentCaptureOptions(Landroid/content/ContentCaptureOptions;)V': (self, [options], vm) => {
+          contextState(vm, self).contentCaptureOptions = options ?? null;
+        },
+        'isAutofillCompatibilityEnabled()Z': (self, _args, vm) =>
+          (contextState(vm, self).autofillCompatibility ? 1 : 0),
+        'isConfigurationContext()Z': (self, _args, vm) =>
+          (contextState(vm, self).isConfigurationContext ? 1 : 0),
+        'assertRuntimeOverlayThemable()V': (self, _args, vm) => {
+          if (!getThemeObject(vm)) throw new Error('Context 主题不可用于运行时覆盖');
+        },
+        'destroy()V': (self, _args, vm) => {
+          const state = contextState(vm, self);
+          state.destroyed = true;
+          self.contentResolver = null;
+          const list = contextReceivers(vm);
+          for (let index = list.length - 1; index >= 0; index--) {
+            if (list[index].context === self) list.splice(index, 1);
+          }
+        },
+      },
+      staticMethods: {
+        'getToken(Landroid/content/Context;)Landroid/os/IBinder;': (_self, [context], vm) =>
+          contextState(vm, context).activityToken ?? null,
       },
     })
   );
 
-  defs.push(nativeDef('Landroid/content/ContextWrapper;', { super: 'Landroid/content/Context;' }));
+  defs.push(nativeDef('Landroid/content/ContextWrapper;', {
+    super: 'Landroid/content/Context;',
+    ctor: class ContextWrapperPeer {
+      constructor(vm, base) {
+        this.vm = vm;
+        this.base = base ?? null;
+      }
+    },
+    methods: {
+      '<init>(Landroid/content/Context;)V': (self, [base]) => { self.base = base ?? null; },
+      'attachBaseContext(Landroid/content/Context;)V': (self, [base]) => {
+        if (self.base) throw new Error('Base context already set');
+        self.base = base ?? null;
+      },
+      'getBaseContext()Landroid/content/Context;': (self) => self.base ?? self,
+      'getMainExecutor()Ljava/util/concurrent/Executor;': contextDelegates(
+        'getMainExecutor', '()Ljava/util/concurrent/Executor;', (_self, _args, vm) => mainExecutorObject(vm)),
+      'getThemeResId()I': contextDelegates('getThemeResId', '()I', () => 0),
+      'getBasePackageName()Ljava/lang/String;': contextDelegates(
+        'getBasePackageName', '()Ljava/lang/String;', (_self, _args, vm) => vm.packageName),
+      'getSharedPreferences(Ljava/io/File;I)Landroid/content/SharedPreferences;': contextDelegates(
+        'getSharedPreferences', '(Ljava/io/File;I)Landroid/content/SharedPreferences;', (self, [file], vm) => {
+          const path = file?.$peer?.path ?? file?.path ?? '';
+          const base = String(path).split('/').pop() || 'default';
+          return sharedPreferencesFor(vm, base.replace(/\.xml$/, ''), path);
+        }),
+      'reloadSharedPreferences()V': contextDelegates('reloadSharedPreferences', '()V', (_self, _args, vm) => {
+        for (const name of vm.$sharedPrefsPaths?.keys() ?? []) reloadSharedPreferencesFor(vm, name);
+      }),
+      'getSharedPreferencesPath(Ljava/lang/String;)Ljava/io/File;': contextDelegates(
+        'getSharedPreferencesPath', '(Ljava/lang/String;)Ljava/io/File;', (self, [name], vm) =>
+          vm.makeFile(prefsFileFor(vm, jsString(name)))),
+      'getCrateDir(Ljava/lang/String;)Ljava/io/File;': contextDelegates(
+        'getCrateDir', '(Ljava/lang/String;)Ljava/io/File;', (self, [name], vm) =>
+          vm.makeFile(dataDir(vm) + '/crate/' + jsString(name))),
+      'getPreloadsFileCache()Ljava/io/File;': contextDelegates(
+        'getPreloadsFileCache', '()Ljava/io/File;', (self, _args, vm) => vm.makeFile(preloadsFileCacheFor(vm))),
+      'startActivityAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)V': contextDelegates(
+        'startActivityAsUser', '(Landroid/content/Intent;Landroid/os/UserHandle;)V', (self, [intent], vm) => {
+          vm.startActivity(intent, null);
+        }),
+      'startActivityAsUser(Landroid/content/Intent;Landroid/os/Bundle;Landroid/os/UserHandle;)V': contextDelegates(
+        'startActivityAsUser', '(Landroid/content/Intent;Landroid/os/Bundle;Landroid/os/UserHandle;)V', (self, [intent], vm) => {
+          vm.startActivity(intent, null);
+        }),
+      'startActivityForResult(Ljava/lang/String;Landroid/content/Intent;ILandroid/os/Bundle;)V': contextDelegates(
+        'startActivityForResult', '(Ljava/lang/String;Landroid/content/Intent;ILandroid/os/Bundle;)V', (self, [who, intent], vm) => {
+          vm.startActivity(intent, null);
+        }),
+      'canStartActivityForResult()Z': contextDelegates('canStartActivityForResult', '()Z', () => 1),
+      'startActivitiesAsUser([Landroid/content/Intent;Landroid/os/Bundle;Landroid/os/UserHandle;)I': contextDelegates(
+        'startActivitiesAsUser', '([Landroid/content/Intent;Landroid/os/Bundle;Landroid/os/UserHandle;)I', (self, [intents], vm) => {
+          for (const intent of intents?.$data ?? []) vm.startActivity(intent, null);
+          return 0;
+        }),
+      'sendBroadcastMultiplePermissions(Landroid/content/Intent;[Ljava/lang/String;)V': contextDelegates(
+        'sendBroadcastMultiplePermissions', '(Landroid/content/Intent;[Ljava/lang/String;)V', (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {})),
+      'sendBroadcastMultiplePermissions(Landroid/content/Intent;[Ljava/lang/String;[Ljava/lang/String;)V': contextDelegates(
+        'sendBroadcastMultiplePermissions', '(Landroid/content/Intent;[Ljava/lang/String;[Ljava/lang/String;)V', (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {})),
+      'sendBroadcastMultiplePermissions(Landroid/content/Intent;[Ljava/lang/String;Landroid/os/Bundle;)V': contextDelegates(
+        'sendBroadcastMultiplePermissions', '(Landroid/content/Intent;[Ljava/lang/String;Landroid/os/Bundle;)V', (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {})),
+      'sendBroadcastAsUserMultiplePermissions(Landroid/content/Intent;Landroid/os/UserHandle;[Ljava/lang/String;)V': contextDelegates(
+        'sendBroadcastAsUserMultiplePermissions', '(Landroid/content/Intent;Landroid/os/UserHandle;[Ljava/lang/String;)V', (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {})),
+      'sendBroadcast(Landroid/content/Intent;Ljava/lang/String;Landroid/os/Bundle;)V': contextDelegates(
+        'sendBroadcast', '(Landroid/content/Intent;Ljava/lang/String;Landroid/os/Bundle;)V', (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {})),
+      'sendBroadcast(Landroid/content/Intent;Ljava/lang/String;I)V': contextDelegates(
+        'sendBroadcast', '(Landroid/content/Intent;Ljava/lang/String;I)V', (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {})),
+      'sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;Landroid/os/Bundle;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': contextDelegates(
+        'sendOrderedBroadcast', '(Landroid/content/Intent;Ljava/lang/String;Landroid/os/Bundle;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V',
+        (self, [intent, , , resultReceiver], vm) => dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver })),
+      'sendOrderedBroadcast(Landroid/content/Intent;Ljava/lang/String;ILandroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': contextDelegates(
+        'sendOrderedBroadcast', '(Landroid/content/Intent;Ljava/lang/String;ILandroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V',
+        (self, [intent, , , resultReceiver], vm) => dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver })),
+      'sendOrderedBroadcast(Landroid/content/Intent;ILjava/lang/String;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;Ljava/lang/String;Landroid/os/Bundle;Landroid/os/Bundle;)V': contextDelegates(
+        'sendOrderedBroadcast', '(Landroid/content/Intent;ILjava/lang/String;Ljava/lang/String;Landroid/content/BroadcastReceiver;Landroid/os/Handler;Ljava/lang/String;Landroid/os/Bundle;Landroid/os/Bundle;)V',
+        (self, [intent, , , , resultReceiver], vm) => dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver })),
+      'sendBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;Landroid/os/Bundle;)V': contextDelegates(
+        'sendBroadcastAsUser', '(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;Landroid/os/Bundle;)V', (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {})),
+      'sendBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;I)V': contextDelegates(
+        'sendBroadcastAsUser', '(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;I)V', (self, [intent], vm) =>
+          dispatchBroadcast(vm, self, intent, {})),
+      'sendOrderedBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;ILandroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': contextDelegates(
+        'sendOrderedBroadcastAsUser', '(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;ILandroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V',
+        (self, [intent, , , , resultReceiver], vm) => dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver })),
+      'sendOrderedBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;ILandroid/os/Bundle;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V': contextDelegates(
+        'sendOrderedBroadcastAsUser', '(Landroid/content/Intent;Landroid/os/UserHandle;Ljava/lang/String;ILandroid/os/Bundle;Landroid/content/BroadcastReceiver;Landroid/os/Handler;ILjava/lang/String;Landroid/os/Bundle;)V',
+        (self, [intent, , , , , resultReceiver], vm) => dispatchBroadcast(vm, self, intent, { ordered: true, resultReceiver })),
+      'sendStickyBroadcastAsUser(Landroid/content/Intent;Landroid/os/UserHandle;Landroid/os/Bundle;)V': contextDelegates(
+        'sendStickyBroadcastAsUser', '(Landroid/content/Intent;Landroid/os/UserHandle;Landroid/os/Bundle;)V', (self, [intent], vm) =>
+          sendStickyBroadcast(vm, self, intent)),
+      'registerReceiverForAllUsers(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;Ljava/lang/String;Landroid/os/Handler;)Landroid/content/Intent;': contextDelegates(
+        'registerReceiverForAllUsers', '(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;Ljava/lang/String;Landroid/os/Handler;)Landroid/content/Intent;',
+        (self, [receiver, filter], vm) => registerReceiverWithSticky(vm, self, receiver, filter)),
+      'registerReceiverAsUser(Landroid/content/BroadcastReceiver;Landroid/os/UserHandle;Landroid/content/IntentFilter;Ljava/lang/String;Landroid/os/Handler;)Landroid/content/Intent;': contextDelegates(
+        'registerReceiverAsUser', '(Landroid/content/BroadcastReceiver;Landroid/os/UserHandle;Landroid/content/IntentFilter;Ljava/lang/String;Landroid/os/Handler;)Landroid/content/Intent;',
+        (self, [receiver, , filter], vm) => registerReceiverWithSticky(vm, self, receiver, filter)),
+      'startServiceAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)Landroid/content/ComponentName;': contextDelegates(
+        'startServiceAsUser', '(Landroid/content/Intent;Landroid/os/UserHandle;)Landroid/content/ComponentName;', (self, [intent], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (component) {
+            if (!vm.$startedServices) vm.$startedServices = new Map();
+            vm.$startedServices.set(`${component.$peer.pkg}/${component.$peer.cls}`, { intent, component });
+          }
+          return component;
+        }),
+      'startForegroundServiceAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)Landroid/content/ComponentName;': contextDelegates(
+        'startForegroundServiceAsUser', '(Landroid/content/Intent;Landroid/os/UserHandle;)Landroid/content/ComponentName;', (self, [intent], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (component) {
+            if (!vm.$startedServices) vm.$startedServices = new Map();
+            vm.$startedServices.set(`${component.$peer.pkg}/${component.$peer.cls}`, { intent, component, foreground: true });
+          }
+          return component;
+        }),
+      'stopServiceAsUser(Landroid/content/Intent;Landroid/os/UserHandle;)Z': contextDelegates(
+        'stopServiceAsUser', '(Landroid/content/Intent;Landroid/os/UserHandle;)Z', (self, [intent], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!component || !vm.$startedServices) return false;
+          return vm.$startedServices.delete(`${component.$peer.pkg}/${component.$peer.cls}`);
+        }),
+      'bindServiceAsUser(Landroid/content/Intent;Landroid/content/ServiceConnection;ILandroid/os/Handler;Landroid/os/UserHandle;)Z': contextDelegates(
+        'bindServiceAsUser', '(Landroid/content/Intent;Landroid/content/ServiceConnection;ILandroid/os/Handler;Landroid/os/UserHandle;)Z', (self, [intent, connection, flags], vm) => {
+          const component = contextComponentName(vm, intent);
+          if (!component) return false;
+          if (!vm.$boundServices) vm.$boundServices = new Map();
+          vm.$boundServices.set(connection, { intent, component, flags: flags | 0 });
+          return true;
+        }),
+      'checkPermission(Ljava/lang/String;IILandroid/os/IBinder;)I': contextDelegates(
+        'checkPermission', '(Ljava/lang/String;IILandroid/os/IBinder;)I', (self, [permission], vm) =>
+          contextCheckPermission(vm, permission)),
+      'checkUriPermission(Landroid/net/Uri;IIILandroid/os/IBinder;)I': contextDelegates(
+        'checkUriPermission', '(Landroid/net/Uri;IIILandroid/os/IBinder;)I', (self, [uri, pid, , uid], vm) =>
+          contextCheckUriPermission(vm, self, uri, pid, uid)),
+      'createPackageContextAsUser(Ljava/lang/String;ILandroid/os/UserHandle;)Landroid/content/Context;': contextDelegates(
+        'createPackageContextAsUser', '(Ljava/lang/String;ILandroid/os/UserHandle;)Landroid/content/Context;', (self, [name, , user], vm) => {
+          const id = user?.$peer?.id ?? user?.id ?? 0;
+          return deriveContext(vm, self, { packageName: jsString(name), userId: id | 0 });
+        }),
+      'createContextAsUser(Landroid/os/UserHandle;I)Landroid/content/Context;': contextDelegates(
+        'createContextAsUser', '(Landroid/os/UserHandle;I)Landroid/content/Context;', (self, [user], vm) => {
+          const id = user?.$peer?.id ?? user?.id ?? 0;
+          return deriveContext(vm, self, { userId: id | 0 });
+        }),
+      'createApplicationContext(Landroid/content/pm/ApplicationInfo;I)Landroid/content/Context;': contextDelegates(
+        'createApplicationContext', '(Landroid/content/pm/ApplicationInfo;I)Landroid/content/Context;', (self, _args, vm) =>
+          deriveContext(vm, self, {})),
+      'getUserId()I': contextDelegates('getUserId', '()I', (self, _args, vm) => contextState(vm, self).userId | 0),
+      'getUser()Landroid/os/UserHandle;': contextDelegates('getUser', '()Landroid/os/UserHandle;', (self, _args, vm) =>
+        userHandleObjectOf(vm, contextState(vm, self).userId | 0)),
+      'getDisplayAdjustments(I)Landroid/view/DisplayAdjustments;': contextDelegates(
+        'getDisplayAdjustments', '(I)Landroid/view/DisplayAdjustments;', (self, [displayId], vm) =>
+          displayAdjustmentsObject(vm, displayId)),
+      'getDisplayNoVerify()Landroid/view/Display;': contextDelegates(
+        'getDisplayNoVerify', '()Landroid/view/Display;', (self, _args, vm) => vm.displayObject()),
+      'getDisplayId()I': contextDelegates('getDisplayId', '()I', (self, _args, vm) => contextState(vm, self).displayId | 0),
+      'updateDisplay(I)V': contextDelegates('updateDisplay', '(I)V', (self, [displayId], vm) => {
+        contextState(vm, self).displayId = displayId | 0;
+      }),
+      'createCredentialProtectedStorageContext()Landroid/content/Context;': contextDelegates(
+        'createCredentialProtectedStorageContext', '()Landroid/content/Context;', (self, _args, vm) =>
+          deriveContext(vm, self, { storage: 'credential' })),
+      'createTokenContext(Landroid/os/IBinder;Landroid/view/Display;)Landroid/content/Context;': contextDelegates(
+        'createTokenContext', '(Landroid/os/IBinder;Landroid/view/Display;)Landroid/content/Context;', (self, [token, display], vm) =>
+          deriveContext(vm, self, {
+            activityToken: token ?? null,
+            windowContextToken: token ?? null,
+            displayId: display?.$peer?.displayId ?? contextState(vm, self).displayId,
+          })),
+      'isCredentialProtectedStorage()Z': contextDelegates('isCredentialProtectedStorage', '()Z',
+        (self, _args, vm) => (contextState(vm, self).storage === 'credential' ? 1 : 0)),
+      'canLoadUnsafeResources()Z': contextDelegates('canLoadUnsafeResources', '()Z',
+        (self, _args, vm) => (contextState(vm, self).unsafeResources ? 1 : 0)),
+      'getActivityToken()Landroid/os/IBinder;': contextDelegates('getActivityToken', '()Landroid/os/IBinder;',
+        (self, _args, vm) => contextState(vm, self).activityToken ?? null),
+      'getWindowContextToken()Landroid/os/IBinder;': contextDelegates('getWindowContextToken', '()Landroid/os/IBinder;',
+        (self, _args, vm) => contextState(vm, self).windowContextToken ?? null),
+      'getServiceDispatcher(Landroid/content/ServiceConnection;Landroid/os/Handler;I)Landroid/app/IServiceConnection;': contextDelegates(
+        'getServiceDispatcher', '(Landroid/content/ServiceConnection;Landroid/os/Handler;I)Landroid/app/IServiceConnection;',
+        (self, [connection, handler, flags], vm) => serviceConnectionObject(vm, connection, handler, flags)),
+      'getIApplicationThread()Landroid/app/IApplicationThread;': contextDelegates(
+        'getIApplicationThread', '()Landroid/app/IApplicationThread;', (self, _args, vm) => applicationThreadObject(vm)),
+      'getMainThreadHandler()Landroid/os/Handler;': contextDelegates(
+        'getMainThreadHandler', '()Landroid/os/Handler;', (self, _args, vm) => mainThreadHandlerObject(vm)),
+      'getNextAutofillId()I': contextDelegates('getNextAutofillId', '()I', (self, _args, vm) => {
+        const state = contextState(vm, self);
+        state.nextAutofillId = (state.nextAutofillId | 0) + 1;
+        return state.nextAutofillId;
+      }),
+      'getAutofillClient()Landroid/view/autofill/AutofillManager$AutofillClient;': contextDelegates(
+        'getAutofillClient', '()Landroid/view/autofill/AutofillManager$AutofillClient;',
+        (self, _args, vm) => contextState(vm, self).autofillClient ?? null),
+      'setAutofillClient(Landroid/view/autofill/AutofillManager$AutofillClient;)V': (self, [client], vm) => {
+        contextState(vm, self).autofillClient = client ?? null;
+        const base = contextBaseOf(self);
+        if (base) contextState(vm, base).autofillClient = client ?? null;
+      },
+      'getAutofillOptions()Landroid/content/AutofillOptions;': contextDelegates(
+        'getAutofillOptions', '()Landroid/content/AutofillOptions;',
+        (self, _args, vm) => autofillOptionsObject(vm, contextState(vm, self).autofillOptions)),
+      'setAutofillOptions(Landroid/content/AutofillOptions;)V': (self, [options], vm) => {
+        contextState(vm, self).autofillOptions = options ?? null;
+        const base = contextBaseOf(self);
+        if (base) contextState(vm, base).autofillOptions = options ?? null;
+      },
+      'getContentCaptureOptions()Landroid/content/ContentCaptureOptions;': contextDelegates(
+        'getContentCaptureOptions', '()Landroid/content/ContentCaptureOptions;',
+        (self, _args, vm) => contentCaptureOptionsObject(vm, contextState(vm, self).contentCaptureOptions)),
+      'setContentCaptureOptions(Landroid/content/ContentCaptureOptions;)V': (self, [options], vm) => {
+        contextState(vm, self).contentCaptureOptions = options ?? null;
+        const base = contextBaseOf(self);
+        if (base) contextState(vm, base).contentCaptureOptions = options ?? null;
+      },
+      'isConfigurationContext()Z': (self, _args, vm) => (contextState(vm, self).isConfigurationContext ? 1 : 0),
+    },
+  }));
   defs.push(nativeDef('Landroid/content/ContextThemeWrapper;', {
     super: 'Landroid/content/ContextWrapper;',
     ctor: class ContextThemeWrapperPeer { constructor(vm, context) { this.vm = vm; this.base = context ?? null; this.theme = null; } },

@@ -175,6 +175,20 @@ npm run site
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
 
+### 本轮已完成（2026-11-29 第二十五轮：Context / ContextWrapper 隐藏 API 与真实上下文设施）
+
+按 `check-sdk` 缺失清单补全 `Context` 69 个、`ContextWrapper` 64 个方法（两者均 0 缺失），并把底层的偏好存储、广播、执行器与服务连接接到真实状态：
+
+1. **SharedPreferences 真正落盘**：新增 `sharedPreferencesFor / reloadSharedPreferencesFor / persistSharedPreferencesFor`，按 AOSP XML 格式读写 `/data/user/0/<pkg>/shared_prefs/<name>.xml`；`getSharedPreferences(String|File,int)`、`getSharedPrefsFile/getSharedPreferencesPath/reloadSharedPreferences` 共用同一份内存表与文件映射，`commit/apply` 写回磁盘并触发 `OnSharedPreferenceChangeListener.onSharedPreferenceChanged(SharedPreferences,String)`。
+2. **动态广播**：新增 `$contextReceivers` 注册表，`registerReceiver*` 真实登记并返回匹配的 sticky 广播（电池广播按真实字段构造）；`sendBroadcast*`、`sendOrderedBroadcast*`（含 `AsUser`、多权限变体）按 action/category 过滤派发，有序广播按 `IntentFilter` priority 排序并回调结果接收器；`unregisterReceiver` 真正移除；`send/removeStickyBroadcast*` 写入/删除 `$stickyBroadcasts`。
+3. **执行器与主线程**：`getMainExecutor` 返回真实 `Executor`（java-core 的 `Executor.execute` 走主线程 Handler，否则同步 `runRunnable`）；`getMainThreadHandler` 返回主线程 Handler 包装对象；`getIApplicationThread` 返回缓存的 `IApplicationThread` 代理。
+4. **服务连接**：新增 `android/app/IServiceConnection` 宿主实现，`getServiceDispatcher` 生成真实分发器；`startService/startForegroundService/stopService/bindService/bindIsolatedService/unbindService` 维护 `$startedServices`、`$boundServices`，绑定同步回调 `onServiceConnected(ComponentName,IBinder)`、解绑回调 `onServiceDisconnected`。
+5. **上下文状态**：`get/setThemeResId`、`updateDisplay/getDisplayId/getDisplayNoVerify/getDisplayAdjustments`、`getUserId/getUser`、`createFeatureContext`、`createCredentialProtectedStorageContext`、`createTokenContext/getToken`、`createContextAsUser/createPackageContextAsUser/createApplicationContext`、`getActivityToken/getWindowContextToken`、自动填充与内容捕获的 client/options 全部读写每上下文状态。
+6. **权限**：`checkPermission(String,int,int,IBinder)`、`checkUriPermission(Uri,...,IBinder)` 依据清单 `uses-permissions` 与 `$uriGrants` 判定；`grantUriPermission/revokeUriPermission` 维护授权集合。
+7. **ContextWrapper**：新增 peer 构造/`attachBaseContext`/`getBaseContext`，61 个委托方法优先调用真实 base（校验 base 是否实现该签名，避免把“未实现”当 null），缺失时走本地兜底；`destroy` 清理本上下文的动态接收器。
+8. **回归**：`tests/framework-state.mjs` 新增 Context 段落，覆盖偏好 XML 落盘与 reload、变更监听、广播优先级/有序结果/注销、执行器、服务启动与绑定回调、ContextWrapper 委托、上下文派生、显示/用户/令牌与自动填充状态。
+9. **覆盖率**：`check-sdk` 缺失 2759 → 2621（Context/ContextWrapper 均 0 缺失），方法覆盖 9963/12722 → 10102/12723；`docs:coverage` / `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部无异常。
+
 ### 本轮已完成（2026-11-29 第二十四轮：ActivityManager 隐藏 API 补全）
 
 按 `check-sdk` 缺失清单补全 `android.app.ActivityManager` 的 72 个隐藏方法（110 个方法键 0 缺失）：
