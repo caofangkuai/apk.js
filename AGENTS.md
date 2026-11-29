@@ -175,6 +175,20 @@ npm run site
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
 
+### 本轮已完成（2026-11-29 第二十六轮：PackageManager 隐藏 API 与包/权限状态）
+
+按 `check-sdk` 缺失清单补全 `android.content.pm.PackageManager` 的 144 个隐藏方法（0 缺失）：
+
+1. **包状态**：新增 `$packageManagerState`（安装/删除/隐藏/暂停集合、系统应用状态、更新可用、首选 Activity、Intent 验证、移动状态、缓存开关等）。`installExistingPackage*` 真实登记安装，`deletePackage(AsUser)` 移出安装集合并回调 `IPackageDeleteObserver.packageDeleted(pkg, DELETE_SUCCEEDED)`，`getInstalledPackagesAsUser/getInstalledApplicationsAsUser` 由当前包 + 安装集合派生。
+2. **运行时权限**：`grantRuntimePermission/revokeRuntimePermission(AsUser)` 维护每包授权集合，`getPermissionFlags/updatePermissionFlags` 维护标志位，`add/removeOnPermissionsChangeListener` 在授权、改标记、撤销时回调 `onPermissionsChanged(uid)`；`shouldShowRequestPermissionRationale` 依据授权与 `USER_FIXED` 判定；`buildRequestPermissionsIntent` 生成带权限数组的 Intent；`getNamesForUids/getUidForSharedUser` 返回真实 uid 映射。
+3. **数据/缓存清理与统计**：`clearApplicationUserData` 删除 `/data/user/0`、`/data/user_de/0`、外部数据目录并回调 `IPackageDataObserver.onRemoveCompleted`；`deleteApplicationCacheFiles(AsUser)` 删除 cache；`getPackageSizeInfo(AsUser)` 统计虚拟文件系统实际字节数并回调 `IPackageStatsObserver.onGetStatsCompleted`；`freeStorageAndNotify/freeStorage` 回调观察者或 `IntentSender`。
+4. **Intent/首选 Activity/桌面**：`addPreferredActivityAsUser/replacePreferredActivity*/addUniquePreferredActivity` 维护首选表与 IntentFilter 列表，`getAllIntentFilters/getIntentFilterVerifications` 读取同一状态；`verifyIntentFilter/updateIntentVerificationStatusAsUser/getIntentVerificationStatusAsUser` 维护验证结果；`get/setDefaultBrowserPackageNameAsUser`、`setUpdateAvailable`、`getHomeActivities`（返回 MAIN/HOME 组件并填充列表）。
+5. **用户维度查询**：`getPackageInfoAsUser/getApplicationInfoAsUser/getPackageUidAsUser/getUserId`、`resolveActivityAsUser`、`queryIntentActivities/Services/ContentProviders/BroadcastReceiversAsUser`、`queryBroadcastReceivers`、`getResourcesForApplicationAsUser`、`getUserBadgeForDensity(NoBackground)`、`getPermissionControllerPackageName` 全部走真实清单/意图解析。
+6. **签名/暂停/隐藏/迁移**：`getKeySetByAlias/getSigningKeySet/isSignedBy/isSignedByExactly` 基于真实签名集合；`setPackagesSuspended/isPackageSuspendedForUser/getUnsuspendablePackages`、`set/getApplicationHiddenSettingAsUser`、`setSystemAppState`、`get/setHarmfulAppWarning`、`grantImplicitAccess`；移动相关 `getMoveStatus/register/unregisterMoveCallback/movePackage/getPackageCurrentVolume/getPackageCandidateVolumes/movePrimaryStorage/getPrimaryStorage*` 与 StorageManager 的卷模型共享数据。
+7. **静态工具**：`installStatusToString(ToPublicStatus)`、`deleteStatusToString(ToPublicStatus)`、`permissionFlagToString`、`isMoveStatusFinished`、`getPackageInfoAsUserCached/getApplicationInfoAsUserCached`、`cork/uncork/disable/invalidate*Cache` 全部实现真实映射与缓存状态。
+8. **回归**：`tests/framework-state.mjs` 新增 PackageManager 段落，覆盖安装/删除/隐藏/暂停、权限授予与监听、首选 Activity 与验证、数据/缓存清理回调、包体积统计、KeySet、移动回调与卷、状态转换与缓存开关。
+9. **覆盖率**：`check-sdk` 缺失 2621 → 2477（PackageManager 0 缺失）；`docs:coverage`（477 类 / 10767 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部无异常。
+
 ### 本轮已完成（2026-11-29 第二十五轮：Context / ContextWrapper 隐藏 API 与真实上下文设施）
 
 按 `check-sdk` 缺失清单补全 `Context` 69 个、`ContextWrapper` 64 个方法（两者均 0 缺失），并把底层的偏好存储、广播、执行器与服务连接接到真实状态：

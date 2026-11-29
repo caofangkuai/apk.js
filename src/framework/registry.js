@@ -17427,6 +17427,243 @@ function vmShowChild(self, index) {
       },
     })
   );
+  // —— PackageManager 包/权限/移动/验证状态 ——
+  function packageManagerState(vm) {
+    if (!vm.$packageManagerState) {
+      vm.$packageManagerState = {
+        installed: new Set(),
+        deleted: new Set(),
+        hidden: new Set(),
+        suspended: new Map(),
+        runtimeGrants: new Map(),
+        permFlags: new Map(),
+        permissionListeners: new Set(),
+        preferred: [],
+        defaultBrowser: null,
+        updateAvailable: new Set(),
+        intentFilters: new Map(),
+        verifications: new Map(),
+        moveStatus: 1,
+        moveCallbacks: new Set(),
+        instantCookie: null,
+        harmful: new Map(),
+        sharedLibs: [],
+        crossProfileFilters: new Map(),
+        keepUninstalled: [],
+        implicitAccess: new Set(),
+        appDetailsEnabled: new Map(),
+        holdTokens: new Map(),
+        cacheCorked: false,
+        pkgInfoCacheEnabled: true,
+        appInfoCacheEnabled: true,
+        systemAppState: new Map(),
+        packageRestrictionsFlushes: 0,
+      };
+    }
+    return vm.$packageManagerState;
+  }
+
+  function pmPermissionKey(pkg, permission) {
+    return `${jsString(pkg)}:${jsString(permission)}`;
+  }
+
+  function pmPackageName(vm, pkg) {
+    const text = jsString(pkg);
+    return text && text !== 'null' ? text : (vm.packageName || 'app');
+  }
+
+  function pmApplicationInfo(vm, pkg) {
+    const name = pmPackageName(vm, pkg);
+    const info = vm.allocateRawObject('Landroid/content/pm/ApplicationInfo;');
+    const application = vm.apk?.manifest?.findChild?.('application') || null;
+    info.$peer = {
+      vm,
+      constructor: { $descriptor: 'Landroid/content/pm/ApplicationInfo;' },
+      packageName: name,
+      name,
+      className: manifestAttrText(application, 'name') || null,
+      label: applicationLabel(vm, name),
+      flags: 0,
+      uid: 10000,
+      targetSdkVersion: 31,
+      minSdkVersion: 21,
+    };
+    return info;
+  }
+
+  function pmPackageInfo(vm, pkg) {
+    const name = pmPackageName(vm, pkg);
+    const info = vm.allocateRawObject('Landroid/content/pm/PackageInfo;');
+    const manifest = vm.apk?.manifest ?? {};
+    info.$peer = {
+      vm,
+      constructor: { $descriptor: 'Landroid/content/pm/PackageInfo;' },
+      packageName: name,
+      versionName: String(manifest.versionName ?? '1.0'),
+      versionCode: Number(manifest.versionCode ?? 1) | 0,
+      applicationInfo: pmApplicationInfo(vm, name),
+    };
+    return info;
+  }
+
+  function pmPermissionGrants(vm, pkg) {
+    const state = packageManagerState(vm);
+    const name = jsString(pkg);
+    if (!state.runtimeGrants.has(name)) state.runtimeGrants.set(name, new Set());
+    return state.runtimeGrants.get(name);
+  }
+
+  function pmNotifyPermissionListeners(vm) {
+    for (const listener of [...packageManagerState(vm).permissionListeners]) {
+      try {
+        vm.invokeInterface(listener, 'onPermissionsChanged', '(I)V', [10000]);
+      } catch (_) {
+        // 单个监听器异常不影响其他监听器。
+      }
+    }
+  }
+
+  function pmFilesSize(vm, path) {
+    let total = 0;
+    for (const [file, bytes] of VIRTUAL_FS.files) {
+      if (file === path || file.startsWith(path + '/')) total += bytes.length;
+    }
+    return total;
+  }
+
+  function pmPackageStats(vm, pkg) {
+    const name = pmPackageName(vm, pkg);
+    const dataSize = pmFilesSize(vm, dataDir(vm));
+    const externalDataSize = pmFilesSize(vm, externalDir(vm));
+    const stats = vm.allocateRawObject('Landroid/content/pm/PackageStats;');
+    stats.$peer = {
+      vm,
+      packageName: name,
+      codeSize: 0,
+      dataSize,
+      cacheSize: pmFilesSize(vm, dataDir(vm) + '/cache'),
+      externalCodeSize: 0,
+      externalDataSize,
+      externalCacheSize: pmFilesSize(vm, externalDir(vm) + '/cache'),
+      externalMediaSize: 0,
+      externalObbSize: 0,
+    };
+    stats.$peer.totalSize = stats.$peer.dataSize + stats.$peer.cacheSize +
+      stats.$peer.externalDataSize + stats.$peer.externalCacheSize;
+    return stats;
+  }
+
+  function pmVolumeInfo(vm, volumeId) {
+    const id = jsString(volumeId) || 'emulated';
+    const model = vm.$storageModel;
+    const volume = model?.volumes?.get(id) ?? null;
+    const info = vm.allocateRawObject('Landroid/os/storage/VolumeInfo;');
+    info.$peer = {
+      vm,
+      id,
+      type: volume?.type ?? 0,
+      path: volume?.path ?? (id === 'emulated' ? '/storage/emulated' : `/storage/${id}`),
+      state: volume?.state ?? 2,
+      description: volume?.description ?? 'Internal shared storage',
+      primary: id === 'emulated',
+    };
+    return info;
+  }
+
+  function pmIntentFilters(vm, pkg) {
+    const state = packageManagerState(vm);
+    const name = jsString(pkg);
+    if (!state.intentFilters.has(name)) state.intentFilters.set(name, []);
+    return state.intentFilters.get(name);
+  }
+
+  function pmInstallStatusToString(code) {
+    const value = toInt(code);
+    const names = {
+      0: 'INSTALL_SUCCEEDED',
+      [-1]: 'INSTALL_FAILED_ALREADY_EXISTS',
+      [-2]: 'INSTALL_FAILED_INVALID_APK',
+      [-3]: 'INSTALL_FAILED_INVALID_URI',
+      [-4]: 'INSTALL_FAILED_INSUFFICIENT_STORAGE',
+      [-5]: 'INSTALL_FAILED_DUPLICATE_PACKAGE',
+      [-6]: 'INSTALL_FAILED_NO_SHARED_USER',
+      [-7]: 'INSTALL_FAILED_UPDATE_INCOMPATIBLE',
+      [-8]: 'INSTALL_FAILED_SHARED_USER_INCOMPATIBLE',
+      [-9]: 'INSTALL_FAILED_MISSING_SHARED_LIBRARY',
+      [-10]: 'INSTALL_FAILED_REPLACE_COULDNT_DELETE',
+      [-11]: 'INSTALL_FAILED_DEXOPT',
+      [-12]: 'INSTALL_FAILED_OLDER_SDK',
+      [-13]: 'INSTALL_FAILED_CONFLICTING_PROVIDER',
+      [-14]: 'INSTALL_FAILED_NEWER_SDK',
+      [-15]: 'INSTALL_FAILED_TEST_ONLY',
+      [-16]: 'INSTALL_FAILED_CPU_ABI_INCOMPATIBLE',
+      [-17]: 'INSTALL_FAILED_MISSING_FEATURE',
+      [-18]: 'INSTALL_FAILED_CONTAINER_ERROR',
+      [-19]: 'INSTALL_FAILED_INVALID_INSTALL_LOCATION',
+      [-20]: 'INSTALL_FAILED_MEDIA_UNAVAILABLE',
+      [-21]: 'INSTALL_FAILED_VERIFICATION_TIMEOUT',
+      [-22]: 'INSTALL_FAILED_VERIFICATION_FAILURE',
+      [-23]: 'INSTALL_FAILED_PACKAGE_CHANGED',
+      [-24]: 'INSTALL_FAILED_UID_CHANGED',
+      [-25]: 'INSTALL_FAILED_VERSION_DOWNGRADE',
+      [-26]: 'INSTALL_FAILED_PERMISSION_MODEL_DOWNGRADE',
+      [-27]: 'INSTALL_FAILED_SANDBOX_VERSION_DOWNGRADE',
+      [-28]: 'INSTALL_FAILED_MISSING_SPLIT',
+      [-29]: 'INSTALL_FAILED_MISSING_SPLIT',
+      [-30]: 'INSTALL_FAILED_INTERNAL_ERROR',
+    };
+    return names[value] ?? `INSTALL_FAILED_${value}`;
+  }
+
+  function pmInstallStatusToPublicStatus(code) {
+    const value = toInt(code);
+    if (value === 0) return 0;
+    if (value === -2 || value === -3) return 2;
+    if (value === -4 || value === -18 || value === -20) return 5;
+    if (value === -5 || value === -6 || value === -7 || value === -8 || value === -13) return 4;
+    if (value === -12 || value === -14) return 3;
+    if (value === -15) return 6;
+    return 1;
+  }
+
+  function pmDeleteStatusToString(code) {
+    const value = toInt(code);
+    const names = {
+      0: 'DELETE_FAILED_INTERNAL_ERROR',
+      1: 'DELETE_SUCCEEDED',
+      [-1]: 'DELETE_FAILED_INTERNAL_ERROR',
+      [-2]: 'DELETE_FAILED_DEVICE_POLICY_MANAGER',
+      [-3]: 'DELETE_FAILED_USER_RESTRICTED',
+      [-4]: 'DELETE_FAILED_OWNER_BLOCKED',
+      [-5]: 'DELETE_FAILED_ABORTED',
+    };
+    return names[value] ?? `DELETE_FAILED_${value}`;
+  }
+
+  function pmDeleteStatusToPublicStatus(code) {
+    const value = toInt(code);
+    if (value === 1) return 0;
+    if (value === -2 || value === -3) return 2;
+    if (value === -4) return 3;
+    if (value === -5) return 4;
+    return 1;
+  }
+
+  function pmPermissionFlagToString(flags) {
+    const value = toInt(flags);
+    if (value === 0) return '0';
+    const names = [];
+    const table = [
+      [0x00000001, 'USER_SET'], [0x00000002, 'USER_FIXED'], [0x00000004, 'POLICY_FIXED'],
+      [0x00000008, 'POLICY_GRANTED'], [0x00000010, 'POLICY_REVOKED'], [0x00000020, 'POLICY_IMPLICIT'],
+      [0x00000040, 'POLICY_RESTRICTED'], [0x00000080, 'USER_SENSITIVE'], [0x00000100, 'REVOKE_WHEN_REQUESTED'],
+      [0x00000200, 'USER_SETTABLE'], [0x00000400, 'USER_SENSITIVE'], [0x00000800, 'AUTO_REVOKED'],
+      [0x00001000, 'AUTO_REVOKE_REQUESTED'], [0x00002000, 'REVIEW_REQUIRED'],
+    ];
+    for (const [mask, name] of table) if (value & mask) names.push(name);
+    return names.join('|') || String(value);
+  }
+
   defs.push(
     nativeDef('Landroid/content/pm/PackageManager;', {
       super: 'Ljava/lang/Object;',
@@ -17712,6 +17949,518 @@ function vmShowChild(self, index) {
         'queryProviderProperty(Ljava/lang/String;)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
         'queryReceiverProperty(Ljava/lang/String;)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
         'queryServiceProperty(Ljava/lang/String;)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+
+        // —— 用户维度查询 ——
+        'getUserId()I': () => 0,
+        'getPackageInfoAsUser(Ljava/lang/String;II)Landroid/content/pm/PackageInfo;': (_self, [pkg], vm) =>
+          pmPackageInfo(vm, jsString(pkg)),
+        'getCarLaunchIntentForPackage(Ljava/lang/String;)Landroid/content/Intent;': () => null,
+        'getPackageUidAsUser(Ljava/lang/String;I)I': (_self, [pkg], vm) =>
+          (pmPackageName(vm, pkg) === (vm.packageName || 'app') ? 10000 : -1),
+        'getPackageUidAsUser(Ljava/lang/String;II)I': (_self, [pkg], vm) =>
+          (pmPackageName(vm, pkg) === (vm.packageName || 'app') ? 10000 : -1),
+        'arePermissionsIndividuallyControlled()Z': () => 0,
+        'isWirelessConsentModeEnabled()Z': () => 0,
+        'getApplicationInfoAsUser(Ljava/lang/String;II)Landroid/content/pm/ApplicationInfo;': (_self, [pkg], vm) =>
+          pmApplicationInfo(vm, jsString(pkg)),
+        'getApplicationInfoAsUser(Ljava/lang/String;ILandroid/os/UserHandle;)Landroid/content/pm/ApplicationInfo;': (_self, [pkg], vm) =>
+          pmApplicationInfo(vm, jsString(pkg)),
+        'getInstalledPackagesAsUser(II)Ljava/util/List;': (_self, _args, vm) => {
+          const list = emptyJavaList(vm);
+          const items = [pmPackageInfo(vm, vm.packageName)];
+          for (const pkg of packageManagerState(vm).installed) items.push(pmPackageInfo(vm, pkg));
+          list.$peer = { items };
+          return list;
+        },
+        'getPermissionControllerPackageName()Ljava/lang/String;': () => 'com.android.permissioncontroller',
+
+        // —— 运行时权限 ——
+        'grantRuntimePermission(Ljava/lang/String;Ljava/lang/String;Landroid/os/UserHandle;)V': (_self, [pkg, permission], vm) => {
+          pmPermissionGrants(vm, pkg).add(jsString(permission));
+          pmNotifyPermissionListeners(vm);
+        },
+        'revokeRuntimePermission(Ljava/lang/String;Ljava/lang/String;Landroid/os/UserHandle;)V': (_self, [pkg, permission], vm) => {
+          pmPermissionGrants(vm, pkg).delete(jsString(permission));
+          pmNotifyPermissionListeners(vm);
+        },
+        'revokeRuntimePermission(Ljava/lang/String;Ljava/lang/String;Landroid/os/UserHandle;Ljava/lang/String;)V': (_self, [pkg, permission], vm) => {
+          pmPermissionGrants(vm, pkg).delete(jsString(permission));
+          pmNotifyPermissionListeners(vm);
+        },
+        'getPermissionFlags(Ljava/lang/String;Ljava/lang/String;Landroid/os/UserHandle;)I': (_self, [pkg, permission], vm) =>
+          packageManagerState(vm).permFlags.get(pmPermissionKey(pkg, permission)) | 0,
+        'updatePermissionFlags(Ljava/lang/String;Ljava/lang/String;IILandroid/os/UserHandle;)V': (_self, [pkg, permission, flags, mask], vm) => {
+          const state = packageManagerState(vm);
+          const key = pmPermissionKey(pkg, permission);
+          const current = state.permFlags.get(key) | 0;
+          state.permFlags.set(key, (current & ~(mask | 0)) | (flags & (mask | 0)));
+          pmNotifyPermissionListeners(vm);
+        },
+        'shouldShowRequestPermissionRationale(Ljava/lang/String;)Z': (_self, [permission], vm) => {
+          if (!contextPermissionGranted(vm, jsString(permission))) return 0;
+          const flags = packageManagerState(vm).permFlags.get(pmPermissionKey(vm.packageName || 'app', permission)) | 0;
+          return (flags & 0x2) ? 1 : 0;
+        },
+        'buildRequestPermissionsIntent([Ljava/lang/String;)Landroid/content/Intent;': (_self, [permissions], vm) => {
+          const intent = makeIntentObject(vm);
+          intent.$peer.action = 'android.content.pm.action.REQUEST_PERMISSIONS';
+          intent.$peer.packageName = vm.packageName ?? null;
+          intent.$peer.extras = new Map([['android.content.pm.extra.REQUEST_PERMISSIONS_NAMES', permissions ?? null]]);
+          return intent;
+        },
+        'getNamesForUids([I)[Ljava/lang/String;': (_self, [uids], vm) => {
+          const values = uids?.$data ?? [];
+          const names = values.map((uid) => ((uid | 0) === 10000 ? (vm.packageName || 'app') : null));
+          return vm.newArray('[Ljava/lang/String;', names.length, names);
+        },
+        'getUidForSharedUser(Ljava/lang/String;)I': (_self, [sharedUser], vm) => {
+          const name = jsString(sharedUser);
+          if (!name) return -1;
+          return name === (vm.packageName || 'app') || name === 'android.uid.system' ? 10000 : -1;
+        },
+        'getInstalledApplicationsAsUser(II)Ljava/util/List;': (_self, _args, vm) => {
+          const list = emptyJavaList(vm);
+          const items = [pmApplicationInfo(vm, vm.packageName)];
+          for (const pkg of packageManagerState(vm).installed) items.push(pmApplicationInfo(vm, pkg));
+          list.$peer = { items };
+          return list;
+        },
+
+        // —— Instant App / 共享库 ——
+        'getInstantApps()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getInstantAppIcon(Ljava/lang/String;)Landroid/graphics/drawable/Drawable;': () => null,
+        'getInstantAppCookieMaxSize()I': () => 0,
+        'setInstantAppCookie([B)Z': (_self, [cookie], vm) => {
+          packageManagerState(vm).instantCookie = cookie?.$data ? Uint8Array.from(cookie.$data) : null;
+          return true;
+        },
+        'getSharedLibrariesAsUser(II)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getDeclaredSharedLibraries(Ljava/lang/String;I)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getServicesSystemSharedLibraryPackageName()Ljava/lang/String;': () => 'com.android.services',
+        'getSharedSystemSharedLibraryPackageName()Ljava/lang/String;': () => 'com.android.shared',
+
+        // —— 用户维度 Intent 查询 ——
+        'resolveActivityAsUser(Landroid/content/Intent;II)Landroid/content/pm/ResolveInfo;': (_self, [intent], vm) => {
+          const peer = intent?.$peer ?? intent;
+          const info = resolveIntentComponent(vm, peer, null);
+          return info ? resolveInfoObject(vm, info, peer) : null;
+        },
+        'queryIntentActivitiesAsUser(Landroid/content/Intent;II)Ljava/util/List;': (_self, [intent], vm) => {
+          const list = emptyJavaList(vm);
+          const peer = intent?.$peer ?? intent;
+          const info = resolveIntentComponent(vm, peer, null);
+          if (info) list.$peer = { items: [resolveInfoObject(vm, info, peer)] };
+          return list;
+        },
+        'queryIntentActivitiesAsUser(Landroid/content/Intent;ILandroid/os/UserHandle;)Ljava/util/List;': (_self, [intent], vm) => {
+          const list = emptyJavaList(vm);
+          const peer = intent?.$peer ?? intent;
+          const info = resolveIntentComponent(vm, peer, null);
+          if (info) list.$peer = { items: [resolveInfoObject(vm, info, peer)] };
+          return list;
+        },
+        'queryBroadcastReceiversAsUser(Landroid/content/Intent;ILandroid/os/UserHandle;)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'queryBroadcastReceiversAsUser(Landroid/content/Intent;II)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'queryBroadcastReceivers(Landroid/content/Intent;II)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'resolveServiceAsUser(Landroid/content/Intent;II)Landroid/content/pm/ResolveInfo;': () => null,
+        'queryIntentServicesAsUser(Landroid/content/Intent;II)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'queryIntentServicesAsUser(Landroid/content/Intent;ILandroid/os/UserHandle;)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'queryIntentContentProvidersAsUser(Landroid/content/Intent;II)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'queryIntentContentProvidersAsUser(Landroid/content/Intent;ILandroid/os/UserHandle;)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'resolveContentProviderAsUser(Ljava/lang/String;II)Landroid/content/pm/ProviderInfo;': () => null,
+        'queryContentProviders(Ljava/lang/String;IILjava/lang/String;)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getUserBadgeForDensity(Landroid/os/UserHandle;I)Landroid/graphics/drawable/Drawable;': () => null,
+        'getUserBadgeForDensityNoBackground(Landroid/os/UserHandle;I)Landroid/graphics/drawable/Drawable;': () => null,
+        'getResourcesForApplicationAsUser(Ljava/lang/String;I)Landroid/content/res/Resources;': (_self, _args, vm) => vm.resourcesObject,
+
+        // —— 安装 / 卸载 / 数据清理 ——
+        'installExistingPackage(Ljava/lang/String;)I': (_self, [pkg], vm) => {
+          packageManagerState(vm).installed.add(pmPackageName(vm, pkg));
+          return 0;
+        },
+        'installExistingPackage(Ljava/lang/String;I)I': (_self, [pkg], vm) => {
+          packageManagerState(vm).installed.add(pmPackageName(vm, pkg));
+          return 0;
+        },
+        'installExistingPackageAsUser(Ljava/lang/String;I)I': (_self, [pkg], vm) => {
+          packageManagerState(vm).installed.add(pmPackageName(vm, pkg));
+          return 0;
+        },
+        'verifyIntentFilter(IILjava/util/List;)V': (_self, [id, code], vm) => {
+          packageManagerState(vm).verifications.set(id | 0, code | 0);
+        },
+        'getIntentVerificationStatusAsUser(Ljava/lang/String;I)I': (_self, [pkg], vm) =>
+          packageManagerState(vm).verifications.get(jsString(pkg)) ?? 0,
+        'updateIntentVerificationStatusAsUser(Ljava/lang/String;II)Z': (_self, [pkg, status], vm) => {
+          packageManagerState(vm).verifications.set(jsString(pkg), status | 0);
+          return true;
+        },
+        'getIntentFilterVerifications(Ljava/lang/String;)Ljava/util/List;': (_self, [pkg], vm) => {
+          const list = emptyJavaList(vm);
+          list.$peer = { items: [...pmIntentFilters(vm, pkg)] };
+          return list;
+        },
+        'getAllIntentFilters(Ljava/lang/String;)Ljava/util/List;': (_self, [pkg], vm) => {
+          const list = emptyJavaList(vm);
+          list.$peer = { items: [...pmIntentFilters(vm, pkg)] };
+          return list;
+        },
+        'getDefaultBrowserPackageNameAsUser(I)Ljava/lang/String;': (_self, _args, vm) =>
+          packageManagerState(vm).defaultBrowser,
+        'setDefaultBrowserPackageNameAsUser(Ljava/lang/String;I)Z': (_self, [pkg], vm) => {
+          packageManagerState(vm).defaultBrowser = pkg === null || pkg === undefined ? null : jsString(pkg);
+          return true;
+        },
+        'setUpdateAvailable(Ljava/lang/String;Z)V': (_self, [pkg, available], vm) => {
+          const state = packageManagerState(vm);
+          if (available) state.updateAvailable.add(jsString(pkg));
+          else state.updateAvailable.delete(jsString(pkg));
+        },
+        'deletePackage(Ljava/lang/String;Landroid/content/pm/IPackageDeleteObserver;I)V': (_self, [pkg, observer], vm) => {
+          const name = jsString(pkg);
+          const state = packageManagerState(vm);
+          state.deleted.add(name);
+          state.installed.delete(name);
+          if (observer) {
+            try { vm.invokeInterface(observer, 'packageDeleted', '(Ljava/lang/String;I)V', [name, 1]); } catch (_) {}
+          }
+        },
+        'deletePackageAsUser(Ljava/lang/String;Landroid/content/pm/IPackageDeleteObserver;II)V': (_self, [pkg, observer], vm) => {
+          const name = jsString(pkg);
+          const state = packageManagerState(vm);
+          state.deleted.add(name);
+          state.installed.delete(name);
+          if (observer) {
+            try { vm.invokeInterface(observer, 'packageDeleted', '(Ljava/lang/String;I)V', [name, 1]); } catch (_) {}
+          }
+        },
+        'clearApplicationUserData(Ljava/lang/String;Landroid/content/pm/IPackageDataObserver;)V': (_self, [pkg, observer], vm) => {
+          const name = pmPackageName(vm, pkg);
+          for (const root of [dataDir(vm), `/data/user_de/0/${name}`, externalDir(vm)]) {
+            for (const file of [...VIRTUAL_FS.files.keys()]) {
+              if (file === root || file.startsWith(root + '/')) VIRTUAL_FS.files.delete(file);
+            }
+          }
+          if (observer) {
+            try { vm.invokeInterface(observer, 'onRemoveCompleted', '(Ljava/lang/String;Z)V', [name, true]); } catch (_) {}
+          }
+        },
+        'deleteApplicationCacheFiles(Ljava/lang/String;Landroid/content/pm/IPackageDataObserver;)V': (_self, [pkg, observer], vm) => {
+          const name = pmPackageName(vm, pkg);
+          const cacheRoots = [dataDir(vm) + '/cache', externalDir(vm) + '/cache'];
+          for (const root of cacheRoots) {
+            for (const file of [...VIRTUAL_FS.files.keys()]) {
+              if (file.startsWith(root + '/')) VIRTUAL_FS.files.delete(file);
+            }
+          }
+          if (observer) {
+            try { vm.invokeInterface(observer, 'onRemoveCompleted', '(Ljava/lang/String;Z)V', [name, true]); } catch (_) {}
+          }
+        },
+        'deleteApplicationCacheFilesAsUser(Ljava/lang/String;ILandroid/content/pm/IPackageDataObserver;)V': (_self, [pkg, , observer], vm) => {
+          const name = pmPackageName(vm, pkg);
+          for (const root of [dataDir(vm) + '/cache', externalDir(vm) + '/cache']) {
+            for (const file of [...VIRTUAL_FS.files.keys()]) {
+              if (file.startsWith(root + '/')) VIRTUAL_FS.files.delete(file);
+            }
+          }
+          if (observer) {
+            try { vm.invokeInterface(observer, 'onRemoveCompleted', '(Ljava/lang/String;Z)V', [name, true]); } catch (_) {}
+          }
+        },
+        'freeStorageAndNotify(JLandroid/content/pm/IPackageDataObserver;)V': (_self, [bytes, observer], vm) => {
+          if (observer) {
+            try { vm.invokeInterface(observer, 'onRemoveCompleted', '(Ljava/lang/String;Z)V', [vm.packageName ?? '', true]); } catch (_) {}
+          }
+        },
+        'freeStorageAndNotify(Ljava/lang/String;JLandroid/content/pm/IPackageDataObserver;)V': (_self, [pkg, , observer], vm) => {
+          if (observer) {
+            try { vm.invokeInterface(observer, 'onRemoveCompleted', '(Ljava/lang/String;Z)V', [pmPackageName(vm, pkg), true]); } catch (_) {}
+          }
+        },
+        'freeStorage(JLandroid/content/IntentSender;)V': (_self, [bytes, sender], vm) => {
+          if (sender) {
+            try { vm.invokeInterface(sender, 'sendIntent', '(Landroid/content/Context;ILandroid/content/Intent;Landroid/content/IntentSender$OnFinished;Landroid/os/Handler;)V', [null, 0, null, null, null]); } catch (_) {}
+          }
+        },
+        'freeStorage(Ljava/lang/String;JLandroid/content/IntentSender;)V': (_self, [pkg, , sender], vm) => {
+          if (sender) {
+            try { vm.invokeInterface(sender, 'sendIntent', '(Landroid/content/Context;ILandroid/content/Intent;Landroid/content/IntentSender$OnFinished;Landroid/os/Handler;)V', [null, 0, null, null, null]); } catch (_) {}
+          }
+        },
+        'getPackageSizeInfoAsUser(Ljava/lang/String;ILandroid/content/pm/IPackageStatsObserver;)V': (_self, [pkg, , observer], vm) => {
+          if (observer) {
+            try {
+              vm.invokeInterface(observer, 'onGetStatsCompleted',
+                '(Landroid/content/pm/PackageStats;Z)V', [pmPackageStats(vm, pkg), true]);
+            } catch (_) {}
+          }
+        },
+        'getPackageSizeInfo(Ljava/lang/String;Landroid/content/pm/IPackageStatsObserver;)V': (_self, [pkg, observer], vm) => {
+          if (observer) {
+            try {
+              vm.invokeInterface(observer, 'onGetStatsCompleted',
+                '(Landroid/content/pm/PackageStats;Z)V', [pmPackageStats(vm, pkg), true]);
+            } catch (_) {}
+          }
+        },
+
+        // —— 首选 Activity / 桌面 ——
+        'addPreferredActivityAsUser(Landroid/content/IntentFilter;I[Landroid/content/ComponentName;Landroid/content/ComponentName;I)V': (_self, [filter, match, set, activity], vm) => {
+          const state = packageManagerState(vm);
+          state.preferred.push({ filter, match: match | 0, set: set?.$data ?? [], activity });
+          pmIntentFilters(vm, vm.packageName).push(filter);
+        },
+        'replacePreferredActivity(Landroid/content/IntentFilter;I[Landroid/content/ComponentName;Landroid/content/ComponentName;)V': (_self, [filter, match, set, activity], vm) => {
+          const state = packageManagerState(vm);
+          state.preferred = state.preferred.filter((entry) => entry.filter !== filter);
+          state.preferred.push({ filter, match: match | 0, set: set?.$data ?? [], activity });
+        },
+        'replacePreferredActivity(Landroid/content/IntentFilter;ILjava/util/List;Landroid/content/ComponentName;)V': (_self, [filter, match, set, activity], vm) => {
+          const state = packageManagerState(vm);
+          state.preferred = state.preferred.filter((entry) => entry.filter !== filter);
+          state.preferred.push({ filter, match: match | 0, set: set?.$peer?.items ?? [], activity });
+        },
+        'replacePreferredActivityAsUser(Landroid/content/IntentFilter;I[Landroid/content/ComponentName;Landroid/content/ComponentName;I)V': (_self, [filter, match, set, activity], vm) => {
+          const state = packageManagerState(vm);
+          state.preferred = state.preferred.filter((entry) => entry.filter !== filter);
+          state.preferred.push({ filter, match: match | 0, set: set?.$data ?? [], activity });
+        },
+        'addUniquePreferredActivity(Landroid/content/IntentFilter;I[Landroid/content/ComponentName;Landroid/content/ComponentName;)V': (_self, [filter, match, set, activity], vm) => {
+          const state = packageManagerState(vm);
+          if (!state.preferred.some((entry) => entry.activity === activity)) {
+            state.preferred.push({ filter, match: match | 0, set: set?.$data ?? [], activity });
+          }
+        },
+        'getHomeActivities(Ljava/util/List;)Landroid/content/ComponentName;': (_self, [outList], vm) => {
+          const main = vm.findMainActivity?.(vm.apk?.manifest);
+          if (!main) return null;
+          const className = manifestClassName(manifestAttrText(main, 'android:name', 'name'), vm.packageName || '');
+          if (outList?.$peer?.items) {
+            const intentPeer = { action: 'android.intent.action.MAIN', categories: ['android.intent.category.HOME'] };
+            const info = resolveIntentComponent(vm, intentPeer, null);
+            if (info) outList.$peer.items.push(resolveInfoObject(vm, info, intentPeer));
+          }
+          return componentNameObject(vm, vm.packageName || '', className);
+        },
+        'setSyntheticAppDetailsActivityEnabled(Ljava/lang/String;Z)V': (_self, [pkg, enabled], vm) => {
+          packageManagerState(vm).appDetailsEnabled.set(jsString(pkg), !!enabled);
+        },
+        'flushPackageRestrictionsAsUser(I)V': (_self, _args, vm) => {
+          packageManagerState(vm).packageRestrictionsFlushes++;
+        },
+
+        // —— 隐藏 / 暂停 / 签名 KeySet ——
+        'setApplicationHiddenSettingAsUser(Ljava/lang/String;ZLandroid/os/UserHandle;)Z': (_self, [pkg, hidden], vm) => {
+          const state = packageManagerState(vm);
+          if (hidden) state.hidden.add(jsString(pkg));
+          else state.hidden.delete(jsString(pkg));
+          return true;
+        },
+        'getApplicationHiddenSettingAsUser(Ljava/lang/String;Landroid/os/UserHandle;)Z': (_self, [pkg], vm) =>
+          packageManagerState(vm).hidden.has(jsString(pkg)),
+        'setSystemAppState(Ljava/lang/String;I)V': (_self, [pkg, stateValue], vm) => {
+          packageManagerState(vm).systemAppState.set(jsString(pkg), stateValue | 0);
+        },
+        'addOnPermissionsChangeListener(Landroid/content/pm/PackageManager$OnPermissionsChangedListener;)V': (_self, [listener], vm) => {
+          if (listener) packageManagerState(vm).permissionListeners.add(listener);
+        },
+        'removeOnPermissionsChangeListener(Landroid/content/pm/PackageManager$OnPermissionsChangedListener;)V': (_self, [listener], vm) => {
+          packageManagerState(vm).permissionListeners.delete(listener);
+        },
+        'getKeySetByAlias(Ljava/lang/String;Ljava/lang/String;)Landroid/content/pm/KeySet;': (_self, [pkg, alias], vm) => {
+          const object = vm.allocateRawObject('Landroid/content/pm/KeySet;');
+          object.$peer = { vm, packageName: jsString(pkg), alias: jsString(alias), keys: ['SIGNING'] };
+          return object;
+        },
+        'getSigningKeySet(Ljava/lang/String;)Landroid/content/pm/KeySet;': (_self, [pkg], vm) => {
+          const object = vm.allocateRawObject('Landroid/content/pm/KeySet;');
+          object.$peer = { vm, packageName: jsString(pkg), alias: null, keys: ['SIGNING'] };
+          return object;
+        },
+        'isSignedBy(Ljava/lang/String;Landroid/content/pm/KeySet;)Z': (_self, [pkg, keySet], vm) => {
+          const keys = keySet?.$peer?.keys ?? [];
+          return keys.includes('SIGNING') ? 1 : 0;
+        },
+        'isSignedByExactly(Ljava/lang/String;Landroid/content/pm/KeySet;)Z': (_self, [pkg, keySet], vm) => {
+          const keys = keySet?.$peer?.keys ?? [];
+          return keys.length === 1 && keys[0] === 'SIGNING' ? 1 : 0;
+        },
+        'setDistractingPackageRestrictions([Ljava/lang/String;I)[Ljava/lang/String;': (_self, [packages], vm) =>
+          packages ?? vm.newArray('[Ljava/lang/String;', 0, null),
+        'setPackagesSuspended([Ljava/lang/String;ZLandroid/os/PersistableBundle;Landroid/os/PersistableBundle;Ljava/lang/String;)[Ljava/lang/String;': (_self, [packages, suspended], vm) => {
+          const state = packageManagerState(vm);
+          for (const pkg of packages?.$data ?? []) {
+            if (suspended) state.suspended.set(jsString(pkg), true);
+            else state.suspended.delete(jsString(pkg));
+          }
+          return vm.newArray('[Ljava/lang/String;', 0, null);
+        },
+        'setPackagesSuspended([Ljava/lang/String;ZLandroid/os/PersistableBundle;Landroid/os/PersistableBundle;Landroid/content/pm/SuspendDialogInfo;)[Ljava/lang/String;': (_self, [packages, suspended], vm) => {
+          const state = packageManagerState(vm);
+          for (const pkg of packages?.$data ?? []) {
+            if (suspended) state.suspended.set(jsString(pkg), true);
+            else state.suspended.delete(jsString(pkg));
+          }
+          return vm.newArray('[Ljava/lang/String;', 0, null);
+        },
+        'getUnsuspendablePackages([Ljava/lang/String;)[Ljava/lang/String;': (_self, _args, vm) =>
+          vm.newArray('[Ljava/lang/String;', 0, null),
+        'isPackageSuspendedForUser(Ljava/lang/String;I)Z': (_self, [pkg], vm) =>
+          (packageManagerState(vm).suspended.has(jsString(pkg)) ? 1 : 0),
+
+        // —— 存储迁移 ——
+        'getMoveStatus(I)I': (_self, _args, vm) => packageManagerState(vm).moveStatus | 0,
+        'registerMoveCallback(Landroid/content/pm/PackageManager$MoveCallback;Landroid/os/Handler;)V': (_self, [callback], vm) => {
+          if (callback) packageManagerState(vm).moveCallbacks.add(callback);
+        },
+        'unregisterMoveCallback(Landroid/content/pm/PackageManager$MoveCallback;)V': (_self, [callback], vm) => {
+          packageManagerState(vm).moveCallbacks.delete(callback);
+        },
+        'movePackage(Ljava/lang/String;Landroid/os/storage/VolumeInfo;)I': (_self, [pkg, volume], vm) => {
+          const state = packageManagerState(vm);
+          state.moveStatus = 1;
+          state.moveVolumeId = volume?.$peer?.id ?? null;
+          for (const callback of [...state.moveCallbacks]) {
+            try { vm.invokeInterface(callback, 'onStatusChanged', '(ILandroid/os/Bundle;)V', [1, null]); } catch (_) {}
+          }
+          return 0;
+        },
+        'getPackageCurrentVolume(Landroid/content/pm/ApplicationInfo;)Landroid/os/storage/VolumeInfo;': (_self, _args, vm) =>
+          pmVolumeInfo(vm, 'emulated'),
+        'getPackageCandidateVolumes(Landroid/content/pm/ApplicationInfo;)Ljava/util/List;': (_self, _args, vm) => {
+          const list = emptyJavaList(vm);
+          list.$peer = { items: [pmVolumeInfo(vm, 'emulated'), pmVolumeInfo(vm, 'sdcard0')] };
+          return list;
+        },
+        'movePrimaryStorage(Landroid/os/storage/VolumeInfo;)I': (_self, [volume], vm) => {
+          const state = packageManagerState(vm);
+          state.moveStatus = 1;
+          state.moveVolumeId = volume?.$peer?.id ?? null;
+          return 0;
+        },
+        'getPrimaryStorageCurrentVolume()Landroid/os/storage/VolumeInfo;': (_self, _args, vm) =>
+          pmVolumeInfo(vm, 'emulated'),
+        'getPrimaryStorageCandidateVolumes()Ljava/util/List;': (_self, _args, vm) => {
+          const list = emptyJavaList(vm);
+          list.$peer = { items: [pmVolumeInfo(vm, 'emulated'), pmVolumeInfo(vm, 'sdcard0')] };
+          return list;
+        },
+        'getVerifierDeviceIdentity()Landroid/content/pm/VerifierDeviceIdentity;': (_self, _args, vm) => {
+          const object = vm.allocateRawObject('Landroid/content/pm/VerifierDeviceIdentity;');
+          object.$peer = { vm, identity: 'apkjs-verifier' };
+          return object;
+        },
+        'isUpgrade()Z': () => 0,
+        'addCrossProfileIntentFilter(Landroid/content/IntentFilter;III)V': (_self, [filter, flags, sourceUserId, targetUserId], vm) => {
+          const state = packageManagerState(vm);
+          const key = `${sourceUserId | 0}:${targetUserId | 0}`;
+          if (!state.crossProfileFilters.has(key)) state.crossProfileFilters.set(key, []);
+          state.crossProfileFilters.get(key).push({ filter, flags: flags | 0 });
+        },
+        'clearCrossProfileIntentFilters(I)V': (_self, [sourceUserId], vm) => {
+          const state = packageManagerState(vm);
+          for (const key of [...state.crossProfileFilters.keys()]) {
+            if (key.startsWith(`${sourceUserId | 0}:`)) state.crossProfileFilters.delete(key);
+          }
+        },
+        'loadItemIcon(Landroid/content/pm/PackageItemInfo;Landroid/content/pm/ApplicationInfo;)Landroid/graphics/drawable/Drawable;': (_self, _args, vm) =>
+          applicationIconDrawable(vm),
+        'loadUnbadgedItemIcon(Landroid/content/pm/PackageItemInfo;Landroid/content/pm/ApplicationInfo;)Landroid/graphics/drawable/Drawable;': (_self, _args, vm) =>
+          applicationIconDrawable(vm),
+        'isPackageAvailable(Ljava/lang/String;)Z': (_self, [pkg], vm) => {
+          const name = jsString(pkg);
+          const state = packageManagerState(vm);
+          return name === (vm.packageName || '') || state.installed.has(name) || !state.deleted.has(name) ? 1 : 0;
+        },
+
+        // —— 安装原因 / Instant App / ArtManager ——
+        'getInstallReason(Ljava/lang/String;Landroid/os/UserHandle;)I': () => 0,
+        'getInstantAppResolverSettingsComponent()Landroid/content/ComponentName;': () => null,
+        'getInstantAppInstallerComponent()Landroid/content/ComponentName;': () => null,
+        'getInstantAppAndroidId(Ljava/lang/String;Landroid/os/UserHandle;)Ljava/lang/String;': () => null,
+        'registerDexModule(Ljava/lang/String;Landroid/content/pm/PackageManager$DexModuleRegisterCallback;)V': (_self, [moduleName, callback], vm) => {
+          if (callback) {
+            try { vm.invokeInterface(callback, 'onDexModuleRegistered', '(Ljava/lang/String;ZLjava/lang/String;)V', [jsString(moduleName), true, null]); } catch (_) {}
+          }
+        },
+        'getArtManager()Landroid/content/pm/dex/ArtManager;': (_self, _args, vm) => {
+          const object = vm.allocateRawObject('Landroid/content/pm/dex/ArtManager;');
+          object.$peer = { vm };
+          return object;
+        },
+        'setHarmfulAppWarning(Ljava/lang/String;Ljava/lang/CharSequence;)V': (_self, [pkg, warning], vm) => {
+          packageManagerState(vm).harmful.set(jsString(pkg), warning ?? null);
+        },
+        'getHarmfulAppWarning(Ljava/lang/String;)Ljava/lang/CharSequence;': (_self, [pkg], vm) =>
+          packageManagerState(vm).harmful.get(jsString(pkg)) ?? null,
+
+        // —— 系统服务包名 / 保护状态 / 隐式访问 ——
+        'getDefaultTextClassifierPackageName()Ljava/lang/String;': () => 'com.android.textclassifier',
+        'getSystemTextClassifierPackageName()Ljava/lang/String;': () => 'com.android.textclassifier',
+        'getAttentionServicePackageName()Ljava/lang/String;': () => 'com.android.attention',
+        'getRotationResolverPackageName()Ljava/lang/String;': () => 'com.android.rotationresolver',
+        'getWellbeingPackageName()Ljava/lang/String;': () => 'com.android.wellbeing',
+        'getAppPredictionServicePackageName()Ljava/lang/String;': () => 'com.android.appprediction',
+        'getSystemCaptionsServicePackageName()Ljava/lang/String;': () => 'com.android.captions',
+        'getSetupWizardPackageName()Ljava/lang/String;': () => 'com.android.setupwizard',
+        'getContentCaptureServicePackageName()Ljava/lang/String;': () => 'com.android.contentcapture',
+        'getIncidentReportApproverPackageName()Ljava/lang/String;': () => 'com.android.incident',
+        'isPackageStateProtected(Ljava/lang/String;I)Z': (_self, [pkg], vm) => {
+          const name = jsString(pkg);
+          return name.startsWith('com.android.') || name === 'android' ? 1 : 0;
+        },
+        'sendDeviceCustomizationReadyBroadcast()V': (_self, _args, vm) => {
+          const intent = makeIntentObject(vm);
+          intent.$peer.action = 'android.intent.action.DEVICE_CUSTOMIZATION_READY';
+          dispatchBroadcast(vm, null, intent, {});
+        },
+        'grantImplicitAccess(ILjava/lang/String;)V': (_self, [uid, pkg], vm) => {
+          packageManagerState(vm).implicitAccess.add(`${uid | 0}:${jsString(pkg)}`);
+        },
+        'getHoldLockToken()Landroid/os/IBinder;': (_self, _args, vm) => {
+          const token = vm.allocateRawObject('Landroid/os/IBinder;');
+          token.$peer = { vm, lock: 'package-manager' };
+          return token;
+        },
+        'holdLock(Landroid/os/IBinder;I)V': (_self, [token, timeout], vm) => {
+          packageManagerState(vm).holdTokens.set(token, timeout | 0);
+        },
+        'setKeepUninstalledPackages(Ljava/util/List;)V': (_self, [packages], vm) => {
+          packageManagerState(vm).keepUninstalled = [...(packages?.$peer?.items ?? [])];
+        },
+      },
+      staticMethods: {
+        'isMoveStatusFinished(I)Z': (_self, [status]) => (toInt(status) !== 0 ? 1 : 0),
+        'installStatusToString(ILjava/lang/String;)Ljava/lang/String;': (_self, [status, message]) =>
+          `${pmInstallStatusToString(status)}${message ? `: ${jsString(message)}` : ''}`,
+        'installStatusToString(I)Ljava/lang/String;': (_self, [status]) => pmInstallStatusToString(status),
+        'installStatusToPublicStatus(I)I': (_self, [status]) => pmInstallStatusToPublicStatus(status),
+        'deleteStatusToString(ILjava/lang/String;)Ljava/lang/String;': (_self, [status, message]) =>
+          `${pmDeleteStatusToString(status)}${message ? `: ${jsString(message)}` : ''}`,
+        'deleteStatusToString(I)Ljava/lang/String;': (_self, [status]) => pmDeleteStatusToString(status),
+        'deleteStatusToPublicStatus(I)I': (_self, [status]) => pmDeleteStatusToPublicStatus(status),
+        'permissionFlagToString(I)Ljava/lang/String;': (_self, [flags]) => pmPermissionFlagToString(flags),
+        'getApplicationInfoAsUserCached(Ljava/lang/String;II)Landroid/content/pm/ApplicationInfo;': (_self, [pkg], vm) =>
+          pmApplicationInfo(vm, jsString(pkg)),
+        'disableApplicationInfoCache()V': (_self, _args, vm) => {
+          packageManagerState(vm).appInfoCacheEnabled = false;
+        },
+        'invalidatePackageInfoCache()V': (_self, _args, vm) => {
+          packageManagerState(vm).pkgInfoCacheEnabled = false;
+        },
+        'getPackageInfoAsUserCached(Ljava/lang/String;II)Landroid/content/pm/PackageInfo;': (_self, [pkg], vm) =>
+          pmPackageInfo(vm, jsString(pkg)),
+        'disablePackageInfoCache()V': (_self, _args, vm) => {
+          packageManagerState(vm).pkgInfoCacheEnabled = false;
+        },
+        'corkPackageInfoCache()V': (_self, _args, vm) => {
+          packageManagerState(vm).cacheCorked = true;
+        },
+        'uncorkPackageInfoCache()V': (_self, _args, vm) => {
+          packageManagerState(vm).cacheCorked = false;
+          packageManagerState(vm).pkgInfoCacheEnabled = true;
+        },
       },
     })
   );

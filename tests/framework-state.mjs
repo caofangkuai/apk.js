@@ -665,4 +665,138 @@ assert.equal(call(CTX, 'getAutofillClient()Landroid/view/autofill/AutofillManage
 assert.equal(call(CTX, 'isAutofillCompatibilityEnabled()Z', ctx), 0);
 call(CTX, 'destroy()V', ctx);
 
+/* 26. PackageManager：包状态、运行时权限、安装/清理、首选 Activity 与存储迁移 */
+const PM = 'Landroid/content/pm/PackageManager;';
+const pm = { vm };
+const pmCall = (key, args = []) => call(PM, key, pm, args);
+const pmStat = (key, args = []) => stat(PM, key, args);
+
+assert.equal(pmCall('getUserId()I'), 0);
+assert.equal(pmCall('getPackageUidAsUser(Ljava/lang/String;II)I', ['app', 0, 0]), 10000);
+assert.equal(pmCall('getPackageUidAsUser(Ljava/lang/String;II)I', ['other', 0, 0]), -1);
+assert.equal(pmCall('getPermissionControllerPackageName()Ljava/lang/String;'), 'com.android.permissioncontroller');
+assert.equal(pmCall('arePermissionsIndividuallyControlled()Z'), 0);
+
+// 包安装/隐藏/暂停状态
+assert.equal(pmCall('installExistingPackageAsUser(Ljava/lang/String;I)I', ['com.example.extra', 0]), 0);
+assert.equal(pmCall('getInstalledPackagesAsUser(II)Ljava/util/List;', [0, 0]).$peer.items.length, 2, '当前包 + 安装包');
+assert.equal(pmCall('isPackageAvailable(Ljava/lang/String;)Z', ['com.example.extra']), 1);
+assert.equal(pmCall('setApplicationHiddenSettingAsUser(Ljava/lang/String;ZLandroid/os/UserHandle;)Z',
+  ['com.example.extra', true, userHandle(0)]), true);
+assert.equal(pmCall('getApplicationHiddenSettingAsUser(Ljava/lang/String;Landroid/os/UserHandle;)Z',
+  ['com.example.extra', userHandle(0)]), true);
+assert.equal(pmCall('setPackagesSuspended([Ljava/lang/String;ZLandroid/os/PersistableBundle;Landroid/os/PersistableBundle;Ljava/lang/String;)[Ljava/lang/String;',
+  [vm.newArray('[Ljava/lang/String;', 1, ['com.example.extra']), true, null, null, 'reason']).$data.length, 0);
+assert.equal(pmCall('isPackageSuspendedForUser(Ljava/lang/String;I)Z', ['com.example.extra', 0]), 1);
+
+// 运行时权限 + 监听回调
+let pmPermChanged = 0;
+const permListener = { onPermissionsChanged: () => { pmPermChanged++; } };
+pmCall('addOnPermissionsChangeListener(Landroid/content/pm/PackageManager$OnPermissionsChangedListener;)V', [permListener]);
+pmCall('grantRuntimePermission(Ljava/lang/String;Ljava/lang/String;Landroid/os/UserHandle;)V',
+  ['app', 'android.permission.CAMERA', userHandle(0)]);
+assert.equal(pmPermChanged, 1);
+assert.equal(pmCall('getPermissionFlags(Ljava/lang/String;Ljava/lang/String;Landroid/os/UserHandle;)I',
+  ['app', 'android.permission.CAMERA', userHandle(0)]), 0);
+pmCall('updatePermissionFlags(Ljava/lang/String;Ljava/lang/String;IILandroid/os/UserHandle;)V',
+  ['app', 'android.permission.CAMERA', 2, 2, userHandle(0)]);
+assert.equal(pmCall('shouldShowRequestPermissionRationale(Ljava/lang/String;)Z', ['android.permission.CAMERA']), 1);
+pmCall('revokeRuntimePermission(Ljava/lang/String;Ljava/lang/String;Landroid/os/UserHandle;)V',
+  ['app', 'android.permission.CAMERA', userHandle(0)]);
+assert.equal(pmPermChanged, 3, '授权/改标记/撤销都通知监听器');
+pmCall('removeOnPermissionsChangeListener(Landroid/content/pm/PackageManager$OnPermissionsChangedListener;)V', [permListener]);
+
+const requestIntent = pmCall('buildRequestPermissionsIntent([Ljava/lang/String;)Landroid/content/Intent;',
+  [vm.newArray('[Ljava/lang/String;', 1, ['android.permission.CAMERA'])]);
+assert.equal(requestIntent.$peer.action, 'android.content.pm.action.REQUEST_PERMISSIONS');
+const uids = pmCall('getNamesForUids([I)[Ljava/lang/String;', [intArray([10000, 10123])]);
+assert.equal(uids.$data[0], 'app');
+assert.equal(uids.$data[1], null);
+assert.equal(pmCall('getUidForSharedUser(Ljava/lang/String;)I', ['app']), 10000);
+assert.equal(pmCall('getUidForSharedUser(Ljava/lang/String;)I', ['unknown.user']), -1);
+
+// 首选 Activity / Intent 验证 / 默认浏览器
+const filter = vm.allocateRawObject('Landroid/content/IntentFilter;');
+filter.$peer = { actions: ['android.intent.action.VIEW'], categories: [] };
+pmCall('addPreferredActivityAsUser(Landroid/content/IntentFilter;I[Landroid/content/ComponentName;Landroid/content/ComponentName;I)V',
+  [filter, 0, vm.newArray('[Landroid/content/ComponentName;', 0, null), ({ $peer: { pkg: 'pkg', cls: 'Act' } }), 0]);
+assert.equal(pmCall('getAllIntentFilters(Ljava/lang/String;)Ljava/util/List;', [vm.packageName]).$peer.items.length, 1);
+pmCall('verifyIntentFilter(IILjava/util/List;)V', [7, 2, ({ $peer: { items: [] } })]);
+assert.equal(vm.$packageManagerState.verifications.get(7), 2);
+assert.equal(pmCall('getIntentVerificationStatusAsUser(Ljava/lang/String;I)I', ['pkg', 0]), 0);
+assert.equal(pmCall('updateIntentVerificationStatusAsUser(Ljava/lang/String;II)Z', ['pkg', 3]), true);
+assert.equal(pmCall('getIntentVerificationStatusAsUser(Ljava/lang/String;I)I', ['pkg', 0]), 3);
+assert.equal(pmCall('getDefaultBrowserPackageNameAsUser(I)Ljava/lang/String;'), null);
+assert.equal(pmCall('setDefaultBrowserPackageNameAsUser(Ljava/lang/String;I)Z', ['com.example.browser', 0]), true);
+assert.equal(pmCall('getDefaultBrowserPackageNameAsUser(I)Ljava/lang/String;'), 'com.example.browser');
+
+// 安装/卸载与数据清理回调
+let pmDeleted = null;
+pmCall('deletePackageAsUser(Ljava/lang/String;Landroid/content/pm/IPackageDeleteObserver;II)V',
+  ['com.example.extra', { packageDeleted: (pkg, code) => { pmDeleted = [pkg, code]; } }, 0, 0]);
+assert.equal(pmDeleted[0], 'com.example.extra');
+assert.equal(pmDeleted[1], 1);
+assert.equal(pmCall('isPackageAvailable(Ljava/lang/String;)Z', ['com.example.extra']), 0);
+
+VIRTUAL_FS.write('/data/user/0/app/databases/data.db', new TextEncoder().encode('db'));
+let pmDataRemoved = null;
+pmCall('clearApplicationUserData(Ljava/lang/String;Landroid/content/pm/IPackageDataObserver;)V',
+  ['app', { onRemoveCompleted: (pkg, ok) => { pmDataRemoved = [pkg, ok]; } }]);
+assert.equal(pmDataRemoved[1], true);
+assert.equal(VIRTUAL_FS.read('/data/user/0/app/databases/data.db'), null);
+
+VIRTUAL_FS.write('/data/user/0/app/cache/c.bin', new TextEncoder().encode('1234'));
+let cacheRemoved = false;
+pmCall('deleteApplicationCacheFiles(Ljava/lang/String;Landroid/content/pm/IPackageDataObserver;)V',
+  ['app', { onRemoveCompleted: () => { cacheRemoved = true; } }]);
+assert.equal(cacheRemoved, true);
+assert.equal(VIRTUAL_FS.read('/data/user/0/app/cache/c.bin'), null);
+
+VIRTUAL_FS.write('/data/user/0/app/files/f.bin', new TextEncoder().encode('12345678'));
+let pmStatsResult = null;
+pmCall('getPackageSizeInfo(Ljava/lang/String;Landroid/content/pm/IPackageStatsObserver;)V',
+  ['app', { onGetStatsCompleted: (value, ok) => { pmStatsResult = [value, ok]; } }]);
+assert.equal(pmStatsResult[1], true);
+assert.ok(pmStatsResult[0].$peer.dataSize >= 8);
+assert.equal(pmStatsResult[0].$peer.packageName, 'app');
+
+// KeySet 签名与存储迁移
+const pmSigning = pmCall('getSigningKeySet(Ljava/lang/String;)Landroid/content/pm/KeySet;', ['app']);
+assert.equal(pmCall('isSignedBy(Ljava/lang/String;Landroid/content/pm/KeySet;)Z', ['app', pmSigning]), 1);
+assert.equal(pmCall('isSignedByExactly(Ljava/lang/String;Landroid/content/pm/KeySet;)Z', ['app', pmSigning]), 1);
+assert.equal(pmCall('getMoveStatus(I)I', [0]), 1);
+let pmMoveStatus = null;
+pmCall('registerMoveCallback(Landroid/content/pm/PackageManager$MoveCallback;Landroid/os/Handler;)V',
+  [{ onStatusChanged: (status) => { pmMoveStatus = status; } }, null]);
+assert.equal(pmCall('movePackage(Ljava/lang/String;Landroid/os/storage/VolumeInfo;)I',
+  ['app', pmCall('getPrimaryStorageCurrentVolume()Landroid/os/storage/VolumeInfo;')]), 0);
+assert.equal(pmMoveStatus, 1);
+assert.equal(pmCall('getPrimaryStorageCandidateVolumes()Ljava/util/List;').$peer.items.length, 2);
+assert.equal(pmStat('isMoveStatusFinished(I)Z', [1]), 1);
+assert.equal(pmStat('isMoveStatusFinished(I)Z', [0]), 0);
+
+// 静态状态转换与缓存
+assert.equal(pmStat('installStatusToString(I)Ljava/lang/String;', [0]), 'INSTALL_SUCCEEDED');
+assert.equal(pmStat('installStatusToString(I)Ljava/lang/String;', [-4]), 'INSTALL_FAILED_INSUFFICIENT_STORAGE');
+assert.equal(pmStat('installStatusToPublicStatus(I)I', [-4]), 5);
+assert.equal(pmStat('deleteStatusToString(I)Ljava/lang/String;', [1]), 'DELETE_SUCCEEDED');
+assert.equal(pmStat('deleteStatusToPublicStatus(I)I', [1]), 0);
+assert.equal(pmStat('permissionFlagToString(I)Ljava/lang/String;', [3]), 'USER_SET|USER_FIXED');
+pmStat('corkPackageInfoCache()V');
+assert.equal(vm.$packageManagerState.cacheCorked, true);
+pmStat('uncorkPackageInfoCache()V');
+assert.equal(vm.$packageManagerState.cacheCorked, false);
+assert.equal(pmStat('getPackageInfoAsUserCached(Ljava/lang/String;II)Landroid/content/pm/PackageInfo;',
+  ['app', 0, 0]).$peer.packageName, 'app');
+
+// 其它隐藏状态：有害警告、验证器、Instant App cookie、ArtManager
+pmCall('setHarmfulAppWarning(Ljava/lang/String;Ljava/lang/CharSequence;)V', ['bad', 'warning']);
+assert.equal(pmCall('getHarmfulAppWarning(Ljava/lang/String;)Ljava/lang/CharSequence;', ['bad']), 'warning');
+assert.equal(pmCall('getVerifierDeviceIdentity()Landroid/content/pm/VerifierDeviceIdentity;').$peer.identity, 'apkjs-verifier');
+assert.equal(pmCall('setInstantAppCookie([B)Z', [vm.newArray('[B', 2, [1, 2])]), true);
+assert.equal(pmCall('getArtManager()Landroid/content/pm/dex/ArtManager;').$peer.vm, vm);
+assert.equal(pmCall('getDefaultTextClassifierPackageName()Ljava/lang/String;'), 'com.android.textclassifier');
+assert.equal(pmCall('isPackageStateProtected(Ljava/lang/String;I)Z', ['com.android.systemui', 0]), 1);
+assert.equal(pmCall('isPackageStateProtected(Ljava/lang/String;I)Z', ['com.example', 0]), 0);
+
 console.log('framework state OK');
