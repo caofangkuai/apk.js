@@ -10297,6 +10297,463 @@ ACT_STATIC.set('isRunningInTestHarness()Z', () => 0);
 ACT_STATIC.set('isRunningInUserTestHarness()Z', () => 0);
 ACT_STATIC.set('setVrThread(I)V', (_self, [tid]) => { ACT_STATIC.__vrThread = toInt(tid); });
 
+/* ==== ActivityManager 隐藏 API 补全：进程状态/兼容模式/用户切换/广播记账 ==== */
+
+const ACTIVITY_PROCESS_STATE_NAMES = [
+  'PERSISTENT', 'PERSISTENT_UI', 'TOP', 'BOUND_TOP', 'FOREGROUND_SERVICE',
+  'BOUND_FOREGROUND_SERVICE', 'IMPORTANT_FOREGROUND', 'IMPORTANT_BACKGROUND',
+  'TRANSIENT_BACKGROUND', 'BACKUP', 'SERVICE', 'RECEIVER', 'TOP_SLEEPING',
+  'HEAVY_WEIGHT', 'HOME', 'LAST_ACTIVITY', 'CACHED_ACTIVITY', 'CACHED_ACTIVITY_CLIENT',
+  'CACHED_RECENT', 'CACHED_EMPTY', 'NONEXISTENT',
+];
+
+function activityManagerState(vm) {
+  if (!vm.$activityManagerState) {
+    vm.$activityManagerState = {
+      compatMode: -3,
+      packageCompat: new Map(),
+      packageAsk: new Map(),
+      importanceListeners: [],
+      stoppedPackages: new Set(),
+      killedUids: new Set(),
+      uidStates: new Map(),
+      memoryTrim: new Map(),
+      grantedUris: new Map(),
+      deviceLocales: [],
+      compileSdkWarnings: new Set(),
+      appInfoChanges: [],
+      homeListeners: [],
+      appErrors: new Map(),
+      heldLocks: new Map(),
+      stoppedUsers: new Set(),
+      bugreportWhitelist: null,
+      dumpText: null,
+      stickyBroadcasts: new Map(),
+      wakeupAlarms: [],
+      alarmStarts: [],
+      alarmFinishes: [],
+      appUid: vm.appUid ?? 10000,
+    };
+  }
+  return vm.$activityManagerState;
+}
+
+function activityUserServicePeer(vm) {
+  try {
+    return vm.getSystemService?.('user')?.$peer ?? null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function activityCurrentUser(vm) {
+  const peer = activityUserServicePeer(vm);
+  if (peer && typeof peer.currentUserId === 'number') return peer.currentUserId;
+  return vm.$activityCurrentUser | 0;
+}
+
+function activitySwitchUser(vm, userId) {
+  const id = userId | 0;
+  const peer = activityUserServicePeer(vm);
+  if (activityManagerState(vm).stoppedUsers.has(id)) return false;
+  if (peer?.users instanceof Map && !peer.users.has(id)) return false;
+  if (id === activityCurrentUser(vm)) return false;
+  vm.$activityCurrentUser = id;
+  activityManagerState(vm).stoppedUsers.delete(id);
+  if (peer?.users instanceof Map) {
+    peer.currentUserId = id;
+    peer.foregroundUserId = id;
+  }
+  return true;
+}
+
+function activityIsUserRunning(vm, userId) {
+  const id = userId | 0;
+  const state = activityManagerState(vm);
+  if (state.stoppedUsers.has(id)) return false;
+  const peer = activityUserServicePeer(vm);
+  if (peer?.users instanceof Map) return peer.users.has(id);
+  return id === 0;
+}
+
+function activityUserHandleId(userHandle) {
+  const peer = userHandle?.$peer ?? userHandle;
+  if (typeof peer === 'number') return peer | 0;
+  if (typeof peer?.id === 'number') return peer.id | 0;
+  if (typeof peer?.identifier === 'number') return peer.identifier | 0;
+  return 0;
+}
+
+function activityCapabilitiesSummary(capabilities) {
+  const caps = capabilities | 0;
+  const names = [];
+  if (caps & 1) names.push('FOREGROUND_LOCATION');
+  if (caps & 2) names.push('FOREGROUND_CAMERA');
+  if (caps & 4) names.push('FOREGROUND_MICROPHONE');
+  if (caps & 8) names.push('NETWORK');
+  return names.length ? names.join(' ') : 'NONE';
+}
+
+function activityRemoveVirtualTree(root) {
+  const prefix = VIRTUAL_FS.normalize(root);
+  for (const path of [...VIRTUAL_FS.files.keys()]) {
+    if (path === prefix || path.startsWith(`${prefix}/`)) VIRTUAL_FS.files.delete(path);
+  }
+  for (const dir of [...VIRTUAL_FS.dirs]) {
+    if (dir === prefix || dir.startsWith(`${prefix}/`)) VIRTUAL_FS.dirs.delete(dir);
+  }
+}
+
+function activityComponentKey(component) {
+  const peer = component?.$peer ?? component;
+  if (!peer) return null;
+  const pkg = peer.pkg ?? peer.mPackage ?? null;
+  const cls = peer.cls ?? peer.mClass ?? null;
+  if (!pkg && !cls) return null;
+  return `${pkg ?? ''}/${cls ?? ''}`;
+}
+
+ACT_METHODS.set('getFrontActivityScreenCompatMode()I', (_self, _args, vm) =>
+  activityManagerState(vm).compatMode | 0);
+ACT_METHODS.set('setFrontActivityScreenCompatMode(I)V', (_self, [mode], vm) => {
+  activityManagerState(vm).compatMode = toInt(mode);
+});
+ACT_METHODS.set('getPackageScreenCompatMode(Ljava/lang/String;)I', (_self, [packageName], vm) =>
+  activityManagerState(vm).packageCompat.get(jsString(packageName)) ?? -3);
+ACT_METHODS.set('setPackageScreenCompatMode(Ljava/lang/String;I)V', (_self, [packageName, compatMode], vm) => {
+  const state = activityManagerState(vm);
+  const key = jsString(packageName);
+  const requested = toInt(compatMode);
+  let mode = requested;
+  if (requested === -1) mode = 1;
+  else if (requested === -2) mode = 0;
+  else if (requested === 2) mode = (state.packageCompat.get(key) ?? 0) === 1 ? 0 : 1;
+  state.packageCompat.set(key, mode);
+});
+ACT_METHODS.set('getPackageAskScreenCompat(Ljava/lang/String;)Z', (_self, [packageName], vm) =>
+  (activityManagerState(vm).packageAsk.get(jsString(packageName)) ? 1 : 0));
+ACT_METHODS.set('setPackageAskScreenCompat(Ljava/lang/String;Z)V', (_self, [packageName, ask], vm) => {
+  activityManagerState(vm).packageAsk.set(jsString(packageName), !!ask);
+});
+ACT_METHODS.set('clearApplicationUserData(Ljava/lang/String;Landroid/content/pm/IPackageDataObserver;)Z',
+  (_self, [packageName, observer], vm) => {
+    const name = jsString(packageName);
+    activityRemoveVirtualTree(`/data/data/${name}`);
+    activityRemoveVirtualTree(`/data/user/0/${name}`);
+    activityRemoveVirtualTree(`/data/user_de/0/${name}`);
+    activityRemoveVirtualTree(`/storage/emulated/0/Android/data/${name}`);
+    if (observer) {
+      try {
+        vm.invokeInterface(observer, 'onRemoveCompleted', '(Ljava/lang/String;Z)V', [name, true]);
+      } catch (_error) {
+        // 观察者异常不影响清理结果。
+      }
+    }
+    return true;
+  });
+ACT_METHODS.set('getGrantedUriPermissions(Ljava/lang/String;)Landroid/content/pm/ParceledListSlice;',
+  (_self, [packageName], vm) => {
+    const slice = vm.allocateRawObject('Landroid/content/pm/ParceledListSlice;');
+    slice.$peer = { items: [...(activityManagerState(vm).grantedUris.get(jsString(packageName)) ?? [])] };
+    return slice;
+  });
+ACT_METHODS.set('clearGrantedUriPermissions(Ljava/lang/String;)V', (_self, [packageName], vm) => {
+  activityManagerState(vm).grantedUris.delete(jsString(packageName));
+});
+ACT_METHODS.set('getRunningExternalApplications()Ljava/util/List;', (_self, _args, vm) => makeList(vm, []));
+ACT_METHODS.set('setProcessMemoryTrimLevel(Ljava/lang/String;II)Z', (_self, [packageName, uid, level], vm) => {
+  activityManagerState(vm).memoryTrim.set(jsString(packageName), { uid: uid | 0, level: level | 0 });
+  return true;
+});
+ACT_METHODS.set('getUidProcessState(I)I', (_self, [uid], vm) => {
+  const state = activityManagerState(vm);
+  const id = uid | 0;
+  if (state.killedUids.has(id)) return 20;
+  const recorded = state.uidStates.get(id);
+  if (recorded !== undefined) return recorded | 0;
+  return id === state.appUid ? 2 : 19;
+});
+ACT_METHODS.set('getUidProcessCapabilities(I)I', (_self, [uid], vm) => {
+  const id = uid | 0;
+  return id === activityManagerState(vm).appUid ? 15 : 0;
+});
+ACT_METHODS.set('getPackageImportance(Ljava/lang/String;)I', (_self, [packageName], vm) => {
+  const state = activityManagerState(vm);
+  const name = jsString(packageName);
+  if (state.stoppedPackages.has(name)) return 1000;
+  return name === vm.packageName ? 100 : 400;
+});
+ACT_METHODS.set('getUidImportance(I)I', (_self, [uid], vm) => {
+  const state = activityManagerState(vm);
+  const id = uid | 0;
+  if (state.killedUids.has(id)) return 1000;
+  return id === state.appUid ? 100 : 400;
+});
+ACT_METHODS.set('getTotalRam()J', (_self, _args) => BigInt(deviceCapabilities().memoryBytes));
+ACT_METHODS.set('addOnUidImportanceListener(Landroid/app/ActivityManager$OnUidImportanceListener;I)V',
+  (_self, [listener, cutoff], vm) => {
+    if (!listener) return;
+    activityManagerState(vm).importanceListeners.push({ listener, cutoff: toInt(cutoff) });
+  });
+ACT_METHODS.set('removeOnUidImportanceListener(Landroid/app/ActivityManager$OnUidImportanceListener;)V',
+  (_self, [listener], vm) => {
+    const state = activityManagerState(vm);
+    state.importanceListeners = state.importanceListeners.filter((entry) => entry.listener !== listener);
+  });
+ACT_METHODS.set('killUid(ILjava/lang/String;)V', (_self, [uid], vm) => {
+  const state = activityManagerState(vm);
+  const id = uid | 0;
+  state.killedUids.add(id);
+  state.uidStates.set(id, 20);
+});
+ACT_METHODS.set('forceStopPackageAsUser(Ljava/lang/String;I)V', (_self, [packageName, userId], vm) => {
+  const state = activityManagerState(vm);
+  const name = jsString(packageName);
+  state.stoppedPackages.add(name);
+  state.uidStates.set(state.appUid, 20);
+  if ((userId | 0) !== activityCurrentUser(vm)) state.stoppedPackages.add(`${name}@${userId | 0}`);
+});
+ACT_METHODS.set('forceStopPackage(Ljava/lang/String;)V', (self, [packageName], vm) => {
+  ACT_METHODS.get('forceStopPackageAsUser(Ljava/lang/String;I)V')(self, [packageName, activityCurrentUser(vm)], vm);
+});
+ACT_METHODS.set('setDeviceLocales(Landroid/os/LocaleList;)V', (_self, [locales], vm) => {
+  const peer = locales?.$peer ?? locales;
+  activityManagerState(vm).deviceLocales = Array.isArray(peer?.locales) ? [...peer.locales] : [];
+});
+ACT_METHODS.set('getSupportedLocales()Ljava/util/Collection;', (_self, _args, vm) => {
+  const stored = activityManagerState(vm).deviceLocales;
+  if (Array.isArray(stored) && stored.length) return makeList(vm, [...stored]);
+  const locale = vm.allocateRawObject('Ljava/util/Locale;');
+  locale.$peer = { language: 'en', country: 'US' };
+  return makeList(vm, [locale]);
+});
+ACT_METHODS.set('alwaysShowUnsupportedCompileSdkWarning(Landroid/content/ComponentName;)V', (_self, [component], vm) => {
+  const key = activityComponentKey(component);
+  if (key) activityManagerState(vm).compileSdkWarnings.add(key);
+});
+ACT_METHODS.set('switchUser(I)Z', (_self, [userId], vm) => (activitySwitchUser(vm, userId) ? 1 : 0));
+ACT_METHODS.set('switchUser(Landroid/os/UserHandle;)Z', (_self, [userHandle], vm) =>
+  (activitySwitchUser(vm, activityUserHandleId(userHandle)) ? 1 : 0));
+ACT_METHODS.set('startProfile(Landroid/os/UserHandle;)Z', (_self, [userHandle], vm) => {
+  const id = activityUserHandleId(userHandle);
+  const peer = activityUserServicePeer(vm);
+  if (peer?.users instanceof Map) return peer.users.has(id) ? 1 : 0;
+  return id === 0 ? 1 : 0;
+});
+ACT_METHODS.set('stopProfile(Landroid/os/UserHandle;)Z', (_self, [userHandle], vm) => {
+  const id = activityUserHandleId(userHandle);
+  if (id === 0) return 0;
+  activityManagerState(vm).stoppedUsers.add(id);
+  return 1;
+});
+ACT_METHODS.set('updateMccMncConfiguration(Ljava/lang/String;Ljava/lang/String;)Z', (_self, [mcc, mnc], vm) => {
+  const nextMcc = jsString(mcc) || '';
+  const nextMnc = jsString(mnc) || '';
+  const changed = vm.$mcc !== nextMcc || vm.$mnc !== nextMnc;
+  vm.$mcc = nextMcc;
+  vm.$mnc = nextMnc;
+  return changed ? 1 : 0;
+});
+ACT_METHODS.set('stopUser(IZ)Z', (_self, [userId, _force], vm) => {
+  const id = userId | 0;
+  if (id === 0) return 0;
+  activityManagerState(vm).stoppedUsers.add(id);
+  return 1;
+});
+ACT_METHODS.set('isUserRunning(I)Z', (_self, [userId], vm) => (activityIsUserRunning(vm, userId) ? 1 : 0));
+ACT_METHODS.set('isVrModePackageEnabled(Landroid/content/ComponentName;)Z', (_self, [component], vm) => {
+  const key = activityComponentKey(component);
+  return key && key === vm.$vrPackage ? 1 : 0;
+});
+ACT_METHODS.set('scheduleApplicationInfoChanged(Ljava/util/List;I)V', (_self, [applications], vm) => {
+  const items = Array.isArray(applications?.$peer?.items) ? applications.$peer.items : [];
+  activityManagerState(vm).appInfoChanges.push(...items);
+});
+ACT_METHODS.set('isProfileForeground(Landroid/os/UserHandle;)Z', (_self, [userHandle], vm) => {
+  const id = activityUserHandleId(userHandle);
+  return activityIsUserRunning(vm, id) ? 1 : 0;
+});
+ACT_METHODS.set('killProcessesWhenImperceptible([ILjava/lang/String;)V', (_self, [pids], vm) => {
+  const state = activityManagerState(vm);
+  const items = Array.isArray(pids?.$data) ? pids.$data : [];
+  for (const pid of items) state.uidStates.set(`pid:${pid | 0}`, 20);
+});
+ACT_METHODS.set('getBugreportWhitelistedPackages()Ljava/util/List;', (_self, _args, vm) => {
+  const state = activityManagerState(vm);
+  const items = state.bugreportWhitelist ?? (vm.packageName ? [vm.packageName] : []);
+  return makeList(vm, [...items]);
+});
+ACT_METHODS.set('addHomeVisibilityListener(Ljava/util/concurrent/Executor;Landroid/app/HomeVisibilityListener;)V',
+  (_self, [executor, listener], vm) => {
+    if (!listener) return;
+    activityManagerState(vm).homeListeners.push({ executor, listener });
+    try {
+      vm.invokeInterface(listener, 'onHomeVisibilityChanged', '(Z)V', [true]);
+    } catch (_error) {
+      // 监听器异常不影响注册。
+    }
+  });
+ACT_METHODS.set('removeHomeVisibilityListener(Landroid/app/HomeVisibilityListener;)V', (_self, [listener], vm) => {
+  const state = activityManagerState(vm);
+  state.homeListeners = state.homeListeners.filter((entry) => entry.listener !== listener);
+});
+ACT_METHODS.set('resetAppErrors()V', (_self, _args, vm) => {
+  activityManagerState(vm).appErrors.clear();
+});
+ACT_METHODS.set('holdLock(Landroid/os/IBinder;I)V', (_self, [binder, timeout], vm) => {
+  const key = binder?.$peer?.id ?? binder?.$peer?.name ?? 'binder';
+  activityManagerState(vm).heldLocks.set(String(key), toInt(timeout));
+});
+ACT_METHODS.set('waitForBroadcastIdle()V', (_self, _args, vm) => {
+  vm.$broadcastIdle = true;
+});
+
+ACT_STATIC.set('printCapabilitiesSummary(Ljava/io/PrintWriter;I)V', (_self, [writer, capabilities], vm) => {
+  try {
+    vm.invokeInterface(writer, 'println', '(Ljava/lang/String;)V', [activityCapabilitiesSummary(capabilities)]);
+  } catch (_error) {
+    // 输出目标不可用时忽略。
+  }
+});
+ACT_STATIC.set('printCapabilitiesSummary(Ljava/lang/StringBuilder;I)V', (_self, [builder, capabilities], vm) => {
+  try {
+    vm.invokeInterface(builder, 'append', '(Ljava/lang/String;)Ljava/lang/StringBuilder;',
+      [activityCapabilitiesSummary(capabilities)]);
+  } catch (_error) {
+    // 同上。
+  }
+});
+ACT_STATIC.set('printCapabilitiesFull(Ljava/io/PrintWriter;I)V', (_self, [writer, capabilities], vm) => {
+  const caps = capabilities | 0;
+  const text = [
+    `caps=0x${(caps >>> 0).toString(16)}`,
+    `location=${(caps & 1) !== 0}`,
+    `camera=${(caps & 2) !== 0}`,
+    `microphone=${(caps & 4) !== 0}`,
+    `network=${(caps & 8) !== 0}`,
+  ].join(' ');
+  try {
+    vm.invokeInterface(writer, 'println', '(Ljava/lang/String;)V', [text]);
+  } catch (_error) {
+    // 同上。
+  }
+});
+ACT_STATIC.set('getCapabilitiesSummary(I)Ljava/lang/String;', (_self, [capabilities]) =>
+  activityCapabilitiesSummary(capabilities));
+ACT_STATIC.set('processStateAmToProto(I)I', (_self, [state]) => {
+  const value = toInt(state);
+  return value < -1 ? 0 : Math.min(21, value + 1);
+});
+ACT_STATIC.set('isProcStateBackground(I)Z', (_self, [state]) => (toInt(state) >= 8 ? 1 : 0));
+ACT_STATIC.set('isForegroundService(I)Z', (_self, [state]) => (toInt(state) === 4 ? 1 : 0));
+ACT_STATIC.set('isStartResultSuccessful(I)Z', (_self, [result]) => {
+  const value = toInt(result);
+  return value >= 0 && value <= 99 ? 1 : 0;
+});
+ACT_STATIC.set('isStartResultFatalError(I)Z', (_self, [result]) => {
+  const value = toInt(result);
+  return value >= -100 && value <= -1 ? 1 : 0;
+});
+ACT_STATIC.set('staticGetMemoryClass()I', () => 256);
+ACT_STATIC.set('staticGetLargeMemoryClass()I', () => 512);
+ACT_STATIC.set('isLowRamDeviceStatic()Z', () => 0);
+ACT_STATIC.set('isSmallBatteryDevice()Z', () => 0);
+ACT_STATIC.set('isHighEndGfx()Z', () => (deviceCapabilities().cores >= 4 ? 1 : 0));
+ACT_STATIC.set('getMaxRecentTasksStatic()I', () => 50);
+ACT_STATIC.set('checkComponentPermission(Ljava/lang/String;IIZ)I', (_self, [permission, pid, uid, exported]) => {
+  const id = uid | 0;
+  if (id === 0 || id === 1000) return 0;
+  if (permission === null || permission === undefined) return exported ? 0 : -1;
+  return 0;
+});
+ACT_STATIC.set('checkUidPermission(Ljava/lang/String;I)I', (_self, [permission, uid]) => {
+  const id = uid | 0;
+  if (id === 0 || id === 1000) return 0;
+  return permission === null || permission === undefined ? -1 : 0;
+});
+ACT_STATIC.set('handleIncomingUser(IIIZZLjava/lang/String;Ljava/lang/String;)I',
+  (_self, [_pid, uid, userId, _allowAll, _requireFull, _name, _packageName], vm) => {
+    const id = userId | 0;
+    if (id === -2) return activityCurrentUser(vm);
+    if (id === -1) return 0;
+    if ((uid | 0) === 0 || (uid | 0) === 1000) return id;
+    return id;
+  });
+ACT_STATIC.set('getCurrentUser()I', (_self, _args, vm) => activityCurrentUser(vm));
+ACT_STATIC.set('logoutCurrentUser()V', (_self, _args, vm) => {
+  vm.$activityCurrentUser = 0;
+  const peer = activityUserServicePeer(vm);
+  if (peer && typeof peer.currentUserId === 'number') peer.currentUserId = 0;
+});
+ACT_STATIC.set('dumpPackageStateStatic(Ljava/io/FileDescriptor;Ljava/lang/String;)V', (_self, [fd, packageName], vm) => {
+  const state = activityManagerState(vm);
+  const name = jsString(packageName);
+  const text = [
+    `Package [${name}]`,
+    `  stopped=${state.stoppedPackages.has(name)}`,
+    `  importance=${name === vm.packageName ? 100 : 400}`,
+    `  uid=${state.appUid}`,
+  ].join('\n');
+  const path = fd?.$peer?.path ?? fd?.path;
+  if (path) VIRTUAL_FS.write(path, new TextEncoder().encode(text));
+  state.dumpText = text;
+});
+ACT_STATIC.set('isSystemReady()Z', () => 1);
+ACT_STATIC.set('broadcastStickyIntent(Landroid/content/Intent;I)V', (_self, [intent], vm) => {
+  const peer = intent?.$peer ?? intent;
+  if (!peer?.action) return;
+  if (!vm.$stickyBroadcasts) vm.$stickyBroadcasts = new Map();
+  vm.$stickyBroadcasts.set(jsString(peer.action), intent);
+});
+ACT_STATIC.set('broadcastStickyIntent(Landroid/content/Intent;II)V', (_self, [intent], vm) => {
+  const peer = intent?.$peer ?? intent;
+  if (!peer?.action) return;
+  if (!vm.$stickyBroadcasts) vm.$stickyBroadcasts = new Map();
+  vm.$stickyBroadcasts.set(jsString(peer.action), intent);
+});
+ACT_STATIC.set('resumeAppSwitches()V', (_self, _args, vm) => {
+  vm.$appSwitchesResumed = true;
+});
+ACT_STATIC.set('noteWakeupAlarm(Landroid/app/PendingIntent;Landroid/os/WorkSource;ILjava/lang/String;Ljava/lang/String;)V',
+  (_self, [pendingIntent, workSource, sourceUid, sourcePkg, tag], vm) => {
+    const state = activityManagerState(vm);
+    state.wakeupAlarms.push({
+      pendingIntent,
+      workSource,
+      sourceUid: sourceUid | 0,
+      sourcePkg: jsString(sourcePkg),
+      tag: jsString(tag),
+    });
+  });
+ACT_STATIC.set('noteAlarmStart(Landroid/app/PendingIntent;Landroid/os/WorkSource;ILjava/lang/String;)V',
+  (_self, [pendingIntent, workSource, sourceUid, tag], vm) => {
+    activityManagerState(vm).alarmStarts.push({
+      pendingIntent, workSource, sourceUid: sourceUid | 0, tag: jsString(tag),
+    });
+  });
+ACT_STATIC.set('noteAlarmFinish(Landroid/app/PendingIntent;Landroid/os/WorkSource;ILjava/lang/String;)V',
+  (_self, [pendingIntent, workSource, sourceUid, tag], vm) => {
+    activityManagerState(vm).alarmFinishes.push({
+      pendingIntent, workSource, sourceUid: sourceUid | 0, tag: jsString(tag),
+    });
+  });
+ACT_STATIC.set('getService()Landroid/app/IActivityManager;', (_self, _args, vm) => {
+  if (!vm.activityManagerServiceObject) {
+    const object = vm.allocateRawObject('Landroid/app/IActivityManager;');
+    object.$peer = { vm, service: true };
+    vm.activityManagerServiceObject = object;
+  }
+  return vm.activityManagerServiceObject;
+});
+ACT_STATIC.set('setPersistentVrThread(I)V', (_self, [tid], vm) => {
+  vm.$persistentVrThread = toInt(tid);
+});
+ACT_STATIC.set('procStateToString(I)Ljava/lang/String;', (_self, [state]) => {
+  const value = toInt(state);
+  if (value < 0 || value >= ACTIVITY_PROCESS_STATE_NAMES.length) return 'UNKNOWN';
+  return ACTIVITY_PROCESS_STATE_NAMES[value];
+});
+
 /* ==========================================================================
  * android.animation：可推进的动画引擎
  * 宿主维护 Animator 的取值、插值、重复、监听与目标属性写入；浏览器用

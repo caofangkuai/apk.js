@@ -420,4 +420,103 @@ assert.equal(peerCall(SM, 'getManageSpaceActivityIntent(Ljava/lang/String;I)Land
   ['com.example', 1]), null);
 assert.equal(peerCall(SM, 'getExternalStorageMountMode(ILjava/lang/String;)I', storageService, [10123, 'com.example']), 1);
 
+/* 24. ActivityManager：进程状态/兼容模式/用户切换/广播记账 */
+const ACT = 'Landroid/app/ActivityManager;';
+const activityService = vm.getSystemService('activity');
+const LOCALE_LIST = 'Landroid/os/LocaleList;';
+
+assert.equal(stat(ACT, 'staticGetMemoryClass()I'), 256);
+assert.equal(stat(ACT, 'staticGetLargeMemoryClass()I'), 512);
+assert.equal(stat(ACT, 'isLowRamDeviceStatic()Z'), 0);
+assert.equal(stat(ACT, 'getMaxRecentTasksStatic()I'), 50);
+assert.ok([0, 1].includes(stat(ACT, 'isHighEndGfx()Z')));
+assert.equal(stat(ACT, 'processStateAmToProto(I)I', [-1]), 0);
+assert.equal(stat(ACT, 'processStateAmToProto(I)I', [2]), 3);
+assert.equal(stat(ACT, 'isProcStateBackground(I)Z', [7]), 0);
+assert.equal(stat(ACT, 'isProcStateBackground(I)Z', [8]), 1);
+assert.equal(stat(ACT, 'isForegroundService(I)Z', [4]), 1);
+assert.equal(stat(ACT, 'isStartResultSuccessful(I)Z', [3]), 1);
+assert.equal(stat(ACT, 'isStartResultSuccessful(I)Z', [-96]), 0);
+assert.equal(stat(ACT, 'isStartResultFatalError(I)Z', [-96]), 1);
+assert.equal(stat(ACT, 'procStateToString(I)Ljava/lang/String;', [2]), 'TOP');
+assert.equal(stat(ACT, 'procStateToString(I)Ljava/lang/String;', [20]), 'NONEXISTENT');
+assert.equal(stat(ACT, 'getCapabilitiesSummary(I)Ljava/lang/String;', [3]), 'FOREGROUND_LOCATION FOREGROUND_CAMERA');
+assert.equal(stat(ACT, 'checkComponentPermission(Ljava/lang/String;IIZ)I', [null, 1000, 1000, true]), 0);
+assert.equal(stat(ACT, 'checkUidPermission(Ljava/lang/String;I)I', ['android.permission.CAMERA', 10123]), 0);
+assert.equal(stat(ACT, 'isSystemReady()Z'), 1);
+assert.equal(stat(ACT, 'getCurrentUser()I'), 0);
+
+// 兼容模式
+peerCall(ACT, 'setFrontActivityScreenCompatMode(I)V', activityService, [1]);
+assert.equal(peerCall(ACT, 'getFrontActivityScreenCompatMode()I', activityService), 1);
+peerCall(ACT, 'setPackageScreenCompatMode(Ljava/lang/String;I)V', activityService, ['com.example', 2]);
+assert.equal(peerCall(ACT, 'getPackageScreenCompatMode(Ljava/lang/String;)I', activityService, ['com.example']), 1);
+peerCall(ACT, 'setPackageScreenCompatMode(Ljava/lang/String;I)V', activityService, ['com.example', 2]);
+assert.equal(peerCall(ACT, 'getPackageScreenCompatMode(Ljava/lang/String;)I', activityService, ['com.example']), 0);
+peerCall(ACT, 'setPackageAskScreenCompat(Ljava/lang/String;Z)V', activityService, ['com.example', true]);
+assert.equal(peerCall(ACT, 'getPackageAskScreenCompat(Ljava/lang/String;)Z', activityService, ['com.example']), 1);
+
+// 进程状态/重要性
+const appUid = vm.appUid ?? 10000;
+assert.equal(peerCall(ACT, 'getUidProcessState(I)I', activityService, [appUid]), 2);
+assert.equal(peerCall(ACT, 'getUidProcessCapabilities(I)I', activityService, [appUid]), 15);
+assert.equal(peerCall(ACT, 'getUidImportance(I)I', activityService, [appUid]), 100);
+assert.ok(peerCall(ACT, 'getTotalRam()J', activityService) > 0n);
+peerCall(ACT, 'killUid(ILjava/lang/String;)V', activityService, [appUid, 'test']);
+assert.equal(peerCall(ACT, 'getUidProcessState(I)I', activityService, [appUid]), 20);
+assert.equal(peerCall(ACT, 'getUidImportance(I)I', activityService, [appUid]), 1000);
+
+// 用户切换/运行状态
+assert.equal(peerCall(ACT, 'switchUser(I)Z', activityService, [0]), 0);
+assert.equal(peerCall(ACT, 'switchUser(I)Z', activityService, [profileId]), 1);
+assert.equal(stat(ACT, 'getCurrentUser()I'), profileId);
+assert.equal(peerCall(ACT, 'switchUser(Landroid/os/UserHandle;)Z', activityService, [userHandle(0)]), 1);
+assert.equal(stat(ACT, 'getCurrentUser()I'), 0);
+assert.equal(peerCall(ACT, 'isUserRunning(I)Z', activityService, [0]), 1);
+assert.equal(peerCall(ACT, 'startProfile(Landroid/os/UserHandle;)Z', activityService, [userHandle(0)]), 1);
+assert.equal(peerCall(ACT, 'stopProfile(Landroid/os/UserHandle;)Z', activityService, [userHandle(profileId)]), 1);
+assert.equal(peerCall(ACT, 'isUserRunning(I)Z', activityService, [profileId]), 0);
+assert.equal(peerCall(ACT, 'switchUser(I)Z', activityService, [profileId]), 0);
+stat(ACT, 'logoutCurrentUser()V');
+assert.equal(stat(ACT, 'getCurrentUser()I'), 0);
+
+// 区域设置
+const localeList = stat(LOCALE_LIST, 'forLanguageTags(Ljava/lang/String;)Landroid/os/LocaleList;', ['zh-CN,en-US']);
+peerCall(ACT, 'setDeviceLocales(Landroid/os/LocaleList;)V', activityService, [localeList]);
+const supported = peerCall(ACT, 'getSupportedLocales()Ljava/util/Collection;', activityService);
+assert.equal(supported.$peer.items.length, 2);
+assert.equal(peerCall('Ljava/util/Locale;', 'toString()Ljava/lang/String;', supported.$peer.items[0]), 'zh-CN');
+
+// 清理数据/URI 权限/内存裁剪
+let removed = null;
+peerCall(ACT, 'clearApplicationUserData(Ljava/lang/String;Landroid/content/pm/IPackageDataObserver;)Z', activityService,
+  ['com.example', { onRemoveCompleted: (pkg, success) => { removed = [pkg, success]; } }]);
+assert.deepEqual(removed, ['com.example', true]);
+assert.equal(peerCall(ACT, 'getGrantedUriPermissions(Ljava/lang/String;)Landroid/content/pm/ParceledListSlice;',
+  activityService, ['com.example']).$peer.items.length, 0);
+peerCall(ACT, 'clearGrantedUriPermissions(Ljava/lang/String;)V', activityService, ['com.example']);
+assert.equal(peerCall(ACT, 'setProcessMemoryTrimLevel(Ljava/lang/String;II)Z', activityService,
+  ['com.example', 10123, 5]), true);
+peerCall(ACT, 'forceStopPackage(Ljava/lang/String;)V', activityService, ['com.example']);
+assert.equal(peerCall(ACT, 'getPackageImportance(Ljava/lang/String;)I', activityService, ['com.example']), 1000);
+
+// 广播/闹钟/家庭可见性/转储
+const sticky = vm.allocateRawObject('Landroid/content/Intent;');
+sticky.$peer = { action: 'com.example.STICKY' };
+stat(ACT, 'broadcastStickyIntent(Landroid/content/Intent;I)V', [sticky, 0]);
+assert.equal(vm.$stickyBroadcasts.get('com.example.STICKY'), sticky);
+stat(ACT, 'noteWakeupAlarm(Landroid/app/PendingIntent;Landroid/os/WorkSource;ILjava/lang/String;Ljava/lang/String;)V',
+  [null, null, 10123, 'com.example', 'tag']);
+assert.equal(vm.$activityManagerState.wakeupAlarms.length, 1);
+let homeVisible = null;
+peerCall(ACT, 'addHomeVisibilityListener(Ljava/util/concurrent/Executor;Landroid/app/HomeVisibilityListener;)V',
+  activityService, [null, { onHomeVisibilityChanged: (visible) => { homeVisible = visible; } }]);
+assert.equal(homeVisible, true);
+const service = stat(ACT, 'getService()Landroid/app/IActivityManager;');
+assert.equal(service.$peer.service, true);
+stat(ACT, 'dumpPackageStateStatic(Ljava/io/FileDescriptor;Ljava/lang/String;)V',
+  [{ $peer: { path: '/data/local/tmp/am-dump.txt' } }, 'com.example']);
+assert.match(vm.$activityManagerState.dumpText, /Package \[com\.example\]/);
+assert.equal(peerCall(ACT, 'getBugreportWhitelistedPackages()Ljava/util/List;', activityService).$peer.items.length, 0);
+
 console.log('framework state OK');

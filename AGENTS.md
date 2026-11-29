@@ -175,6 +175,20 @@ npm run site
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
 
+### 本轮已完成（2026-11-29 第二十四轮：ActivityManager 隐藏 API 补全）
+
+按 `check-sdk` 缺失清单补全 `android.app.ActivityManager` 的 72 个隐藏方法（110 个方法键 0 缺失）：
+
+1. **进程状态**：`processStateAmToProto`（AM 状态 → proto 枚举）、`isProcStateBackground`、`isForegroundService`、`isStartResultSuccessful/isStartResultFatalError`、`procStateToString`、`getUidProcessState/getUidProcessCapabilities`、`getUidImportance/getPackageImportance`、`killUid`、`setProcessMemoryTrimLevel`、`killProcessesWhenImperceptible` 都从同一份 `$activityManagerState`（uid 状态/被杀集合/裁剪表）读取。
+2. **能力摘要**：`getCapabilitiesSummary`、`printCapabilitiesSummary(PrintWriter|StringBuilder,int)`、`printCapabilitiesFull` 按 capability 位（位置/相机/麦克风/网络）生成文本并写入真实输出目标。
+3. **兼容模式**：前台 Activity 与按包兼容模式（`COMPAT_MODE_TOGGLE` 真实翻转）、`getPackageAskScreenCompat/setPackageAskScreenCompat`。
+4. **用户状态**：`getCurrentUser`、`switchUser(int|UserHandle)`、`startProfile/stopProfile`、`stopUser/isUserRunning`、`isProfileForeground`、`logoutCurrentUser`、`updateMccMncConfiguration` 与 UserManager 服务对象共享 `currentUserId/foregroundUserId`，已停止的用户拒绝切换。
+5. **应用数据与 URI 权限**：`clearApplicationUserData` 递归删除 `/data/data`、`/data/user/0`、`/data/user_de/0`、外部 `Android/data` 下的应用目录并回调 `IPackageDataObserver.onRemoveCompleted`；`getGrantedUriPermissions/clearGrantedUriPermissions` 维护按包授权表。
+6. **广播/闹钟/转储**：`broadcastStickyIntent` 写入 sticky 表，`noteWakeupAlarm/noteAlarmStart/noteAlarmFinish` 记录记账条目，`dumpPackageStateStatic` 写真实 FileDescriptor 路径，`getService` 返回类型正确的 `IActivityManager` 代理对象，`holdLock/waitForBroadcastIdle/resumeAppSwitches/setPersistentVrThread` 更新运行状态。
+7. **静态工具**：内存等级、`getTotalRam`、`isHighEndGfx`、`getMaxRecentTasksStatic`、`checkComponentPermission/checkUidPermission`、`handleIncomingUser`（`USER_CURRENT=-2` 解析为当前用户）、`isSystemReady`、`getBugreportWhitelistedPackages`、`alwaysShowUnsupportedCompileSdkWarning`、`scheduleApplicationInfoChanged`、`resetAppErrors`、`getSupportedLocales/setDeviceLocales`、`addHomeVisibilityListener`（注册后立即回调当前前台状态）。
+8. **回归**：`tests/framework-state.mjs` 新增 ActivityManager 段落，覆盖静态映射、兼容模式、uid 状态/重要性、用户切换与停止、区域设置、数据清理回调、sticky 广播、闹钟记账、家庭可见性与 dump。
+9. **覆盖率**：`check-sdk` 缺失 2831 → 2759（ActivityManager 0 缺失），方法覆盖 9891/12722 → 9963/12722；`docs:coverage` / `test:all` / `build` / `site` 全绿。
+
 ### 本轮已完成（2026-11-29 第二十三轮：StorageManager/StorageVolume/VolumeInfo/DiskInfo/VolumeRecord 存储模型）
 
 按 `check-sdk` 缺失清单补全整个 storage 命名空间（StorageManager 缺失 92 → 0，StorageVolume 19 → 0），并新增三个真实模型类：
