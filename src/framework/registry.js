@@ -2666,6 +2666,80 @@ function userManagerAddRecord(state, options) {
   return record;
 }
 
+/** Bundle 的 map 可能是 Map 也可能是普通对象，统一复制成 Map。 */
+function userBundleMap(bundle) {
+  const map = bundle?.$peer?.map;
+  if (map instanceof Map) return new Map(map);
+  if (map && typeof map === 'object') return new Map(Object.entries(map));
+  return new Map();
+}
+
+function userBundleFromMap(vm, map) {
+  const bundle = vm.allocateRawObject('Landroid/os/Bundle;');
+  bundle.$peer = { vm, map: new Map(map || []) };
+  return bundle;
+}
+
+function userApplicationRestrictions(state, vm, userId, pkg) {
+  const key = `${Number(userId) | 0}:${jsString(pkg) ?? ''}`;
+  return userBundleFromMap(vm, state.appRestrictions.get(key) ?? new Map());
+}
+
+function setUserRestrictionsFromBundle(state, vm, userId, bundle) {
+  const id = Number(userId) | 0;
+  const previous = new Set(userRestrictionSet(state, id));
+  state.restrictions.set(id, userBundleRestrictionValues(bundle));
+  userManagerNotifyRestrictions(state, vm, id, previous);
+}
+
+function setSingleUserRestriction(state, vm, userId, key, enabled) {
+  const id = Number(userId) | 0;
+  const name = String(jsString(key) ?? '');
+  const previous = new Set(userRestrictionSet(state, id));
+  const current = userRestrictionSet(state, id);
+  if (enabled) current.add(name);
+  else current.delete(name);
+  userManagerNotifyRestrictions(state, vm, id, previous);
+}
+
+/** 两个用户是否属于同一 profile 组（系统用户自成一组）。 */
+function userSameProfileGroup(state, first, second) {
+  const a = Number(first) | 0;
+  const b = Number(second) | 0;
+  if (a === b) return true;
+  const recordA = userManagerRecord(state, a);
+  const recordB = userManagerRecord(state, b);
+  if (!recordA || !recordB) return false;
+  const groupA = (recordA.profileGroupId | 0) === USER_NO_PROFILE_GROUP_ID ? a : (recordA.profileGroupId | 0);
+  const groupB = (recordB.profileGroupId | 0) === USER_NO_PROFILE_GROUP_ID ? b : (recordB.profileGroupId | 0);
+  return groupA === groupB;
+}
+
+/** 系统用户不可删除；其余用户直接移除并返回 true。 */
+function userRemovable(state, userId) {
+  const record = userManagerRecord(state, userId);
+  if (!record || userRecordHasFlag(record, USER_FLAG.SYSTEM)) return false;
+  state.users.delete(record.id);
+  return true;
+}
+
+/** 切换 quiet mode，返回状态是否真的发生变化。 */
+function setQuietMode(state, userId, enabled) {
+  const record = userManagerRecord(state, userId);
+  if (!record) return false;
+  const before = userRecordHasFlag(record, USER_FLAG.QUIET_MODE);
+  record.flags = enabled
+    ? (record.flags | 0) | USER_FLAG.QUIET_MODE
+    : (record.flags | 0) & ~USER_FLAG.QUIET_MODE;
+  return before !== !!enabled;
+}
+
+function userEnforcingUserOf(vm, userId, source) {
+  const object = vm.allocateRawObject('Landroid/os/UserManager$EnforcingUser;');
+  object.$peer = { vm, userId: userId | 0, userRestrictionSource: source | 0 };
+  return object;
+}
+
 function userManagerNotifyRestrictions(state, vm, userId, previous) {
   if (!Array.isArray(state.restrictionListeners) || !state.restrictionListeners.length) return;
   const current = userRestrictionSet(state, userId);
@@ -2673,10 +2747,10 @@ function userManagerNotifyRestrictions(state, vm, userId, previous) {
   const previousBundle = userRestrictionsBundle(vm, previous);
   for (const listener of state.restrictionListeners) {
     try {
-      vm.invokeByName(
+      vm.invokeInterface(
+        listener,
         'onUserRestrictionsChanged',
         '(ILandroid/os/Bundle;Landroid/os/Bundle;)V',
-        listener,
         [Number(userId) | 0, currentBundle, previousBundle],
       );
     } catch (_error) {
@@ -17684,72 +17758,661 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/os/UserManager;', {
       super: 'Ljava/lang/Object;',
       methods: {
+        '<init>(Landroid/content/Context;Landroid/os/IUserManager;)V': (self, _args, vm) => {
+          userManagerState(self, vm);
+        },
+        'getUserHandle()I': (self, _args, vm) => userManagerState(self, vm).currentUserId,
+        'getUserType()Ljava/lang/String;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userManagerCurrentRecord(state)?.userType ?? USER_TYPE_FULL_SYSTEM;
+        },
+        'isUserNameSet()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return !!userManagerCurrentRecord(state)?.name;
+        },
         'isUserUnlocked()Z': () => true,
         'isUserUnlocked(Landroid/os/UserHandle;)Z': () => true,
         'isUserUnlocked(I)Z': () => true,
-        'isManagedProfile()Z': () => false,
-        'isManagedProfile(Landroid/os/UserHandle;)Z': () => false,
-        'isSystemUser()Z': () => true,
-        'isPrimaryUser()Z': () => true,
-        'isAdminUser()Z': () => true,
-        'isDemoUser()Z': () => false,
+        'isUserUnlockingOrUnlocked(Landroid/os/UserHandle;)Z': () => true,
+        'isUserUnlockingOrUnlocked(I)Z': () => true,
+        'disableIsUserUnlockedCache()V': () => undefined,
+        'isManagedProfile()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerCurrentRecord(state), USER_FLAG.MANAGED_PROFILE);
+        },
+        'isManagedProfile(Landroid/os/UserHandle;)Z': (self, [handle], vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerRecord(state, userIdOf(handle)), USER_FLAG.MANAGED_PROFILE);
+        },
+        'isManagedProfile(I)Z': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerRecord(state, userId), USER_FLAG.MANAGED_PROFILE);
+        },
+        'isCloneProfile()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userManagerCurrentRecord(state)?.userType === USER_TYPE_PROFILE_CLONE;
+        },
+        'isProfile()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerCurrentRecord(state), USER_FLAG.PROFILE);
+        },
+        'isEphemeralUser()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerCurrentRecord(state), USER_FLAG.EPHEMERAL);
+        },
+        'isUserEphemeral(I)Z': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerRecord(state, userId), USER_FLAG.EPHEMERAL);
+        },
+        'isSystemUser()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerCurrentRecord(state), USER_FLAG.SYSTEM);
+        },
+        'isPrimaryUser()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerCurrentRecord(state), USER_FLAG.PRIMARY);
+        },
+        'isAdminUser()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerCurrentRecord(state), USER_FLAG.ADMIN);
+        },
+        'isUserAdmin(I)Z': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerRecord(state, userId), USER_FLAG.ADMIN);
+        },
+        'isUserOfType(Ljava/lang/String;)Z': (self, [type], vm) => {
+          const state = userManagerState(self, vm);
+          return (userManagerCurrentRecord(state)?.userType ?? null) === jsString(type);
+        },
+        'isDemoUser()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerCurrentRecord(state), USER_FLAG.DEMO);
+        },
         'isUserAGoat()Z': () => false,
         'isLinkedUser()Z': () => false,
-        'isGuestUser()Z': () => false,
-        'getUserCount()I': () => 1,
-        'getUserName()Ljava/lang/String;': () => 'apk.js',
-        'getSerialNumberForUser(Landroid/os/UserHandle;)J': () => BigInt(0),
-        'getUserForSerialNumber(J)Landroid/os/UserHandle;': (_self, _args, vm) => {
-          const handle = vm.allocateRawObject('Landroid/os/UserHandle;');
-          handle.$peer = { vm, id: 0 };
-          return handle;
+        'isGuestUser()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerCurrentRecord(state), USER_FLAG.GUEST);
         },
-        'getProfileParent(Landroid/os/UserHandle;)Landroid/os/UserHandle;': () => null,
-        'getUserHandle()Landroid/os/UserHandle;': (_self, _args, vm) => {
-          const handle = vm.allocateRawObject('Landroid/os/UserHandle;');
-          handle.$peer = { vm, id: 0 };
-          return handle;
+        'isGuestUser(I)Z': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerRecord(state, userId), USER_FLAG.GUEST);
         },
-        'getUsers()Ljava/util/List;': (_self, _args, vm) => {
-          const object = vm.allocateRawObject('Ljava/util/ArrayList;');
-          const peer = { items: [] };
-          const handle = vm.allocateRawObject('Landroid/os/UserHandle;');
-          handle.$peer = { vm, id: 0 };
-          peer.items.push(handle);
-          object.$peer = Object.assign({ constructor: { $descriptor: 'Ljava/util/ArrayList;' } }, peer);
-          return object;
+        'canSwitchUsers()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return state.users.size > 1 && !userRecordHasFlag(userManagerCurrentRecord(state), USER_FLAG.RESTRICTED);
         },
-        'getApplicationRestrictions(Ljava/lang/String;)Landroid/os/Bundle;': () => null,
-        'isUserRunning(Landroid/os/UserHandle;)Z': () => true,
-        'isUserRunningOrStopping(Landroid/os/UserHandle;)Z': () => true,
-        'isUserForeground()Z': () => true,
-        'getUserRestrictions()Landroid/os/Bundle;': (_self, _args, vm) => emptyBundleObject(vm),
-        'getUserRestrictions(Landroid/os/UserHandle;)Landroid/os/Bundle;': (_self, _args, vm) => emptyBundleObject(vm),
-        'setUserRestrictions(Landroid/os/Bundle;)V': () => undefined,
-        'setUserRestrictions(Landroid/os/Bundle;Landroid/os/UserHandle;)V': () => undefined,
-        'setUserRestriction(Ljava/lang/String;Z)V': () => undefined,
-        'hasUserRestriction(Ljava/lang/String;)Z': () => false,
-        'getUserProfiles()Ljava/util/List;': (_self, _args, vm) => {
-          const list = emptyJavaList(vm);
-          const handle = vm.allocateRawObject('Landroid/os/UserHandle;');
-          handle.$peer = { vm, id: 0 };
-          list.$peer = { items: [handle] };
-          return list;
+        'getUserSwitchability()I': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return state.users.size > 1 ? USER_SWITCHABILITY_OK : USER_SWITCHABILITY_DISALLOWED;
         },
-        'requestQuietModeEnabled(ZLandroid/os/UserHandle;)Z': () => false,
-        'requestQuietModeEnabled(ZLandroid/os/UserHandle;I)Z': () => false,
-        'isQuietModeEnabled(Landroid/os/UserHandle;)Z': () => false,
+        'getUserSwitchability(Landroid/os/UserHandle;)I': (self, [handle], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userIdOf(handle));
+          return record && state.users.size > 1 ? USER_SWITCHABILITY_OK : USER_SWITCHABILITY_DISALLOWED;
+        },
+        'getUserCount()I': (self, _args, vm) => userManagerState(self, vm).users.size,
+        'getUserName()Ljava/lang/String;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userManagerCurrentRecord(state)?.name ?? '';
+        },
+        'getSerialNumberForUser(Landroid/os/UserHandle;)J': (self, [handle], vm) => {
+          const state = userManagerState(self, vm);
+          return BigInt(userManagerRecord(state, userIdOf(handle))?.serialNumber ?? 0);
+        },
+        'getUserForSerialNumber(J)Landroid/os/UserHandle;': (self, [serial], vm) => {
+          const state = userManagerState(self, vm);
+          const ask = Number(serial);
+          for (const record of state.users.values()) if ((record.serialNumber | 0) === ask) return userHandleObjectOf(vm, record.id);
+          return null;
+        },
+        'getUserSerialNumber(I)I': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return userManagerRecord(state, userId)?.serialNumber ?? -1;
+        },
+        'getUserHandle(I)I': (self, [serial], vm) => {
+          const state = userManagerState(self, vm);
+          for (const record of state.users.values()) if ((record.serialNumber | 0) === (serial | 0)) return record.id;
+          return -1;
+        },
+        'getUserInfo(I)Landroid/content/pm/UserInfo;': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return userInfoObjectOf(vm, userManagerRecord(state, userId));
+        },
+        'getUserHandle()Landroid/os/UserHandle;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userHandleObjectOf(vm, state.currentUserId);
+        },
+        'getUsers()Ljava/util/List;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userInfoListOf(vm, [...state.users.values()]);
+        },
+        'getUsers(Z)Ljava/util/List;': (self, [includePartial], vm) => {
+          const state = userManagerState(self, vm);
+          const records = [...state.users.values()].filter((record) => includePartial || !record.partial);
+          return userInfoListOf(vm, records);
+        },
+        'getUsers(ZZZ)Ljava/util/List;': (self, [includePartial, includePreCreated], vm) => {
+          const state = userManagerState(self, vm);
+          const records = [...state.users.values()]
+            .filter((record) => includePartial || !record.partial)
+            .filter((record) => includePreCreated || !record.preCreated);
+          return userInfoListOf(vm, records);
+        },
+        'getAliveUsers()Ljava/util/List;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userInfoListOf(vm, [...state.users.values()].filter((record) => !userRecordHasFlag(record, USER_FLAG.DISABLED)));
+        },
+        'getUserHandles(Z)Ljava/util/List;': (self, [includePartial], vm) => {
+          const state = userManagerState(self, vm);
+          const ids = [...state.users.values()].filter((record) => includePartial || !record.partial).map((record) => record.id);
+          return userHandleListOf(vm, ids);
+        },
+        'getSerialNumbersOfUsers(Z)[J': (self, [includePartial], vm) => {
+          const state = userManagerState(self, vm);
+          const serials = [...state.users.values()]
+            .filter((record) => includePartial || !record.partial)
+            .map((record) => record.serialNumber | 0);
+          return vm.newArray('[J', serials.length, serials);
+        },
+        'getPrimaryUser()Landroid/content/pm/UserInfo;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          for (const record of state.users.values()) if (userRecordHasFlag(record, USER_FLAG.PRIMARY)) return userInfoObjectOf(vm, record);
+          return null;
+        },
+        'canAddMoreUsers()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return state.users.size < USER_MAX_SUPPORTED;
+        },
+        'canAddMoreManagedProfiles(IZ)Z': (self, [userId, allowedToRemoveOne], vm) => {
+          const state = userManagerState(self, vm);
+          void allowedToRemoveOne;
+          if (!userManagerRecord(state, userId)) return false;
+          return state.users.size < USER_MAX_SUPPORTED + 1;
+        },
+        'canAddMoreProfilesToUser(Ljava/lang/String;I)Z': (self, [type, userId], vm) => {
+          const state = userManagerState(self, vm);
+          void type;
+          return !!userManagerRecord(state, userId);
+        },
+        'getProfileParent(Landroid/os/UserHandle;)Landroid/os/UserHandle;': (self, [handle], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userIdOf(handle));
+          if (!record || (record.profileGroupId | 0) === USER_NO_PROFILE_GROUP_ID) return null;
+          return userHandleObjectOf(vm, record.profileGroupId);
+        },
+        'getProfileParent(I)Landroid/content/pm/UserInfo;': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userId);
+          if (!record || (record.profileGroupId | 0) === USER_NO_PROFILE_GROUP_ID) return null;
+          return userInfoObjectOf(vm, userManagerRecord(state, record.profileGroupId));
+        },
+        'getUserProfiles()Ljava/util/List;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userHandleListOf(vm, userProfileGroupIds(state, state.currentUserId));
+        },
+        'getProfiles(I)Ljava/util/List;': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return userInfoListOf(vm, userProfilesOf(state, userId, { includeDisabled: true }));
+        },
+        'getEnabledProfiles(I)Ljava/util/List;': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return userInfoListOf(vm, userProfilesOf(state, userId, { includeDisabled: false }));
+        },
+        'getEnabledProfiles()Ljava/util/List;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userInfoListOf(vm, userProfilesOf(state, state.currentUserId, { includeDisabled: false }));
+        },
+        'getAllProfiles()Ljava/util/List;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userInfoListOf(vm, [...state.users.values()]);
+        },
+        'getProfileIds(IZ)[I': (self, [userId, enabledOnly], vm) => {
+          const state = userManagerState(self, vm);
+          const ids = userProfilesOf(state, userId, { includeDisabled: !enabledOnly }).map((record) => record.id | 0);
+          return vm.newArray('[I', ids.length, ids);
+        },
+        'getProfileIdsWithDisabled(I)[I': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          const ids = userProfilesOf(state, userId, { includeDisabled: true }).map((record) => record.id | 0);
+          return vm.newArray('[I', ids.length, ids);
+        },
+        'getEnabledProfileIds(I)[I': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          const ids = userProfilesOf(state, userId, { includeDisabled: false }).map((record) => record.id | 0);
+          return vm.newArray('[I', ids.length, ids);
+        },
+        'isSameProfileGroup(Landroid/os/UserHandle;Landroid/os/UserHandle;)Z': (self, [first, second], vm) => {
+          const state = userManagerState(self, vm);
+          return userSameProfileGroup(state, userIdOf(first), userIdOf(second));
+        },
+        'isSameProfileGroup(II)Z': (self, [first, second], vm) => {
+          const state = userManagerState(self, vm);
+          return userSameProfileGroup(state, first, second);
+        },
+        'getCredentialOwnerProfile(I)I': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userId);
+          if (record && (record.profileGroupId | 0) !== USER_NO_PROFILE_GROUP_ID) return record.profileGroupId | 0;
+          return userId | 0;
+        },
+        'isMediaSharedWithParent()Z': () => false,
+        'getUserAccount(I)Ljava/lang/String;': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return userManagerRecord(state, userId)?.accountName ?? null;
+        },
+        'setUserAccount(ILjava/lang/String;)V': (self, [userId, account], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userId);
+          if (record) record.accountName = account === null || account === undefined ? null : jsString(account);
+        },
+        'getApplicationRestrictions(Ljava/lang/String;)Landroid/os/Bundle;': (self, [pkg], vm) => {
+          const state = userManagerState(self, vm);
+          return userApplicationRestrictions(state, vm, state.currentUserId, pkg);
+        },
+        'getApplicationRestrictions(Ljava/lang/String;Landroid/os/UserHandle;)Landroid/os/Bundle;': (self, [pkg, handle], vm) => {
+          const state = userManagerState(self, vm);
+          return userApplicationRestrictions(state, vm, userIdOf(handle), pkg);
+        },
+        'setApplicationRestrictions(Ljava/lang/String;Landroid/os/Bundle;Landroid/os/UserHandle;)V': (self, [pkg, bundle, handle], vm) => {
+          const state = userManagerState(self, vm);
+          state.appRestrictions.set(`${userIdOf(handle)}:${jsString(pkg) ?? ''}`, userBundleMap(bundle));
+        },
+        'isUserRunning(Landroid/os/UserHandle;)Z': (self, [handle], vm) => {
+          const state = userManagerState(self, vm);
+          return !!userManagerRecord(state, userIdOf(handle));
+        },
+        'isUserRunning(I)Z': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return !!userManagerRecord(state, userId);
+        },
+        'isUserRunningOrStopping(Landroid/os/UserHandle;)Z': (self, [handle], vm) => {
+          const state = userManagerState(self, vm);
+          return !!userManagerRecord(state, userIdOf(handle));
+        },
+        'isUserForeground()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return (state.foregroundUserId | 0) === (state.currentUserId | 0);
+        },
+        'getUserStartRealtime()J': (self, _args, vm) => BigInt(userManagerState(self, vm).startRealtime),
+        'getUserUnlockRealtime()J': (self, _args, vm) => BigInt(userManagerState(self, vm).unlockRealtime),
+        'getUserRestrictions()Landroid/os/Bundle;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRestrictionsBundle(vm, userRestrictionSet(state, state.currentUserId));
+        },
+        'getUserRestrictions(Landroid/os/UserHandle;)Landroid/os/Bundle;': (self, [handle], vm) => {
+          const state = userManagerState(self, vm);
+          return userRestrictionsBundle(vm, userRestrictionSet(state, userIdOf(handle)));
+        },
+        'setUserRestrictions(Landroid/os/Bundle;)V': (self, [bundle], vm) => {
+          const state = userManagerState(self, vm);
+          setUserRestrictionsFromBundle(state, vm, state.currentUserId, bundle);
+        },
+        'setUserRestrictions(Landroid/os/Bundle;Landroid/os/UserHandle;)V': (self, [bundle, handle], vm) => {
+          const state = userManagerState(self, vm);
+          setUserRestrictionsFromBundle(state, vm, userIdOf(handle), bundle);
+        },
+        'setUserRestriction(Ljava/lang/String;Z)V': (self, [key, enabled], vm) => {
+          const state = userManagerState(self, vm);
+          setSingleUserRestriction(state, vm, state.currentUserId, key, enabled);
+        },
+        'setUserRestriction(Ljava/lang/String;ZLandroid/os/UserHandle;)V': (self, [key, enabled, handle], vm) => {
+          const state = userManagerState(self, vm);
+          setSingleUserRestriction(state, vm, userIdOf(handle), key, enabled);
+        },
+        'hasUserRestriction(Ljava/lang/String;)Z': (self, [key], vm) => {
+          const state = userManagerState(self, vm);
+          return userRestrictionSet(state, state.currentUserId).has(String(jsString(key) ?? ''));
+        },
+        'hasUserRestriction(Ljava/lang/String;Landroid/os/UserHandle;)Z': (self, [key, handle], vm) => {
+          const state = userManagerState(self, vm);
+          return userRestrictionSet(state, userIdOf(handle)).has(String(jsString(key) ?? ''));
+        },
+        'hasUserRestrictionForUser(Ljava/lang/String;Landroid/os/UserHandle;)Z': (self, [key, handle], vm) => {
+          const state = userManagerState(self, vm);
+          return userRestrictionSet(state, userIdOf(handle)).has(String(jsString(key) ?? ''));
+        },
+        'hasUserRestrictionOnAnyUser(Ljava/lang/String;)Z': (self, [key], vm) => {
+          const state = userManagerState(self, vm);
+          const name = String(jsString(key) ?? '');
+          for (const id of state.users.keys()) if (userRestrictionSet(state, id).has(name)) return true;
+          return false;
+        },
+        'hasBaseUserRestriction(Ljava/lang/String;Landroid/os/UserHandle;)Z': () => false,
+        'getUserRestrictionSource(Ljava/lang/String;Landroid/os/UserHandle;)I': (self, [key, handle], vm) => {
+          const state = userManagerState(self, vm);
+          return userRestrictionSet(state, userIdOf(handle)).has(String(jsString(key) ?? ''))
+            ? USER_RESTRICTION_SOURCE_SYSTEM
+            : USER_RESTRICTION_NOT_SET;
+        },
+        'getUserRestrictionSources(Ljava/lang/String;Landroid/os/UserHandle;)Ljava/util/List;': (self, [key, handle], vm) => {
+          const state = userManagerState(self, vm);
+          const userId = userIdOf(handle);
+          if (!userRestrictionSet(state, userId).has(String(jsString(key) ?? ''))) return emptyJavaList(vm);
+          return javaListFrom(vm, [userEnforcingUserOf(vm, userId, USER_RESTRICTION_SOURCE_SYSTEM)]);
+        },
+        'isSettingRestrictedForUser(Ljava/lang/String;ILjava/lang/String;I)Z': () => false,
+        'addUserRestrictionsListener(Landroid/os/IUserRestrictionsListener;)V': (self, [listener], vm) => {
+          const state = userManagerState(self, vm);
+          if (listener && !state.restrictionListeners.includes(listener)) state.restrictionListeners.push(listener);
+        },
+        'canHaveRestrictedProfile()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          const current = userManagerCurrentRecord(state);
+          return userRecordHasFlag(current, USER_FLAG.ADMIN) && !userRecordHasFlag(current, USER_FLAG.RESTRICTED);
+        },
+        'hasRestrictedProfiles()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          for (const record of state.users.values()) if (userRecordHasFlag(record, USER_FLAG.RESTRICTED)) return true;
+          return false;
+        },
+        'isRestrictedProfile()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerCurrentRecord(state), USER_FLAG.RESTRICTED);
+        },
+        'isRestrictedProfile(Landroid/os/UserHandle;)Z': (self, [handle], vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerRecord(state, userIdOf(handle)), USER_FLAG.RESTRICTED);
+        },
+        'getRestrictedProfileParent()Landroid/os/UserHandle;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          const current = userManagerCurrentRecord(state);
+          if (!userRecordHasFlag(current, USER_FLAG.RESTRICTED)) return null;
+          const parentId = current.restrictedProfileParentId | 0;
+          return parentId === USER_NO_PROFILE_GROUP_ID ? null : userHandleObjectOf(vm, parentId);
+        },
+        'createUser(Ljava/lang/String;I)Landroid/content/pm/UserInfo;': (self, [name, flags], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerAddRecord(state, {
+            name: jsString(name),
+            flags: (flags | 0) | USER_FLAG.INITIALIZED | USER_FLAG.FULL,
+          });
+          return userInfoObjectOf(vm, record);
+        },
+        'createUser(Ljava/lang/String;Ljava/lang/String;I)Landroid/content/pm/UserInfo;': (self, [name, type, flags], vm) => {
+          const state = userManagerState(self, vm);
+          const userType = jsString(type) || USER_TYPE_FULL_SECONDARY;
+          const record = userManagerAddRecord(state, {
+            name: jsString(name),
+            userType,
+            flags: (flags | 0) | USER_FLAG.INITIALIZED | USER_FLAG.FULL,
+          });
+          return userInfoObjectOf(vm, record);
+        },
+        'preCreateUser(Ljava/lang/String;)Landroid/content/pm/UserInfo;': (self, [type], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerAddRecord(state, {
+            userType: jsString(type) || USER_TYPE_FULL_SECONDARY,
+            flags: USER_FLAG.FULL,
+            preCreated: true,
+            name: null,
+          });
+          return userInfoObjectOf(vm, record);
+        },
+        'createGuest(Landroid/content/Context;Ljava/lang/String;)Landroid/content/pm/UserInfo;': (self, [context, name], vm) => {
+          const state = userManagerState(self, vm);
+          void context;
+          const record = userManagerAddRecord(state, {
+            name: jsString(name) || 'Guest',
+            userType: USER_TYPE_FULL_GUEST,
+            flags: USER_FLAG.GUEST | USER_FLAG.INITIALIZED | USER_FLAG.FULL | USER_FLAG.EPHEMERAL,
+          });
+          return userInfoObjectOf(vm, record);
+        },
+        'findCurrentGuestUser()Landroid/content/pm/UserInfo;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          for (const record of state.users.values()) if (userRecordHasFlag(record, USER_FLAG.GUEST)) return userInfoObjectOf(vm, record);
+          return null;
+        },
+        'createProfile(Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;)Landroid/os/UserHandle;': (self, [name, type, disallowed], vm) => {
+          const state = userManagerState(self, vm);
+          void disallowed;
+          const record = userManagerAddRecord(state, {
+            name: jsString(name),
+            userType: jsString(type) || USER_TYPE_PROFILE_MANAGED,
+            flags: USER_FLAG.MANAGED_PROFILE | USER_FLAG.PROFILE | USER_FLAG.INITIALIZED,
+            profileGroupId: state.currentUserId,
+            restrictedProfileParentId: state.currentUserId,
+          });
+          return userHandleObjectOf(vm, record.id);
+        },
+        'createProfileForUser(Ljava/lang/String;II)Landroid/content/pm/UserInfo;': (self, [name, type, userId], vm) => {
+          const state = userManagerState(self, vm);
+          void type;
+          const record = userManagerAddRecord(state, {
+            name: jsString(name),
+            userType: USER_TYPE_PROFILE_MANAGED,
+            flags: USER_FLAG.MANAGED_PROFILE | USER_FLAG.PROFILE | USER_FLAG.INITIALIZED,
+            profileGroupId: userId | 0,
+            restrictedProfileParentId: userId | 0,
+          });
+          return userInfoObjectOf(vm, record);
+        },
+        'createProfileForUser(Ljava/lang/String;Ljava/lang/String;II)Landroid/content/pm/UserInfo;': (self, [name, type, userId, flags], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerAddRecord(state, {
+            name: jsString(name),
+            userType: jsString(type) || USER_TYPE_PROFILE_MANAGED,
+            flags: (flags | 0) | USER_FLAG.PROFILE | USER_FLAG.INITIALIZED,
+            profileGroupId: userId | 0,
+            restrictedProfileParentId: userId | 0,
+          });
+          return userInfoObjectOf(vm, record);
+        },
+        'createProfileForUser(Ljava/lang/String;Ljava/lang/String;II[Ljava/lang/String;)Landroid/content/pm/UserInfo;': (self, [name, type, userId, flags], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerAddRecord(state, {
+            name: jsString(name),
+            userType: jsString(type) || USER_TYPE_PROFILE_MANAGED,
+            flags: (flags | 0) | USER_FLAG.PROFILE | USER_FLAG.INITIALIZED,
+            profileGroupId: userId | 0,
+            restrictedProfileParentId: userId | 0,
+          });
+          return userInfoObjectOf(vm, record);
+        },
+        'createProfileForUserEvenWhenDisallowed(Ljava/lang/String;Ljava/lang/String;II[Ljava/lang/String;)Landroid/content/pm/UserInfo;': (self, [name, type, userId, flags], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerAddRecord(state, {
+            name: jsString(name),
+            userType: jsString(type) || USER_TYPE_PROFILE_MANAGED,
+            flags: (flags | 0) | USER_FLAG.PROFILE | USER_FLAG.INITIALIZED,
+            profileGroupId: userId | 0,
+            restrictedProfileParentId: userId | 0,
+          });
+          return userInfoObjectOf(vm, record);
+        },
+        'createRestrictedProfile(Ljava/lang/String;)Landroid/content/pm/UserInfo;': (self, [name], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerAddRecord(state, {
+            name: jsString(name) || 'Restricted',
+            userType: USER_TYPE_FULL_RESTRICTED,
+            flags: USER_FLAG.RESTRICTED | USER_FLAG.PROFILE | USER_FLAG.INITIALIZED,
+            profileGroupId: state.currentUserId,
+            restrictedProfileParentId: state.currentUserId,
+          });
+          return userInfoObjectOf(vm, record);
+        },
+        'removeUser(I)Z': (self, [userId], vm) => userRemovable(userManagerState(self, vm), userId),
+        'removeUser(Landroid/os/UserHandle;)Z': (self, [handle], vm) => userRemovable(userManagerState(self, vm), userIdOf(handle)),
+        'removeUserEvenWhenDisallowed(I)Z': (self, [userId], vm) => userRemovable(userManagerState(self, vm), userId),
+        'removeUserOrSetEphemeral(IZ)I': (self, [userId, override], vm) => {
+          const state = userManagerState(self, vm);
+          void override;
+          const record = userManagerRecord(state, userId);
+          if (!record) return -1;
+          if (userRecordHasFlag(record, USER_FLAG.SYSTEM)) return -1;
+          state.users.delete(record.id);
+          return USER_REMOVE_RESULT_REMOVED;
+        },
+        'setUserEnabled(I)V': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userId);
+          if (record) record.flags = (record.flags | 0) & ~USER_FLAG.DISABLED;
+        },
+        'setUserAdmin(I)V': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userId);
+          if (record) record.flags = (record.flags | 0) | USER_FLAG.ADMIN;
+        },
+        'evictCredentialEncryptionKey(I)V': () => undefined,
+        'markGuestForDeletion(I)Z': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userId);
+          if (!record || !userRecordHasFlag(record, USER_FLAG.GUEST)) return false;
+          record.guestToRemove = true;
+          return true;
+        },
+        'setUserName(ILjava/lang/String;)V': (self, [userId, name], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userId);
+          if (record) record.name = name === null || name === undefined ? null : jsString(name);
+        },
+        'setUserName(Ljava/lang/String;)V': (self, [name], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerCurrentRecord(state);
+          if (record) record.name = name === null || name === undefined ? null : jsString(name);
+        },
+        'setUserIcon(ILandroid/graphics/Bitmap;)V': (self, [userId, icon], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userId);
+          if (record) record.icon = icon ?? null;
+        },
+        'setUserIcon(Landroid/graphics/Bitmap;)V': (self, [icon], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerCurrentRecord(state);
+          if (record) record.icon = icon ?? null;
+        },
+        'getUserIcon(I)Landroid/graphics/Bitmap;': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          return userManagerRecord(state, userId)?.icon ?? null;
+        },
+        'getUserIcon()Landroid/graphics/Bitmap;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userManagerCurrentRecord(state)?.icon ?? null;
+        },
+        'requestQuietModeEnabled(ZLandroid/os/UserHandle;)Z': (self, [enabled, handle], vm) => {
+          const state = userManagerState(self, vm);
+          return setQuietMode(state, userIdOf(handle), enabled);
+        },
+        'requestQuietModeEnabled(ZLandroid/os/UserHandle;I)Z': (self, [enabled, handle], vm) => {
+          const state = userManagerState(self, vm);
+          return setQuietMode(state, userIdOf(handle), enabled);
+        },
+        'requestQuietModeEnabled(ZLandroid/os/UserHandle;Landroid/content/IntentSender;)Z': (self, [enabled, handle], vm) => {
+          const state = userManagerState(self, vm);
+          return setQuietMode(state, userIdOf(handle), enabled);
+        },
+        'requestQuietModeEnabled(ZLandroid/os/UserHandle;Landroid/content/IntentSender;I)Z': (self, [enabled, handle], vm) => {
+          const state = userManagerState(self, vm);
+          return setQuietMode(state, userIdOf(handle), enabled);
+        },
+        'isQuietModeEnabled(Landroid/os/UserHandle;)Z': (self, [handle], vm) => {
+          const state = userManagerState(self, vm);
+          return userRecordHasFlag(userManagerRecord(state, userIdOf(handle)), USER_FLAG.QUIET_MODE);
+        },
         'setRestrictionsChallenge(Ljava/lang/String;)Z': () => false,
-        'getUserCreationTime(Landroid/os/UserHandle;)J': () => BigInt(0),
+        'getUserCreationTime(Landroid/os/UserHandle;)J': (self, [handle], vm) => {
+          const state = userManagerState(self, vm);
+          return BigInt(userManagerRecord(state, userIdOf(handle))?.creationTime ?? 0);
+        },
+        'hasBadge(I)Z': (self, [userId], vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerRecord(state, userId);
+          return !!record && (record.profileGroupId | 0) !== USER_NO_PROFILE_GROUP_ID;
+        },
+        'hasBadge()Z': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          const record = userManagerCurrentRecord(state);
+          return !!record && (record.profileGroupId | 0) !== USER_NO_PROFILE_GROUP_ID;
+        },
+        'getUserBadgeColor(I)I': () => 0,
+        'getUserBadgeDarkColor(I)I': () => 0,
+        'getUserIconBadgeResId(I)I': () => 0,
+        'getUserBadgeResId(I)I': () => 0,
+        'getUserBadgeNoBackgroundResId(I)I': () => 0,
+        'getBadgedIconForUser(Landroid/graphics/drawable/Drawable;Landroid/os/UserHandle;)Landroid/graphics/drawable/Drawable;': (_self, [drawable]) => drawable ?? null,
+        'getBadgedDrawableForUser(Landroid/graphics/drawable/Drawable;Landroid/os/UserHandle;Landroid/graphics/Rect;I)Landroid/graphics/drawable/Drawable;': (_self, [drawable]) => drawable ?? null,
+        'getBadgedLabelForUser(Ljava/lang/CharSequence;Landroid/os/UserHandle;)Ljava/lang/CharSequence;': (_self, [label]) => label ?? null,
+        'getPreInstallableSystemPackages(Ljava/lang/String;)Ljava/util/Set;': (_self, _args, vm) => {
+          const set = vm.allocateRawObject('Ljava/util/HashSet;');
+          set.$peer = { vm, setItems: [] };
+          return set;
+        },
+        'getSeedAccountName()Ljava/lang/String;': (self, _args, vm) => userManagerState(self, vm).seedAccount?.name ?? null,
+        'getSeedAccountType()Ljava/lang/String;': (self, _args, vm) => userManagerState(self, vm).seedAccount?.type ?? null,
+        'getSeedAccountOptions()Landroid/os/PersistableBundle;': (self, _args, vm) => userManagerState(self, vm).seedAccount?.options ?? null,
+        'setSeedAccountData(ILjava/lang/String;Ljava/lang/String;Landroid/os/PersistableBundle;)V': (self, [userId, name, type, options], vm) => {
+          const state = userManagerState(self, vm);
+          state.seedAccount = {
+            userId: userId | 0,
+            name: name === null || name === undefined ? null : jsString(name),
+            type: type === null || type === undefined ? null : jsString(type),
+            options: options ?? null,
+          };
+        },
+        'clearSeedAccountData()V': (self, _args, vm) => {
+          userManagerState(self, vm).seedAccount = null;
+        },
+        'someUserHasSeedAccount(Ljava/lang/String;Ljava/lang/String;)Z': (self, [name, type], vm) => {
+          const state = userManagerState(self, vm);
+          const seed = state.seedAccount;
+          if (!seed) return false;
+          return (!name || seed.name === jsString(name)) && (!type || seed.type === jsString(type));
+        },
+        'setDefaultGuestRestrictions(Landroid/os/Bundle;)V': (self, [bundle], vm) => {
+          const state = userManagerState(self, vm);
+          state.defaultGuestRestrictions = userBundleRestrictionValues(bundle);
+        },
+        'getDefaultGuestRestrictions()Landroid/os/Bundle;': (self, _args, vm) => {
+          const state = userManagerState(self, vm);
+          return userRestrictionsBundle(vm, state.defaultGuestRestrictions ?? new Set());
+        },
+        'isUserSwitcherEnabled()Z': () => false,
+        'isUserSwitcherEnabled(Z)Z': () => false,
       },
       staticMethods: {
         'get(Landroid/content/Context;)Landroid/os/UserManager;': (_self, _args, vm) => vm.getSystemService?.('user') ?? null,
         'supportsMultipleUsers()Z': () => false,
         'isHeadlessSystemUserMode()Z': () => false,
+        'isSplitSystemUser()Z': () => false,
+        'isGuestUserEphemeral()Z': () => true,
+        'getMaxSupportedUsers()I': () => USER_MAX_SUPPORTED,
+        'invalidateIsUserUnlockedCache()V': () => undefined,
+        'isUserTypeManagedProfile(Ljava/lang/String;)Z': (_self, [type]) => jsString(type) === USER_TYPE_PROFILE_MANAGED,
+        'isUserTypeGuest(Ljava/lang/String;)Z': (_self, [type]) => jsString(type) === USER_TYPE_FULL_GUEST,
+        'isUserTypeRestricted(Ljava/lang/String;)Z': (_self, [type]) => jsString(type) === USER_TYPE_FULL_RESTRICTED,
+        'isUserTypeDemo(Ljava/lang/String;)Z': (_self, [type]) => jsString(type) === USER_TYPE_FULL_DEMO,
+        'isUserTypeCloneProfile(Ljava/lang/String;)Z': (_self, [type]) => jsString(type) === USER_TYPE_PROFILE_CLONE,
+        'getUserTypeForStatsd(Ljava/lang/String;)I': (_self, [type]) => USER_TYPE_FOR_STATSD[jsString(type)] ?? 0,
+        'isDeviceInDemoMode(Landroid/content/Context;)Z': () => false,
         'createUserCreationIntent(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/os/PersistableBundle;)Landroid/content/Intent;': (_self, args, vm) => {
           const intent = vm.allocateRawObject('Landroid/content/Intent;');
           intent.$peer = { action: 'android.intent.action.USER_CREATION', extras: {}, name: jsString(args?.[0]) };
           return intent;
+        },
+      },
+    }),
+    nativeDef('Landroid/os/UserManager$EnforcingUser;', {
+      super: 'Ljava/lang/Object;',
+      interfaces: ['Landroid/os/Parcelable;'],
+      methods: {
+        '<init>(II)V': (self, [userId, source], vm) => {
+          self.vm = vm ?? self.vm;
+          self.userId = userId | 0;
+          self.userRestrictionSource = source | 0;
+        },
+        'getUserHandle()Landroid/os/UserHandle;': (self, _args, vm) => userHandleObjectOf(self.vm ?? vm, self.userId | 0),
+        'getUserRestrictionSource()I': (self) => self.userRestrictionSource | 0,
+        'describeContents()I': () => 0,
+        'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel], vm) => {
+          const peer = parcel?.$peer ?? parcel;
+          if (!peer) return;
+          peer.userId = self.userId | 0;
+          peer.userRestrictionSource = self.userRestrictionSource | 0;
+          if (Array.isArray(peer.written)) {
+            peer.written.push({ kind: 'EnforcingUser', userId: self.userId | 0, source: self.userRestrictionSource | 0 });
+          }
+          void vm;
         },
       },
     }),

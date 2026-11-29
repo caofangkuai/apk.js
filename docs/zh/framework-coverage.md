@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：472
-- 方法/构造函数键（静态统计）：10287
+- 注册的 native 类：473
+- 方法/构造函数键（静态统计）：10414
 
 ## Native 类清单
 
@@ -157,6 +157,7 @@
 | `Landroid/os/Trace;` | registry.js |
 | `Landroid/os/UserHandle;` | registry.js |
 | `Landroid/os/UserManager;` | registry.js |
+| `Landroid/os/UserManager$EnforcingUser;` | registry.js |
 | `Landroid/os/VibrationEffect;` | registry.js |
 | `Landroid/os/Vibrator;` | registry.js |
 | `Landroid/preference/PreferenceManager;` | java-core.js |

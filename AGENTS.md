@@ -175,6 +175,19 @@ npm run site
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
 
+### 本轮已完成（2026-11-29 第二十二轮：UserManager/EnforcingUser 用户状态补全）
+
+按 `check-sdk` 的缺失清单补全 `android.os.UserManager`（缺失 122 → 0），全部落在真实状态上：
+
+1. **单用户/多用户模型**：`userManagerState()` 维护 `users: Map<userId, UserInfo 状态>`、当前/前台用户、serial、创建时间、profile 组、限制集合、应用限制、seed 账户与图标。owner（id 0）带 `PRIMARY|ADMIN|INITIALIZED|FULL|SYSTEM` 标志，`getUserInfo` 返回真实副本，`getUsers/getAliveUsers/getUserHandles/getSerialNumbersOfUsers` 都从同一份记录派生。
+2. **用户创建/删除**：`createUser`（两种重载）/`preCreateUser`/`createGuest`/`createProfile`/`createProfileForUser`（3 种重载，签名顺序为 name,userType,userId,flags）/`createRestrictedProfile` 都会分配新 userId（从 10 起）并写入 profileGroupId；`removeUser*` 拒绝删除系统用户，其余真实移除；`removeUserOrSetEphemeral` 返回 AOSP 的结果码。
+3. **限制项**：`get/setUserRestriction(s)`（单用户/指定 UserHandle）、`hasUserRestriction*`、`getUserRestrictionSource/Sources`、`setDefaultGuestRestrictions` 共用 `Set` 状态；写入后通过 `vm.invokeInterface` 真正回调 `IUserRestrictionsListener.onUserRestrictionsChanged(userId, current, previous)`。
+4. **profile/quiet mode/徽章**：`getProfiles/getEnabledProfiles/getAllProfiles/getProfileIds*`、`isSameProfileGroup`、`getCredentialOwnerProfile`、`getProfileParent`、`requestQuietModeEnabled*`（改 `QUIET_MODE` 标志并返回是否有变化）、`isQuietModeEnabled`；`getBadgedIconForUser/getBadgedDrawableForUser/getBadgedLabelForUser` 对 owner 原样透传，徽章资源 id 为 0。
+5. **账户/图标/序列号**：`setUserAccount/getUserAccount`、`setUserIcon/getUserIcon`（Bitmap 真实存取）、`getUserSerialNumber/getUserHandle/getUserForSerialNumber`、seed account 的 set/get/clear/someUserHasSeedAccount、`getApplicationRestrictions/setApplicationRestrictions`（Bundle `map` 真实往返）。
+6. **`UserManager$EnforcingUser`**：补齐 `(II)` 构造、`getUserHandle`、`getUserRestrictionSource`、`describeContents`、`writeToParcel`，`getUserRestrictionSources` 返回真实的 EnforcingUser 列表。
+7. **回归**：`tests/framework-state.mjs` 新增 UserManager 段落，覆盖初始状态、创建/删除、限制监听回调、profile/quiet mode、应用限制 Bundle 往返与静态用户类型判定。
+8. **覆盖率**：`check-sdk` 缺失 3064 → 2942（UserManager 0 缺失），方法覆盖 9580 → 9707/12649；`docs:coverage` / `test:all` / `build` / `site` 全绿。
+
 ### 本轮已完成（2026-11-29 第二十一轮：系统状态类宿主补全）
 
 按 `check-sdk` 的缺失清单补全三个高频系统类，全部落在真实状态上（非空 stub）：

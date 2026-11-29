@@ -191,4 +191,92 @@ call(AI, 'setHiddenApiEnforcementPolicy(I)V', ai, [2]);
 assert.equal(call(AI, 'getHiddenApiEnforcementPolicy()I', ai), 2);
 assert.equal(stat(AI, 'isValidHiddenApiEnforcementPolicy(I)Z', [3]), 0);
 
+/* 5. UserManager：单用户模型 + 真实用户/限制/账户/quiet mode 状态 */
+const UM = 'Landroid/os/UserManager;';
+const um = vm.getSystemService('user').$peer;
+const userHandle = (id) => {
+  const handle = vm.allocateRawObject('Landroid/os/UserHandle;');
+  handle.$peer = { vm, id };
+  return handle;
+};
+const infoId = (info) => info?.$peer?.id ?? null;
+
+assert.equal(call(UM, 'getUserCount()I', um), 1);
+assert.equal(call(UM, 'getUserHandle()I', um), 0);
+assert.equal(call(UM, 'getUserName()Ljava/lang/String;', um), 'apk.js');
+assert.equal(call(UM, 'getUserType()Ljava/lang/String;', um), 'android.os.usertype.full.SYSTEM');
+assert.equal(call(UM, 'isPrimaryUser()Z', um), true);
+assert.equal(call(UM, 'isAdminUser()Z', um), true);
+assert.equal(call(UM, 'isGuestUser()Z', um), false);
+assert.equal(call(UM, 'isManagedProfile()Z', um), false);
+assert.equal(infoId(call(UM, 'getUserInfo(I)Landroid/content/pm/UserInfo;', um, [0])), 0);
+assert.equal(call(UM, 'getUserInfo(I)Landroid/content/pm/UserInfo;', um, [0]).$peer.name, 'apk.js');
+
+// 创建/删除用户走真实记录
+const created = call(UM, 'createUser(Ljava/lang/String;I)Landroid/content/pm/UserInfo;', um, ['Work', 0]);
+const createdId = infoId(created);
+assert.equal(created.$peer.name, 'Work');
+assert.equal(call(UM, 'getUserCount()I', um), 2);
+assert.equal(call(UM, 'getUsers()Ljava/util/List;', um).$peer.items.length, 2);
+assert.equal(call(UM, 'getUserSerialNumber(I)I', um, [createdId]), createdId);
+assert.equal(call(UM, 'getUserHandle(I)I', um, [createdId]), createdId);
+assert.equal(call(UM, 'getUserForSerialNumber(J)Landroid/os/UserHandle;', um, [BigInt(createdId)]).$peer.id, createdId);
+assert.equal(call(UM, 'removeUser(I)Z', um, [createdId]), true);
+assert.equal(call(UM, 'removeUser(I)Z', um, [0]), false, '系统用户不可删除');
+assert.equal(call(UM, 'getUserCount()I', um), 1);
+
+// 限制项：写入/读取/监听
+const restrictionEvents = [];
+const restrictionListener = {
+  onUserRestrictionsChanged(userId, current, previous) {
+    restrictionEvents.push([userId, userBundleKeys(current), userBundleKeys(previous)]);
+  },
+};
+function userBundleKeys(bundle) {
+  const map = bundle?.$peer?.map;
+  return map instanceof Map ? [...map.keys()] : Object.keys(map || {});
+}
+call(UM, 'addUserRestrictionsListener(Landroid/os/IUserRestrictionsListener;)V', um, [restrictionListener]);
+call(UM, 'setUserRestriction(Ljava/lang/String;Z)V', um, ['no_fun', true]);
+assert.equal(call(UM, 'hasUserRestriction(Ljava/lang/String;)Z', um, ['no_fun']), true);
+assert.equal(call(UM, 'hasUserRestriction(Ljava/lang/String;)Z', um, ['other']), false);
+assert.equal(call(UM, 'getUserRestrictionSource(Ljava/lang/String;Landroid/os/UserHandle;)I', um, ['no_fun', userHandle(0)]), 1);
+assert.equal(call(UM, 'getUserRestrictionSource(Ljava/lang/String;Landroid/os/UserHandle;)I', um, ['other', userHandle(0)]), 0);
+assert.equal(restrictionEvents.length, 1);
+assert.deepEqual(restrictionEvents[0][1], ['no_fun']);
+call(UM, 'setUserRestriction(Ljava/lang/String;Z)V', um, ['no_fun', false]);
+assert.equal(call(UM, 'hasUserRestriction(Ljava/lang/String;)Z', um, ['no_fun']), false);
+assert.equal(restrictionEvents.length, 2);
+
+// profile：父用户、quiet mode、profile id 列表
+const profile = call(UM, 'createProfileForUser(Ljava/lang/String;Ljava/lang/String;II)Landroid/content/pm/UserInfo;', um,
+  ['WorkProfile', 'android.os.usertype.profile.MANAGED', 0, 0]);
+const profileId = infoId(profile);
+assert.equal(profile.$peer.profileGroupId, 0);
+assert.equal(infoId(call(UM, 'getProfileParent(I)Landroid/content/pm/UserInfo;', um, [profileId])), 0);
+assert.deepEqual(Array.from(call(UM, 'getProfileIds(IZ)[I', um, [0, true]).$data), [profileId]);
+assert.equal(call(UM, 'getProfiles(I)Ljava/util/List;', um, [0]).$peer.items.length, 1);
+assert.equal(call(UM, 'getUserProfiles()Ljava/util/List;', um).$peer.items.length, 2);
+assert.equal(call(UM, 'isSameProfileGroup(II)Z', um, [0, profileId]), true);
+assert.equal(call(UM, 'getCredentialOwnerProfile(I)I', um, [profileId]), 0);
+assert.equal(call(UM, 'requestQuietModeEnabled(ZLandroid/os/UserHandle;)Z', um, [true, userHandle(profileId)]), true);
+assert.equal(call(UM, 'isQuietModeEnabled(Landroid/os/UserHandle;)Z', um, [userHandle(profileId)]), true);
+assert.equal(call(UM, 'requestQuietModeEnabled(ZLandroid/os/UserHandle;)Z', um, [false, userHandle(profileId)]), true);
+assert.equal(call(UM, 'isQuietModeEnabled(Landroid/os/UserHandle;)Z', um, [userHandle(profileId)]), false);
+
+// 应用限制 Bundle 往返
+const restrictions = vm.allocateRawObject('Landroid/os/Bundle;');
+restrictions.$peer = { vm, map: { read_contacts: true } };
+call(UM, 'setApplicationRestrictions(Ljava/lang/String;Landroid/os/Bundle;Landroid/os/UserHandle;)V', um,
+  ['com.example', restrictions, userHandle(0)]);
+const stored = call(UM, 'getApplicationRestrictions(Ljava/lang/String;)Landroid/os/Bundle;', um, ['com.example']);
+assert.equal(stored.$peer.map.get('read_contacts'), true);
+
+// 静态用户类型判定
+assert.equal(stat(UM, 'isUserTypeManagedProfile(Ljava/lang/String;)Z', ['android.os.usertype.profile.MANAGED']), true);
+assert.equal(stat(UM, 'isUserTypeGuest(Ljava/lang/String;)Z', ['android.os.usertype.full.GUEST']), true);
+assert.equal(stat(UM, 'isUserTypeManagedProfile(Ljava/lang/String;)Z', ['android.os.usertype.full.SYSTEM']), false);
+assert.equal(stat(UM, 'getMaxSupportedUsers()I'), 1);
+assert.equal(stat(UM, 'getUserTypeForStatsd(Ljava/lang/String;)I', ['android.os.usertype.profile.MANAGED']), 6);
+
 console.log('framework state OK');
