@@ -2424,6 +2424,267 @@ function userHandleObjectOf(vm, id) {
   return object;
 }
 
+/* ===== UserManager / UserInfo：单用户模型 + 真实限制/账户/图标状态 ===== */
+
+// 与 AOSP UserInfo.FLAG_* 一致（取自 android-all 12）。
+const USER_FLAG = {
+  PRIMARY: 1,
+  ADMIN: 2,
+  GUEST: 4,
+  RESTRICTED: 8,
+  INITIALIZED: 16,
+  MANAGED_PROFILE: 32,
+  DISABLED: 64,
+  QUIET_MODE: 128,
+  EPHEMERAL: 256,
+  DEMO: 512,
+  FULL: 1024,
+  SYSTEM: 2048,
+  PROFILE: 4096,
+};
+const USER_NO_PROFILE_GROUP_ID = -10000;
+const USER_TYPE_FULL_SYSTEM = 'android.os.usertype.full.SYSTEM';
+const USER_TYPE_FULL_SECONDARY = 'android.os.usertype.full.SECONDARY';
+const USER_TYPE_FULL_GUEST = 'android.os.usertype.full.GUEST';
+const USER_TYPE_FULL_DEMO = 'android.os.usertype.full.DEMO';
+const USER_TYPE_FULL_RESTRICTED = 'android.os.usertype.full.RESTRICTED';
+const USER_TYPE_PROFILE_MANAGED = 'android.os.usertype.profile.MANAGED';
+const USER_TYPE_PROFILE_CLONE = 'android.os.usertype.profile.CLONE';
+const USER_TYPE_SYSTEM_HEADLESS = 'android.os.usertype.system.HEADLESS';
+const USER_SWITCHABILITY_OK = 0;
+const USER_SWITCHABILITY_DISALLOWED = 2;
+const USER_REMOVE_RESULT_REMOVED = 0;
+const USER_REMOVE_RESULT_SET_EPHEMERAL = 1;
+const USER_REMOVE_RESULT_ALREADY_BEING_REMOVED = 2;
+const USER_RESTRICTION_NOT_SET = 0;
+const USER_RESTRICTION_SOURCE_SYSTEM = 1;
+const USER_MAX_SUPPORTED = 1;
+const USER_TYPE_FOR_STATSD = {
+  [USER_TYPE_FULL_SYSTEM]: 1,
+  [USER_TYPE_FULL_SECONDARY]: 2,
+  [USER_TYPE_FULL_GUEST]: 3,
+  [USER_TYPE_FULL_DEMO]: 4,
+  [USER_TYPE_FULL_RESTRICTED]: 5,
+  [USER_TYPE_PROFILE_MANAGED]: 6,
+  [USER_TYPE_PROFILE_CLONE]: 7,
+  [USER_TYPE_SYSTEM_HEADLESS]: 8,
+};
+const USER_FLAG_NAMES = [
+  [USER_FLAG.PRIMARY, 'Primary'],
+  [USER_FLAG.ADMIN, 'Admin'],
+  [USER_FLAG.GUEST, 'Guest'],
+  [USER_FLAG.RESTRICTED, 'Restricted'],
+  [USER_FLAG.INITIALIZED, 'Initialized'],
+  [USER_FLAG.MANAGED_PROFILE, 'ManagedProfile'],
+  [USER_FLAG.DISABLED, 'Disabled'],
+  [USER_FLAG.QUIET_MODE, 'QuietMode'],
+  [USER_FLAG.EPHEMERAL, 'Ephemeral'],
+  [USER_FLAG.DEMO, 'Demo'],
+  [USER_FLAG.FULL, 'Full'],
+  [USER_FLAG.SYSTEM, 'System'],
+  [USER_FLAG.PROFILE, 'Profile'],
+];
+
+/** 由 flags 推导 userType，等价于 AOSP 的 getDefaultUserType。 */
+function defaultUserTypeForFlags(flags) {
+  const value = flags | 0;
+  if (value & USER_FLAG.GUEST) return USER_TYPE_FULL_GUEST;
+  if (value & USER_FLAG.DEMO) return USER_TYPE_FULL_DEMO;
+  if (value & USER_FLAG.RESTRICTED) return USER_TYPE_FULL_RESTRICTED;
+  if (value & USER_FLAG.MANAGED_PROFILE) return USER_TYPE_PROFILE_MANAGED;
+  if (value & USER_FLAG.PRIMARY) return USER_TYPE_FULL_SYSTEM;
+  return USER_TYPE_FULL_SECONDARY;
+}
+
+/** 当前时钟的单调毫秒数（对应 SystemClock.elapsedRealtime）。 */
+function userRealtimeMillis() {
+  const origin = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
+  return BigInt(Math.max(0, Math.round(origin)));
+}
+
+/** 一条真实用户记录：UserInfo 的宿主状态就是这份对象。 */
+function makeUserRecord(vm, options = {}) {
+  const id = Number.isFinite(Number(options.id)) ? Number(options.id) | 0 : 0;
+  const flags = Number(options.flags) | 0;
+  return {
+    vm: vm ?? options.vm ?? null,
+    id,
+    serialNumber: options.serialNumber === undefined ? id : Number(options.serialNumber) | 0,
+    name: options.name === undefined || options.name === null ? null : jsString(options.name),
+    iconPath: options.iconPath ?? null,
+    flags,
+    creationTime: BigInt(options.creationTime ?? 0),
+    lastLoggedInTime: BigInt(options.lastLoggedInTime ?? 0),
+    lastLoggedInFingerprint: options.lastLoggedInFingerprint ?? null,
+    userType: options.userType === undefined ? defaultUserTypeForFlags(flags) : options.userType,
+    profileGroupId: options.profileGroupId === undefined ? USER_NO_PROFILE_GROUP_ID : (options.profileGroupId | 0),
+    restrictedProfileParentId: options.restrictedProfileParentId === undefined
+      ? USER_NO_PROFILE_GROUP_ID
+      : (options.restrictedProfileParentId | 0),
+    profileBadge: Number(options.profileBadge) | 0,
+    partial: !!options.partial,
+    guestToRemove: !!options.guestToRemove,
+    preCreated: !!options.preCreated,
+    convertedFromPreCreated: !!options.convertedFromPreCreated,
+    accountName: options.accountName ?? null,
+    icon: options.icon ?? null,
+  };
+}
+
+/** 懒初始化 UserManager 的宿主状态；系统服务对象只带 { vm }。 */
+function userManagerState(self, vm) {
+  if (!self) return null;
+  if (!(self.users instanceof Map)) {
+    self.vm = vm ?? self.vm ?? null;
+    self.currentUserId = 0;
+    self.foregroundUserId = 0;
+    self.users = new Map([[
+      0,
+      makeUserRecord(self.vm, {
+        id: 0,
+        name: 'apk.js',
+        userType: USER_TYPE_FULL_SYSTEM,
+        flags: USER_FLAG.PRIMARY | USER_FLAG.ADMIN | USER_FLAG.INITIALIZED | USER_FLAG.FULL | USER_FLAG.SYSTEM,
+        serialNumber: 0,
+        profileGroupId: USER_NO_PROFILE_GROUP_ID,
+      }),
+    ]]);
+    self.restrictions = new Map();
+    self.appRestrictions = new Map();
+    self.defaultGuestRestrictions = null;
+    self.seedAccount = null;
+    self.nextUserId = 10;
+    self.restrictionListeners = [];
+    self.startRealtime = userRealtimeMillis();
+    self.unlockRealtime = self.startRealtime;
+  }
+  if (vm && !self.vm) self.vm = vm;
+  return self;
+}
+
+function userManagerRecord(state, id) {
+  return state ? (state.users.get(Number(id) | 0) ?? null) : null;
+}
+
+function userManagerCurrentRecord(state) {
+  return state ? userManagerRecord(state, state.currentUserId) : null;
+}
+
+function userRecordHasFlag(record, flag) {
+  return record ? ((record.flags | 0) & flag) !== 0 : false;
+}
+
+/** 返回 UserInfo 副本（AOSP 每次查询都返回新对象）。 */
+function userInfoObjectOf(vm, record) {
+  if (!record) return null;
+  const object = vm.allocateRawObject('Landroid/content/pm/UserInfo;');
+  object.$peer = makeUserRecord(vm, record);
+  return object;
+}
+
+function userInfoListOf(vm, records) {
+  return javaListFrom(vm, records.map((record) => userInfoObjectOf(vm, record)));
+}
+
+function userHandleListOf(vm, ids) {
+  return javaListFrom(vm, ids.map((id) => userHandleObjectOf(vm, id)));
+}
+
+/** 从 UserHandle / Integer / 数字里取 userId。 */
+function userIdOf(value) {
+  if (value === null || value === undefined) return 0;
+  return toInt(value?.$peer?.id ?? value?.id ?? value);
+}
+
+function userRestrictionSet(state, userId) {
+  const id = Number(userId) | 0;
+  if (!state.restrictions.has(id)) state.restrictions.set(id, new Set());
+  return state.restrictions.get(id);
+}
+
+function userRestrictionsBundle(vm, values) {
+  const bundle = vm.allocateRawObject('Landroid/os/Bundle;');
+  const map = new Map();
+  for (const key of values || []) map.set(String(key), true);
+  bundle.$peer = { vm, map };
+  return bundle;
+}
+
+function userBundleRestrictionValues(bundle) {
+  const values = new Set();
+  const map = bundle?.$peer?.map;
+  if (map instanceof Map) {
+    for (const [key, value] of map) if (value) values.add(String(key));
+  } else if (map && typeof map === 'object') {
+    for (const [key, value] of Object.entries(map)) if (value) values.add(key);
+  }
+  return values;
+}
+
+function copyBundleObject(vm, bundle) {
+  const object = vm.allocateRawObject('Landroid/os/Bundle;');
+  const source = bundle?.$peer?.map;
+  object.$peer = { vm, map: new Map(source instanceof Map ? source : []) };
+  return object;
+}
+
+/** 当前用户所在 profile 组内的全部用户（含自己）。 */
+function userProfileGroupIds(state, userId) {
+  const base = Number(userId) | 0;
+  const ids = [base];
+  for (const record of state.users.values()) {
+    if ((record.profileGroupId | 0) === base && (record.id | 0) !== base) ids.push(record.id | 0);
+  }
+  return ids;
+}
+
+function userProfilesOf(state, userId, { includeDisabled = true } = {}) {
+  const base = Number(userId) | 0;
+  const records = [];
+  for (const record of state.users.values()) {
+    if ((record.profileGroupId | 0) !== base) continue;
+    if ((record.id | 0) === base) continue;
+    if (!includeDisabled && userRecordHasFlag(record, USER_FLAG.DISABLED)) continue;
+    records.push(record);
+  }
+  return records;
+}
+
+function userManagerAddRecord(state, options) {
+  const id = state.nextUserId;
+  state.nextUserId = id + 1;
+  const flags = options.flags | 0;
+  const record = makeUserRecord(state.vm, {
+    ...options,
+    id,
+    name: options.name ?? `User ${id}`,
+    userType: options.userType === undefined ? defaultUserTypeForFlags(flags) : options.userType,
+    serialNumber: options.serialNumber === undefined ? id : options.serialNumber,
+    creationTime: options.creationTime ?? BigInt(Date.now()),
+  });
+  state.users.set(id, record);
+  return record;
+}
+
+function userManagerNotifyRestrictions(state, vm, userId, previous) {
+  if (!Array.isArray(state.restrictionListeners) || !state.restrictionListeners.length) return;
+  const current = userRestrictionSet(state, userId);
+  const currentBundle = userRestrictionsBundle(vm, current);
+  const previousBundle = userRestrictionsBundle(vm, previous);
+  for (const listener of state.restrictionListeners) {
+    try {
+      vm.invokeByName(
+        'onUserRestrictionsChanged',
+        '(ILandroid/os/Bundle;Landroid/os/Bundle;)V',
+        listener,
+        [Number(userId) | 0, currentBundle, previousBundle],
+      );
+    } catch (_error) {
+      void _error;
+    }
+  }
+}
+
 function viewPeerConstructor(descriptor, superDescriptor = null) {
   const ViewClass = NATIVE_VIEW_CLASSES[descriptor]
     || (superDescriptor ? NATIVE_VIEW_CLASSES[superDescriptor] : null)
