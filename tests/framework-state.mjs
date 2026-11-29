@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { JavaVM } from '../src/runtime/vm.js';
 import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
 import { JAVA_CORE_CLASSES, VIRTUAL_FS } from '../src/framework/java-core.js';
+import { View } from '../src/framework/view.js';
 
 const vm = new JavaVM({});
 registerFrameworkNativeClasses(vm);
@@ -798,5 +799,299 @@ assert.equal(pmCall('getArtManager()Landroid/content/pm/dex/ArtManager;').$peer.
 assert.equal(pmCall('getDefaultTextClassifierPackageName()Ljava/lang/String;'), 'com.android.textclassifier');
 assert.equal(pmCall('isPackageStateProtected(Ljava/lang/String;I)Z', ['com.android.systemui', 0]), 1);
 assert.equal(pmCall('isPackageStateProtected(Ljava/lang/String;I)Z', ['com.example', 0]), 0);
+
+/* 27. View：隐藏的无障碍/RTL/矩阵/滚动条/查找/调试 API */
+const VW = 'Landroid/view/View;';
+const rootView = new View(vm.contextObject);
+rootView.$vm = vm;
+rootView.left = 30;
+rootView.top = 40;
+rootView.right = 230;
+rootView.bottom = 140;
+const vw = { vm, object: null, view: rootView };
+const vwCall = (key, args = []) => call(VW, key, vw, args);
+const vwStat = (key, args = []) => stat(VW, key, args);
+
+assert.equal(vwCall('fitsSystemWindows()Z'), 0);
+rootView.fitsSystemWindows = true;
+assert.equal(vwCall('fitsSystemWindows()Z'), 1);
+const inRect = { left: 10, top: 20, right: 30, bottom: 40 };
+const outRect = {};
+assert.equal(vwCall('computeFitSystemWindows(Landroid/graphics/Rect;Landroid/graphics/Rect;)Z', [inRect, outRect]), 1);
+assert.equal(outRect.left, 10);
+assert.equal(outRect.bottom, 40);
+vwCall('makeFrameworkOptionalFitsSystemWindows()V');
+assert.equal(vwCall('isFrameworkOptionalFitsSystemWindows()Z'), 1);
+vwCall('setAutofilled(ZZ)V', [true, true]);
+assert.equal(rootView.$autofilled, true);
+assert.equal(rootView.$autofillHideHighlight, true);
+
+assert.equal(vwCall('getRawLayoutDirection()I'), -1);
+assert.equal(vwCall('isLayoutRtl()Z'), 0);
+rootView.layoutDirection = 1;
+assert.equal(vwCall('isLayoutRtl()Z'), 1);
+assert.equal(vwCall('isLayoutDirectionInherited()Z'), 0);
+assert.equal(vwCall('resolveLayoutDirection()Z'), 1);
+assert.equal(vwCall('resolveRtlPropertiesIfNeeded()Z'), 1);
+assert.equal(vwCall('resolveRtlPropertiesIfNeeded()Z'), 0, '已解析后不再变化');
+vwCall('resetRtlProperties()V');
+vwCall('resetResolvedLayoutDirection()V');
+rootView.layoutDirection = -1;
+assert.equal(vwCall('isLayoutDirectionInherited()Z'), 1);
+
+vwCall('setHasTranslationTransientState(Z)V', [true]);
+assert.equal(vwCall('hasTranslationTransientState()Z'), 1);
+vwCall('setAssistBlocked(Z)V', [true]);
+assert.equal(vwCall('isAssistBlocked()Z'), 1);
+vwCall('setFocusedInCluster()V');
+assert.equal(rootView.$focusedInCluster, true);
+
+// 无障碍：焦点、动作、文本、选择
+assert.equal(vwCall('requestAccessibilityFocus()Z'), 1);
+assert.equal(rootView.$accessibilityFocused, true);
+vwCall('clearAccessibilityFocus()V');
+assert.equal(rootView.$accessibilityFocused, false);
+assert.equal(vwCall('includeForAccessibility()Z'), 1);
+assert.equal(vwCall('isActionableForAccessibility()Z'), 0);
+rootView.clickable = true;
+assert.equal(vwCall('isActionableForAccessibility()Z'), 1);
+rootView.listeners.click = () => {};
+assert.equal(vwCall('performAccessibilityActionInternal(ILandroid/os/Bundle;)Z', [0x10, null]), 1);
+assert.equal(vwCall('performAccessibilityActionInternal(ILandroid/os/Bundle;)Z', [0x1, null]), 0);
+rootView.focusable = true;
+assert.equal(vwCall('performAccessibilityActionInternal(ILandroid/os/Bundle;)Z', [0x1, null]), 1);
+rootView.contentDescription = 'hello';
+assert.equal(vwCall('getIterableTextForAccessibility()Ljava/lang/CharSequence;'), 'hello');
+assert.equal(vwCall('isAccessibilitySelectionExtendable()Z'), 0);
+vwCall('setAccessibilitySelection(II)V', [1, 4]);
+assert.equal(vwCall('getAccessibilitySelectionStart()I'), 1);
+assert.equal(vwCall('getAccessibilitySelectionEnd()I'), 4);
+assert.equal(vwCall('isAccessibilitySelectionExtendable()Z'), 1);
+assert.equal(vwCall('getIteratorForGranularity(I)Landroid/view/AccessibilityIterators$TextSegmentIterator;', [4]).$peer.granularity, 4);
+vwCall('notifyViewAccessibilityStateChangedIfNeeded(I)V', [8]);
+vwCall('notifySubtreeAccessibilityStateChangedIfNeeded()V');
+assert.ok(rootView.$subtreeAccessibilityState > 0);
+
+// 悬停/指针/IME/窗口/输入连接
+const hovered = new View(vm.contextObject);
+hovered.right = 100;
+hovered.bottom = 100;
+rootView.$hoveredChild = hovered;
+assert.equal(vwCall('hasHoveredChild()Z'), 1);
+assert.equal(vwCall('pointInHoveredChild(Landroid/view/MotionEvent;)Z', [{ $peer: { x: 50, y: 50 } }]), 1);
+assert.equal(vwCall('pointInHoveredChild(Landroid/view/MotionEvent;)Z', [{ $peer: { x: 150, y: 50 } }]), 0);
+assert.equal(vwCall('canReceivePointerEvents()Z'), 1);
+rootView.alpha = 0;
+assert.equal(vwCall('canReceivePointerEvents()Z'), 0);
+rootView.alpha = 1;
+rootView.focusable = true;
+rootView.focusableInTouchMode = true;
+assert.equal(vwCall('hasImeFocus()Z'), 1);
+const frame = {};
+vm.screen = { width: 1080, height: 1920, invalidate() {} };
+vwCall('getWindowDisplayFrame(Landroid/graphics/Rect;)V', [frame]);
+assert.equal(frame.right, 1080);
+assert.equal(frame.bottom, 1920);
+vwCall('onInputConnectionOpenedInternal(Landroid/view/inputmethod/InputConnection;Landroid/view/inputmethod/EditorInfo;Landroid/os/Handler;)V',
+  [{ connection: true }, { editor: true }, null]);
+assert.equal(rootView.$editorInfo.editor, true);
+vwCall('onInputConnectionClosedInternal()V');
+assert.equal(rootView.$editorInfo, null);
+
+assert.equal(vwCall('handleScrollBarDragging(Landroid/view/MotionEvent;)Z', [{ $peer: { x: 220, y: 50 } }]), 1);
+assert.equal(rootView.$draggingScrollBar, 'vertical');
+const scrollParent = new View(vm.contextObject);
+scrollParent.$scrollContainer = true;
+rootView.parent = scrollParent;
+assert.equal(vwCall('isInScrollingContainer()Z'), 1);
+rootView.parent = null;
+
+// 矩阵/阴影/裁剪/命中/布局参数
+assert.equal(vwCall('hasIdentityMatrix()Z'), 1);
+rootView.scaleX = 2;
+rootView.translationX = 10;
+assert.equal(vwCall('hasIdentityMatrix()Z'), 0);
+assert.equal(vwCall('getInverseMatrix()Landroid/graphics/Matrix;').$peer.values[0], 0.5);
+assert.equal(vwCall('getInverseMatrix()Landroid/graphics/Matrix;').$peer.values[2], -5);
+assert.equal(vwCall('hasShadow()Z'), 0);
+rootView.elevation = 4;
+assert.equal(vwCall('hasShadow()Z'), 1);
+vwCall('setRevealClip(ZFFF)V', [true, 10, 20, 5]);
+assert.equal(rootView.$revealClip.radius, 5);
+assert.equal(vwCall('pointInView(FFF)Z', [50, 50, 0]), 1);
+assert.equal(vwCall('pointInView(FFF)Z', [500, 50, 0]), 0);
+rootView.layoutParams = null;
+vwCall('resolveLayoutParams()V');
+assert.equal(rootView.layoutParams.width, -2);
+
+// 绘制缓存/父级失效/透明标志/滚动条
+vwCall('invalidate(Z)V');
+vwCall('invalidateParentCaches()V');
+vwCall('computeOpaqueFlags()V');
+rootView.background = { alpha: 255 };
+vwCall('computeOpaqueFlags()V');
+assert.equal(rootView.$opaqueBackground, true);
+rootView.scrollBarStyle = 0x01000000;
+assert.equal(vwCall('hasOpaqueScrollbars()Z'), 1);
+assert.equal(vwCall('getViewRootImpl()Landroid/view/ViewRootImpl;').$peer.view, rootView);
+assert.equal(vwCall('getThreadedRenderer()Landroid/view/ThreadedRenderer;'), null);
+rootView.fadingEdge = 1;
+rootView.fadingEdgeLength = 24;
+assert.equal(vwCall('getFadingEdge()I'), 1);
+assert.equal(vwCall('getFadingEdgeLength()I'), 24);
+rootView.background = { getPadding: () => ({ left: 2, top: 3, right: 4, bottom: 5 }) };
+rootView.paddingLeft = 0;
+vwCall('recomputePadding()V');
+assert.equal(rootView.paddingLeft, 2);
+assert.equal(rootView.paddingBottom, 5);
+rootView.scrollBarStyle = 0x01000000;
+rootView.verticalScrollBarEnabled = true;
+assert.equal(vwCall('isVerticalScrollBarHidden()Z'), 0);
+vwCall('onDrawHorizontalScrollBar(Landroid/graphics/Canvas;Landroid/graphics/drawable/Drawable;IIII)V', [null, null, 0, 0, 10, 10]);
+vwCall('onDrawVerticalScrollBar(Landroid/graphics/Canvas;Landroid/graphics/drawable/Drawable;IIII)V', [null, null, 0, 0, 10, 10]);
+
+// RTL/内边距/分离/窗口/显示
+vwCall('onMovedToDisplay(ILandroid/content/res/Configuration;)V', [3, { displayId: 3 }]);
+assert.equal(rootView.displayId, 3);
+vwCall('resolvePadding()V');
+assert.equal(rootView.$resolvedPaddingLeft, rootView.paddingLeft);
+vwCall('resetResolvedPadding()V');
+vwCall('onDetachedFromWindowInternal()V');
+assert.equal(rootView.$detached, true);
+assert.equal(vwCall('getWindow()Landroid/view/IWindow;').$peer.view, rootView);
+vwCall('outputDirtyFlags(Ljava/lang/String;ZI)V', ['flags ', true, 7]);
+assert.equal(rootView.$dirtyFlagsLogged, 'flags 0');
+vwCall('destroyHardwareResources()V');
+vwCall('dispatchGetDisplayList()V');
+assert.equal(vwCall('canHaveDisplayList()Z'), 1);
+assert.equal(vwCall('updateDisplayListIfDirty()Landroid/graphics/RenderNode;').$peer.width, 200);
+assert.equal(vwCall('createSnapshot(Landroid/view/ViewDebug$CanvasProvider;Z)Landroid/graphics/Bitmap;').$peer.height, 100);
+rootView.$fadeOffset = true;
+assert.equal(vwCall('getFadeTop(Z)I', [true]), 40);
+assert.equal(vwCall('getFadeHeight(Z)I', [true]), 100);
+assert.equal(vwStat('isLayoutModeOptical(Ljava/lang/Object;)Z', [{ $peer: { layoutMode: 1 } }]), 1);
+rootView.left = 0;
+rootView.top = 0;
+rootView.right = 300;
+rootView.bottom = 200;
+assert.equal(vwCall('setFrame(IIII)Z', [10, 20, 310, 220]), 1);
+assert.equal(rootView.right, 310);
+assert.equal(vwCall('setFrame(IIII)Z', [10, 20, 310, 220]), 0);
+
+// Drawable/焦点高亮/内边距/光学 Insets
+vwCall('resolveDrawables()V');
+assert.equal(rootView.$resolvedDrawables, true);
+vwCall('onResolveDrawables(I)V', [1]);
+assert.equal(rootView.$resolvedDrawablesDirection, 1);
+vwCall('resetResolvedDrawables()V');
+assert.equal(rootView.$resolvedDrawables, false);
+rootView.background = null;
+rootView.foreground = null;
+rootView.focusable = true;
+assert.equal(vwCall('isDefaultFocusHighlightNeeded(Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)Z', [null, null]), 1);
+assert.equal(vwCall('isForegroundInsidePadding()Z'), 1);
+vwCall('internalSetPadding(IIII)V', [1, 2, 3, 4]);
+assert.equal(rootView.paddingRight, 3);
+vwCall('resetPaddingToInitialValues()V');
+assert.equal(rootView.paddingLeft, 0);
+const optical = vm.allocateRawObject('Landroid/graphics/Insets;');
+optical.$peer = { left: 1, top: 2, right: 3, bottom: 4 };
+vwCall('setOpticalInsets(Landroid/graphics/Insets;)V', [optical]);
+assert.equal(vwCall('getOpticalInsets()Landroid/graphics/Insets;').$peer.bottom, 4);
+
+// 坐标转换/查找
+const location = vwCall('getLocationOnScreen()[I');
+assert.equal(location.$data[0], 20);
+assert.equal(location.$data[1], 20);
+const motion = { $peer: { x: 5, y: 6 } };
+assert.equal(vwCall('toGlobalMotionEvent(Landroid/view/MotionEvent;)Z', [motion]), 1);
+assert.equal(motion.$peer.x, 25);
+assert.equal(motion.$peer.y, 26);
+assert.equal(vwCall('toLocalMotionEvent(Landroid/view/MotionEvent;)Z', [motion]), 1);
+assert.equal(motion.$peer.x, 5);
+const child = new View(vm.contextObject);
+child.id = 42;
+child.tag = 'needle';
+child.$accessibilityId = 9;
+child.$autofillId = 7;
+child.$transitioning = true;
+child.$transitionName = 'hero';
+rootView.children.push(child);
+assert.ok(vwCall('findViewTraversal(I)Landroid/view/View;', [42]) === child);
+assert.ok(vwCall('findViewWithTagTraversal(Ljava/lang/Object;)Landroid/view/View;', ['needle']) === child);
+assert.ok(vwCall('findViewByAccessibilityIdTraversal(I)Landroid/view/View;', [9]) === child);
+assert.ok(vwCall('findViewByAutofillIdTraversal(I)Landroid/view/View;', [7]) === child);
+assert.ok(vwCall('findViewByPredicate(Ljava/util/function/Predicate;)Landroid/view/View;', [{ test: (node) => node === child }]) === child);
+assert.ok(vwCall('findViewByPredicateInsideOut(Landroid/view/View;Ljava/util/function/Predicate;)Landroid/view/View;',
+  [child, { test: (node) => node === child }]) === child);
+assert.ok(vwCall('findViewByPredicateTraversal(Ljava/util/function/Predicate;Landroid/view/View;)Landroid/view/View;',
+  [{ test: () => true }, child]) === rootView);
+
+// 根命名空间/标签/调试/系统 UI
+vwCall('setIsRootNamespace(Z)V', [true]);
+assert.equal(vwCall('isRootNamespace()Z'), 1);
+vwCall('setTagInternal(ILjava/lang/Object;)V', [7, 'internal']);
+assert.equal(rootView.$internalTags.get(7), 'internal');
+vwCall('debug()V');
+vwCall('debug(I)V', [2]);
+assert.equal(vwStat('debugIndent(I)Ljava/lang/String;', [2]), '    ');
+vwCall('setDisabledSystemUiVisibility(I)V', [8]);
+assert.equal(rootView.$disabledSystemUiVisibility, 8);
+vwCall('onSystemBarAppearanceChanged(I)V', [2]);
+assert.equal(rootView.$systemBarAppearance, 2);
+
+// 移动任务/系统对话框/透明区域/滚动系数
+assert.equal(vwCall('startMovingTask(FF)Z', [10, 20]), 1);
+assert.equal(rootView.$movingTask.startX, 10);
+vwCall('finishMovingTask()V');
+assert.equal(rootView.$movingTask, null);
+rootView.$closeSystemDialogListeners = [(reason) => { rootView.$closeReason = reason; }];
+vwCall('onCloseSystemDialogs(Ljava/lang/String;)V', ['home']);
+assert.equal(rootView.$closeReason, 'home');
+const region = { $peer: {} };
+vwCall('applyDrawableToTransparentRegion(Landroid/graphics/drawable/Drawable;Landroid/graphics/Region;)V',
+  [{ alpha: 255 }, region]);
+assert.equal(region.$peer.opaque, true);
+assert.equal(vwCall('getVerticalScrollFactor()F'), 1);
+assert.equal(vwCall('getHorizontalScrollFactor()F'), 1);
+
+// 文本方向/对齐/转场/快捷键/编码/tooltip
+assert.equal(vwCall('getRawTextDirection()I'), -1);
+assert.equal(vwCall('isTextDirectionInherited()Z'), 1);
+rootView.textDirection = 1;
+assert.equal(vwCall('resolveTextDirection()Z'), 1);
+vwCall('resetResolvedTextDirection()V');
+assert.equal(vwCall('getRawTextAlignment()I'), -1);
+assert.equal(vwCall('isTextAlignmentInherited()Z'), 1);
+rootView.textAlignment = 2;
+assert.equal(vwCall('resolveTextAlignment()Z'), 1);
+vwCall('resetResolvedTextAlignment()V');
+const transitioning = [];
+vwCall('captureTransitioningViews(Ljava/util/List;)V', [{ $peer: { items: transitioning } }]);
+assert.equal(transitioning.length, 1);
+const named = new Map();
+vwCall('findNamedViews(Ljava/util/Map;)V', [{ $peer: { map: named } }]);
+assert.ok(named.get('hero') === child);
+rootView.$keyboardShortcuts = ['ctrl+k'];
+const shortcuts = [];
+vwCall('requestKeyboardShortcuts(Ljava/util/List;I)V', [{ $peer: { items: shortcuts } }, 0]);
+assert.equal(shortcuts.length, 1);
+assert.equal(vwCall('createScrollCaptureCallbackInternal(Landroid/graphics/Rect;Landroid/graphics/Point;)Landroid/view/ScrollCaptureCallback;').$peer.view, rootView);
+const encoder = { $peer: { properties: new Map() } };
+vwCall('encode(Landroid/view/ViewHierarchyEncoder;)V', [encoder]);
+assert.equal(encoder.$peer.properties.get('right'), 310);
+vwCall('encodeProperties(Landroid/view/ViewHierarchyEncoder;)V', [encoder]);
+assert.equal(encoder.$peer.properties.get('visibility'), 0);
+vwCall('setTooltip(Ljava/lang/CharSequence;)V', ['tip']);
+assert.equal(vwCall('getTooltip()Ljava/lang/CharSequence;'), 'tip');
+rootView.$tooltipView = child;
+assert.ok(vwCall('getTooltipView()Landroid/view/View;') === child);
+vwCall('setDetached(Z)V', [true]);
+assert.equal(rootView.$detached, true);
+rootView.translationCallback = { callback: true };
+assert.equal(vwCall('getViewTranslationCallback()Landroid/view/translation/ViewTranslationCallback;').callback, true);
+vwCall('clearViewTranslationResponse()V');
+assert.equal(rootView.$translationResponse, null);
+assert.equal(vwStat('isDefaultFocusHighlightEnabled()Z'), 1);
 
 console.log('framework state OK');

@@ -7617,6 +7617,7 @@ export function buildFrameworkDefinitions(vm) {
       ctor: viewPeerConstructor('Landroid/view/View;'),
       methods: {
         ...viewMethods(),
+        ...viewExtraMethods(),
         '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self, _args, vm) => applyProgrammaticViewStyle(vm, self, 0),
         '<init>(Landroid/content/Context;Landroid/util/AttributeSet;I)V': (self, args, vm) => applyProgrammaticViewStyle(vm, self, args?.[2] | 0),
         '<init>(Landroid/content/Context;Landroid/util/AttributeSet;II)V': (self, args, vm) => applyProgrammaticViewStyle(vm, self, args?.[2] | 0),
@@ -7624,6 +7625,10 @@ export function buildFrameworkDefinitions(vm) {
       },
       staticMethods: {
         'generateViewId()I': () => ++VIEW_ID_COUNTER,
+        'isDefaultFocusHighlightEnabled()Z': () => 1,
+        'isLayoutModeOptical(Ljava/lang/Object;)Z': (_self, [object]) =>
+          ((object?.$peer?.layoutMode ?? object?.layoutMode) === 1 ? 1 : 0),
+        'debugIndent(I)Ljava/lang/String;': (_self, [depth]) => '  '.repeat(Math.max(0, depth | 0)),
         'mergeDrawableStates([I[I)[I': (_self, [base, extra]) => mergeDrawableStates(base, extra),
         'inflate(Landroid/content/Context;ILandroid/view/ViewGroup;)Landroid/view/View;': (_self, [context, resId, root], vm) => {
           const inflater = new LayoutInflater(context ?? vm.contextObject);
@@ -25190,6 +25195,738 @@ function viewMethods() {
     'dispatchCreateViewTranslationRequest(Ljava/util/Map;[ILandroid/view/translation/TranslationCapability;Ljava/util/List;)V': () => undefined,
     'generateDisplayHash(Ljava/lang/String;Landroid/graphics/Rect;Ljava/util/concurrent/Executor;Landroid/view/displayhash/DisplayHashResultCallback;)V': () => undefined,
     'getRootSurfaceControl()Landroid/view/AttachedSurfaceControl;': () => null,
+  };
+}
+
+/** View 的隐藏 API 第二组：无障碍、RTL/文本方向、矩阵、输入、滚动条与调试。 */
+function viewExtraMethods() {
+  const rectValues = (rect) => rect?.$peer ?? rect ?? {};
+  const motionPeer = (event) => event?.$peer ?? event ?? null;
+  const clearParentCache = (self) => {
+    const view = self.view;
+    if (!view) return;
+    for (let node = view.parent; node; node = node.parent) {
+      node.$childDirty = true;
+      node.$layoutRequested = true;
+    }
+    self.vm?.screen?.invalidate?.();
+  };
+  const walkViews = (view, visit) => {
+    if (!view) return null;
+    const hit = visit(view);
+    if (hit) return hit;
+    for (const child of view.children || []) {
+      const found = walkViews(child, visit);
+      if (found) return found;
+    }
+    return null;
+  };
+  const resolveDirection = (view) => {
+    if (!view) return 0;
+    if (view.layoutDirection >= 0) return view.layoutDirection | 0;
+    let parent = view.parent;
+    while (parent) {
+      if (parent.layoutDirection >= 0) return parent.layoutDirection | 0;
+      parent = parent.parent;
+    }
+    return 0;
+  };
+  const resolveTextDirection = (view) => {
+    if (!view) return 0;
+    if (view.textDirection >= 0) return view.textDirection | 0;
+    let parent = view.parent;
+    while (parent) {
+      if (parent.textDirection >= 0) return parent.textDirection | 0;
+      parent = parent.parent;
+    }
+    return 0;
+  };
+  const resolveTextAlignment = (view) => {
+    if (!view) return 0;
+    if (view.textAlignment >= 0) return view.textAlignment | 0;
+    let parent = view.parent;
+    while (parent) {
+      if (parent.textAlignment >= 0) return parent.textAlignment | 0;
+      parent = parent.parent;
+    }
+    return 0;
+  };
+  const accessibilityFocused = (view) => !!view?.$accessibilityFocused;
+  const notifyAccessibility = (self, changeType) => {
+    const view = self.view;
+    if (!view) return;
+    view.$accessibilityState = (view.$accessibilityState | 0) + 1;
+    view.$accessibilityChangeType = changeType | 0;
+    for (let node = view; node; node = node.parent) node.$subtreeAccessibilityState = (node.$subtreeAccessibilityState | 0) + 1;
+  };
+  return {
+    'startActivityForResult(Landroid/content/Intent;I)V': (self, [intent], vm) => {
+      vm.startActivity(intent, null);
+    },
+    'computeFitSystemWindows(Landroid/graphics/Rect;Landroid/graphics/Rect;)Z': (self, [insets, outInsets]) => {
+      const view = self.view;
+      const fit = !!view?.fitsSystemWindows;
+      const values = rectValues(insets);
+      if (outInsets) {
+        const target = outInsets.$peer ?? outInsets;
+        target.left = fit ? (Number(values.left) || 0) : 0;
+        target.top = fit ? (Number(values.top) || 0) : 0;
+        target.right = fit ? (Number(values.right) || 0) : 0;
+        target.bottom = fit ? (Number(values.bottom) || 0) : 0;
+      }
+      return fit ? 1 : 0;
+    },
+    'fitsSystemWindows()Z': (self) => (self.view?.fitsSystemWindows ? 1 : 0),
+    'makeFrameworkOptionalFitsSystemWindows()V': (self) => {
+      if (self.view) self.view.$frameworkOptionalFitsSystemWindows = true;
+    },
+    'isFrameworkOptionalFitsSystemWindows()Z': (self) => (self.view?.$frameworkOptionalFitsSystemWindows ? 1 : 0),
+    'setAutofilled(ZZ)V': (self, [autofilled, hideHighlight]) => {
+      const view = self.view;
+      if (!view) return;
+      view.$autofilled = !!autofilled;
+      view.$autofillHideHighlight = !!hideHighlight;
+    },
+    'getRawLayoutDirection()I': (self) => self.view?.layoutDirection ?? -1,
+    'isLayoutRtl()Z': (self) => (resolveDirection(self.view) === 1 ? 1 : 0),
+    'setHasTranslationTransientState(Z)V': (self, [value]) => {
+      if (self.view) self.view.$translationTransient = !!value;
+    },
+    'hasTranslationTransientState()Z': (self) => (self.view?.$translationTransient ? 1 : 0),
+    'isAssistBlocked()Z': (self) => (self.view?.$assistBlocked ? 1 : 0),
+    'setAssistBlocked(Z)V': (self, [blocked]) => {
+      if (self.view) self.view.$assistBlocked = !!blocked;
+    },
+    'setFocusedInCluster()V': (self) => {
+      if (self.view) self.view.$focusedInCluster = true;
+    },
+    'requestAccessibilityFocus()Z': (self) => {
+      const view = self.view;
+      if (!view || !view.isShown?.()) return 0;
+      if (view.$accessibilityFocused) return 0;
+      view.$accessibilityFocused = true;
+      notifyAccessibility(self, 0x8000);
+      return 1;
+    },
+    'clearAccessibilityFocus()V': (self) => {
+      const view = self.view;
+      if (!view?.$accessibilityFocused) return;
+      view.$accessibilityFocused = false;
+      notifyAccessibility(self, 0x10000);
+    },
+    'restoreFocusInCluster(I)Z': (self, [direction]) => {
+      const view = self.view;
+      if (!view || !view.focusable) return 0;
+      return view.requestFocus ? (view.requestFocus(direction | 0) ? 1 : 0) : 0;
+    },
+    'restoreFocusNotInCluster()Z': (self) => {
+      const view = self.view;
+      if (!view || !view.focusable) return 0;
+      return view.requestFocus ? (view.requestFocus() ? 1 : 0) : 0;
+    },
+    'includeForAccessibility()Z': (self) => {
+      const view = self.view;
+      if (!view) return 0;
+      if ((view.importantForAccessibility | 0) === 2) return 1;
+      if ((view.importantForAccessibility | 0) === 4) return 0;
+      return view.visibility === 0 && view.isShown?.() ? 1 : 0;
+    },
+    'isActionableForAccessibility()Z': (self) => {
+      const view = self.view;
+      if (!view) return 0;
+      return view.clickable || view.longClickable || view.focusable ? 1 : 0;
+    },
+    'notifyViewAccessibilityStateChangedIfNeeded(I)V': (self, [changeType]) => {
+      notifyAccessibility(self, changeType);
+    },
+    'notifySubtreeAccessibilityStateChangedIfNeeded()V': (self) => {
+      const view = self.view;
+      if (!view) return;
+      for (let node = view; node; node = node.parent) node.$subtreeAccessibilityState = (node.$subtreeAccessibilityState | 0) + 1;
+      self.vm?.screen?.invalidate?.();
+    },
+    'performAccessibilityActionInternal(ILandroid/os/Bundle;)Z': (self, [action]) => {
+      const view = self.view;
+      if (!view) return 0;
+      switch (action | 0) {
+        case 0x00000010:
+          return view.performClick?.() ? 1 : 0;
+        case 0x00000001:
+          return view.requestFocus?.() ? 1 : 0;
+        case 0x00000002:
+          view.clearFocus?.();
+          return 1;
+        case 0x00000004:
+          view.setSelected?.(true);
+          return 1;
+        case 0x00000040:
+          return view.$accessibilityFocused ? 0 : (view.$accessibilityFocused = true, notifyAccessibility(self, 0x8000), 1);
+        case 0x00000080:
+          if (!view.$accessibilityFocused) return 0;
+          view.$accessibilityFocused = false;
+          notifyAccessibility(self, 0x10000);
+          return 1;
+        case 0x00001000:
+          return view.scrollBy ? (view.scrollBy(0, 100), 1) : 0;
+        case 0x00002000:
+          return view.scrollBy ? (view.scrollBy(0, -100), 1) : 0;
+        default:
+          return 0;
+      }
+    },
+    'getIterableTextForAccessibility()Ljava/lang/CharSequence;': (self) => {
+      const view = self.view;
+      if (!view) return null;
+      return view.contentDescription ?? view.tooltipText ?? view.text ?? null;
+    },
+    'isAccessibilitySelectionExtendable()Z': (self) => (self.view?.$selectionExtendable ? 1 : 0),
+    'getAccessibilitySelectionStart()I': (self) => self.view?.$selectionStart ?? -1,
+    'getAccessibilitySelectionEnd()I': (self) => self.view?.$selectionEnd ?? -1,
+    'setAccessibilitySelection(II)V': (self, [start, end]) => {
+      const view = self.view;
+      if (!view) return;
+      view.$selectionStart = start | 0;
+      view.$selectionEnd = end | 0;
+      view.$selectionExtendable = (start | 0) !== (end | 0);
+    },
+    'getIteratorForGranularity(I)Landroid/view/AccessibilityIterators$TextSegmentIterator;': (self, [granularity], vm) => {
+      const text = self.view?.contentDescription ?? self.view?.text ?? '';
+      if (!text) return null;
+      const iterator = vm.allocateRawObject('Landroid/view/AccessibilityIterators$TextSegmentIterator;');
+      iterator.$peer = { vm, text: jsString(text), granularity: granularity | 0, index: 0 };
+      return iterator;
+    },
+    'canReceivePointerEvents()Z': (self) => {
+      const view = self.view;
+      if (!view) return 0;
+      return view.visibility === 0 && view.alpha > 0 ? 1 : 0;
+    },
+    'hasHoveredChild()Z': (self) => (self.view?.$hoveredChild ? 1 : 0),
+    'pointInHoveredChild(Landroid/view/MotionEvent;)Z': (self, [event]) => {
+      const child = self.view?.$hoveredChild;
+      const peer = motionPeer(event);
+      if (!child || !peer) return 0;
+      const width = (child.right | 0) - (child.left | 0);
+      const height = (child.bottom | 0) - (child.top | 0);
+      return peer.x >= 0 && peer.y >= 0 && peer.x < width && peer.y < height ? 1 : 0;
+    },
+    'dispatchPointerEvent(Landroid/view/MotionEvent;)Z': (self, [event]) => {
+      const view = self.view;
+      if (!view || typeof view.dispatchTouchEvent !== 'function') return 0;
+      return view.dispatchTouchEvent(event?.$peer ?? event) ? 1 : 0;
+    },
+    'hasImeFocus()Z': (self) => {
+      const view = self.view;
+      if (!view) return 0;
+      return view.focusable && (view.focusableInTouchMode || view.$hasWindowFocus) ? 1 : 0;
+    },
+    'getWindowDisplayFrame(Landroid/graphics/Rect;)V': (self, [outRect]) => {
+      const screen = self.vm?.screen;
+      if (!outRect) return;
+      const target = outRect.$peer ?? outRect;
+      target.left = 0;
+      target.top = 0;
+      target.right = screen?.width || 0;
+      target.bottom = screen?.height || 0;
+    },
+    'onInputConnectionOpenedInternal(Landroid/view/inputmethod/InputConnection;Landroid/view/inputmethod/EditorInfo;Landroid/os/Handler;)V': (self, [connection, editorInfo]) => {
+      const view = self.view;
+      if (!view) return;
+      view.$inputConnection = connection ?? null;
+      view.$editorInfo = editorInfo ?? null;
+    },
+    'onInputConnectionClosedInternal()V': (self) => {
+      const view = self.view;
+      if (!view) return;
+      view.$inputConnection = null;
+      view.$editorInfo = null;
+    },
+    'handleScrollBarDragging(Landroid/view/MotionEvent;)Z': (self, [event]) => {
+      const view = self.view;
+      const peer = motionPeer(event);
+      if (!view || !peer) return 0;
+      const size = view.getScrollBarSize?.() || 8;
+      const inVertical = peer.x >= view.getWidth?.() - size;
+      const inHorizontal = peer.y >= view.getHeight?.() - size;
+      if (!inVertical && !inHorizontal) {
+        view.$draggingScrollBar = null;
+        return 0;
+      }
+      view.$draggingScrollBar = inVertical ? 'vertical' : 'horizontal';
+      return 1;
+    },
+    'isInScrollingContainer()Z': (self) => {
+      for (let node = self.view?.parent; node; node = node.parent) {
+        if (node.$scrollContainer || node.scrollX || node.scrollY) return 1;
+      }
+      return 0;
+    },
+    'hasIdentityMatrix()Z': (self) => {
+      const view = self.view;
+      if (!view) return 1;
+      const identity = view.scaleX === 1 && view.scaleY === 1 && view.rotation === 0 &&
+        view.rotationX === 0 && view.rotationY === 0 && view.translationX === 0 && view.translationY === 0;
+      return identity ? 1 : 0;
+    },
+    'getInverseMatrix()Landroid/graphics/Matrix;': (self, _args, vm) => {
+      const view = self.view;
+      const matrix = vm.allocateRawObject('Landroid/graphics/Matrix;');
+      const sx = view?.scaleX || 1;
+      const sy = view?.scaleY || 1;
+      matrix.$peer = {
+        vm,
+        values: [1 / sx, 0, -(view?.translationX || 0) / sx, 0, 1 / sy, -(view?.translationY || 0) / sy, 0, 0, 1],
+      };
+      return matrix;
+    },
+    'hasShadow()Z': (self) => ((self.view?.elevation || 0) > 0 || (self.view?.translationZ || 0) > 0 ? 1 : 0),
+    'setRevealClip(ZFFF)V': (self, [shouldClip, x, y, radius]) => {
+      const view = self.view;
+      if (!view) return;
+      view.$revealClip = { enabled: !!shouldClip, x, y, radius };
+    },
+    'pointInView(FFF)Z': (self, [localX, localY, slop]) => {
+      const view = self.view;
+      if (!view) return 0;
+      const padding = slop || 0;
+      return localX >= -padding && localY >= -padding &&
+        localX < (view.getWidth?.() || 0) + padding && localY < (view.getHeight?.() || 0) + padding ? 1 : 0;
+    },
+    'resolveLayoutParams()V': (self) => {
+      const view = self.view;
+      if (view && !view.layoutParams) view.layoutParams = { width: -2, height: -2 };
+    },
+    'invalidate(Z)V': (self) => {
+      self.vm?.screen?.invalidate?.();
+    },
+    'damageInParent()V': (self) => clearParentCache(self),
+    'invalidateParentCaches()V': (self) => clearParentCache(self),
+    'invalidateParentIfNeeded()V': (self) => clearParentCache(self),
+    'invalidateParentIfNeededAndWasQuickRejected()V': (self) => clearParentCache(self),
+    'computeOpaqueFlags()V': (self) => {
+      const view = self.view;
+      if (!view) return;
+      view.$opaqueBackground = !!(view.background && (view.background.alpha ?? 255) === 255);
+    },
+    'hasOpaqueScrollbars()Z': (self) => {
+      const view = self.view;
+      if (!view) return 0;
+      return view.$opaqueBackground && view.scrollBarStyle === 0x01000000 ? 1 : 0;
+    },
+    'getViewRootImpl()Landroid/view/ViewRootImpl;': (self, _args, vm) => {
+      const view = self.view;
+      const root = vm.allocateRawObject('Landroid/view/ViewRootImpl;');
+      root.$peer = { vm, view: view ?? null, window: view?.window ?? null };
+      return root;
+    },
+    'getThreadedRenderer()Landroid/view/ThreadedRenderer;': () => null,
+    'getFadingEdge()I': (self) => self.view?.fadingEdge ?? 0,
+    'getFadingEdgeLength()I': (self) => self.view?.fadingEdgeLength ?? 0,
+    'recomputePadding()V': (self) => {
+      const view = self.view;
+      if (!view) return;
+      const background = view.background;
+      const padding = background?.getPadding?.() ?? null;
+      view.paddingLeft = (view.$initialPaddingLeft ?? view.paddingLeft) + (padding?.left ?? 0);
+      view.paddingTop = (view.$initialPaddingTop ?? view.paddingTop) + (padding?.top ?? 0);
+      view.paddingRight = (view.$initialPaddingRight ?? view.paddingRight) + (padding?.right ?? 0);
+      view.paddingBottom = (view.$initialPaddingBottom ?? view.paddingBottom) + (padding?.bottom ?? 0);
+    },
+    'isVerticalScrollBarHidden()Z': (self) => {
+      const view = self.view;
+      if (!view) return 1;
+      return !view.verticalScrollBarEnabled || view.scrollBarStyle === 0 ? 1 : 0;
+    },
+    'onDrawHorizontalScrollBar(Landroid/graphics/Canvas;Landroid/graphics/drawable/Drawable;IIII)V': (self, [canvas, drawable]) => {
+      if (drawable) {
+        try { self.vm?.invokeInterface?.(drawable, 'draw', '(Landroid/graphics/Canvas;)V', [canvas]); } catch (_) {}
+      }
+    },
+    'onDrawVerticalScrollBar(Landroid/graphics/Canvas;Landroid/graphics/drawable/Drawable;IIII)V': (self, [canvas, drawable]) => {
+      if (drawable) {
+        try { self.vm?.invokeInterface?.(drawable, 'draw', '(Landroid/graphics/Canvas;)V', [canvas]); } catch (_) {}
+      }
+    },
+    'resolveRtlPropertiesIfNeeded()Z': (self) => {
+      const view = self.view;
+      if (!view) return 0;
+      const next = resolveDirection(view);
+      const changed = (view.$resolvedDirection ?? -1) !== next;
+      view.$resolvedDirection = next;
+      return changed ? 1 : 0;
+    },
+    'resetRtlProperties()V': (self) => {
+      if (self.view) self.view.$resolvedDirection = -1;
+    },
+    'onMovedToDisplay(ILandroid/content/res/Configuration;)V': (self, [displayId, configuration]) => {
+      const view = self.view;
+      if (!view) return;
+      view.displayId = displayId | 0;
+      view.$displayConfiguration = configuration ?? null;
+    },
+    'resolveLayoutDirection()Z': (self) => {
+      const view = self.view;
+      if (!view) return 0;
+      const next = resolveDirection(view);
+      const changed = (view.$resolvedLayoutDirection ?? -1) !== next;
+      view.$resolvedLayoutDirection = next;
+      return changed ? 1 : 0;
+    },
+    'resetResolvedLayoutDirection()V': (self) => {
+      if (self.view) self.view.$resolvedLayoutDirection = -1;
+    },
+    'isLayoutDirectionInherited()Z': (self) => ((self.view?.layoutDirection ?? -1) < 0 ? 1 : 0),
+    'resolvePadding()V': (self) => {
+      const view = self.view;
+      if (!view) return;
+      const rtl = (view.$resolvedLayoutDirection ?? 0) === 1;
+      view.$resolvedPaddingLeft = rtl ? view.paddingRight : view.paddingLeft;
+      view.$resolvedPaddingRight = rtl ? view.paddingLeft : view.paddingRight;
+    },
+    'resetResolvedPadding()V': (self) => {
+      const view = self.view;
+      if (!view) return;
+      view.$resolvedPaddingLeft = view.paddingLeft;
+      view.$resolvedPaddingRight = view.paddingRight;
+    },
+    'onDetachedFromWindowInternal()V': (self) => {
+      const view = self.view;
+      if (!view) return;
+      view.$detached = true;
+      view.animation = null;
+      for (const listener of view.onAttachStateListeners || []) {
+        try { listener.onViewDetachedFromWindow?.(view.$javaObject ?? view); } catch (_) {}
+      }
+    },
+    'getWindow()Landroid/view/IWindow;': (self, _args, vm) => {
+      const object = vm.allocateRawObject('Landroid/view/IWindow;');
+      object.$peer = { vm, view: self.view ?? null, window: self.view?.window ?? null };
+      return object;
+    },
+    'destroyHardwareResources()V': (self) => {
+      clearParentCache(self);
+    },
+    'outputDirtyFlags(Ljava/lang/String;ZI)V': (self, [prefix]) => {
+      const view = self.view;
+      if (view) view.$dirtyFlagsLogged = `${prefix ?? ''}${view.id}`;
+    },
+    'dispatchGetDisplayList()V': (self) => {
+      self.vm?.screen?.invalidate?.();
+    },
+    'canHaveDisplayList()Z': (self) => (self.view ? 1 : 0),
+    'updateDisplayListIfDirty()Landroid/graphics/RenderNode;': (self, _args, vm) => {
+      const node = vm.allocateRawObject('Landroid/graphics/RenderNode;');
+      node.$peer = { vm, view: self.view ?? null, width: self.view?.getWidth?.() ?? 0, height: self.view?.getHeight?.() ?? 0 };
+      return node;
+    },
+    'createSnapshot(Landroid/view/ViewDebug$CanvasProvider;Z)Landroid/graphics/Bitmap;': (self, _args, vm) => {
+      const view = self.view;
+      const bitmap = vm.allocateRawObject('Landroid/graphics/Bitmap;');
+      bitmap.$peer = {
+        vm,
+        width: view?.getWidth?.() ?? 0,
+        height: view?.getHeight?.() ?? 0,
+        snapshot: true,
+        view: view ?? null,
+      };
+      return bitmap;
+    },
+    'getFadeTop(Z)I': (self, [offsetRequired]) => {
+      const view = self.view;
+      if (!view) return 0;
+      return offsetRequired && view.$fadeOffset ? (view.top | 0) : 0;
+    },
+    'getFadeHeight(Z)I': (self) => {
+      const view = self.view;
+      if (!view) return 0;
+      return (view.bottom | 0) - (view.top | 0);
+    },
+    'isLayoutModeOptical(Ljava/lang/Object;)Z': (self) => {
+      const object = self?.view ?? self;
+      return (object?.layoutMode | 0) === 1 ? 1 : 0;
+    },
+    'setFrame(IIII)Z': (self, [left, top, right, bottom]) => {
+      const view = self.view;
+      if (!view) return 0;
+      const changed = view.left !== (left | 0) || view.top !== (top | 0) ||
+        view.right !== (right | 0) || view.bottom !== (bottom | 0);
+      view.left = left | 0;
+      view.top = top | 0;
+      view.right = right | 0;
+      view.bottom = bottom | 0;
+      return changed ? 1 : 0;
+    },
+    'resolveDrawables()V': (self) => {
+      const view = self.view;
+      if (view) view.$resolvedDrawables = true;
+    },
+    'onResolveDrawables(I)V': (self, [layoutDirection]) => {
+      const view = self.view;
+      if (view) view.$resolvedDrawablesDirection = layoutDirection | 0;
+    },
+    'resetResolvedDrawables()V': (self) => {
+      const view = self.view;
+      if (view) view.$resolvedDrawables = false;
+    },
+    'isDefaultFocusHighlightNeeded(Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)Z': (self, [background, foreground]) => {
+      const view = self.view;
+      if (!view) return 0;
+      return !background && !foreground && view.focusable ? 1 : 0;
+    },
+    'isForegroundInsidePadding()Z': (self) => (self.view?.$foregroundInsidePadding !== false ? 1 : 0),
+    'internalSetPadding(IIII)V': (self, [left, top, right, bottom]) => {
+      const view = self.view;
+      if (!view) return;
+      view.paddingLeft = left | 0;
+      view.paddingTop = top | 0;
+      view.paddingRight = right | 0;
+      view.paddingBottom = bottom | 0;
+      view.$resolvedPaddingLeft = left | 0;
+      view.$resolvedPaddingRight = right | 0;
+    },
+    'resetPaddingToInitialValues()V': (self) => {
+      const view = self.view;
+      if (!view) return;
+      view.paddingLeft = view.$initialPaddingLeft ?? 0;
+      view.paddingTop = view.$initialPaddingTop ?? 0;
+      view.paddingRight = view.$initialPaddingRight ?? 0;
+      view.paddingBottom = view.$initialPaddingBottom ?? 0;
+    },
+    'getOpticalInsets()Landroid/graphics/Insets;': (self, _args, vm) => {
+      const view = self.view;
+      const object = vm.allocateRawObject('Landroid/graphics/Insets;');
+      object.$peer = { vm, ...(view?.$opticalInsets ?? { left: 0, top: 0, right: 0, bottom: 0 }) };
+      return object;
+    },
+    'setOpticalInsets(Landroid/graphics/Insets;)V': (self, [insets]) => {
+      const view = self.view;
+      if (!view) return;
+      const values = insets?.$peer ?? insets ?? {};
+      view.$opticalInsets = {
+        left: values.left | 0,
+        top: values.top | 0,
+        right: values.right | 0,
+        bottom: values.bottom | 0,
+      };
+    },
+    'toGlobalMotionEvent(Landroid/view/MotionEvent;)Z': (self, [event]) => {
+      const view = self.view;
+      const peer = motionPeer(event);
+      if (!view || !peer) return 0;
+      const location = [0, 0];
+      view.getLocationOnScreen?.(location);
+      peer.x += location[0] + (view.scrollX || 0);
+      peer.y += location[1] + (view.scrollY || 0);
+      return 1;
+    },
+    'toLocalMotionEvent(Landroid/view/MotionEvent;)Z': (self, [event]) => {
+      const view = self.view;
+      const peer = motionPeer(event);
+      if (!view || !peer) return 0;
+      const location = [0, 0];
+      view.getLocationOnScreen?.(location);
+      peer.x -= location[0] + (view.scrollX || 0);
+      peer.y -= location[1] + (view.scrollY || 0);
+      return 1;
+    },
+    'getLocationOnScreen()[I': (self, _args, vm) => {
+      const view = self.view;
+      const result = vm.newArray('[I', 2, [0, 0]);
+      if (!view) return result;
+      const location = [0, 0];
+      view.getLocationOnScreen?.(location);
+      result.$data[0] = location[0] | 0;
+      result.$data[1] = location[1] | 0;
+      return result;
+    },
+    'transformFromViewToWindowSpace([I)V': (self, [position]) => {
+      const view = self.view;
+      if (!view || !Array.isArray(position?.$data)) return;
+      view.getLocationOnScreen?.(position.$data);
+    },
+    'findViewTraversal(I)Landroid/view/View;': (self, [id]) => {
+      const found = walkViews(self.view, (node) => ((node.id | 0) === (id | 0) ? node : null));
+      return found?.$javaObject ?? found ?? null;
+    },
+    'findViewWithTagTraversal(Ljava/lang/Object;)Landroid/view/View;': (self, [tag]) => {
+      const found = walkViews(self.view, (node) => (node.tag === tag ? node : null));
+      return found?.$javaObject ?? found ?? null;
+    },
+    'findViewByPredicateTraversal(Ljava/util/function/Predicate;Landroid/view/View;)Landroid/view/View;': (self, [predicate, skip], vm) => {
+      const skipView = skip?.$view ?? skip;
+      const found = walkViews(self.view, (node) => {
+        if (node === skipView) return null;
+        try { return vm.invokeInterface(predicate, 'test', '(Ljava/lang/Object;)Z', [node.$javaObject ?? node]) ? node : null; }
+        catch (_) { return null; }
+      });
+      return found?.$javaObject ?? found ?? null;
+    },
+    'findViewByAccessibilityIdTraversal(I)Landroid/view/View;': (self, [accessibilityId]) => {
+      const found = walkViews(self.view, (node) => ((node.$accessibilityId | 0) === (accessibilityId | 0) ? node : null));
+      return found?.$javaObject ?? found ?? null;
+    },
+    'findViewByAutofillIdTraversal(I)Landroid/view/View;': (self, [autofillId]) => {
+      const found = walkViews(self.view, (node) => ((node.$autofillId | 0) === (autofillId | 0) ? node : null));
+      return found?.$javaObject ?? found ?? null;
+    },
+    'findViewByPredicate(Ljava/util/function/Predicate;)Landroid/view/View;': (self, [predicate], vm) => {
+      const found = walkViews(self.view, (node) => {
+        try { return vm.invokeInterface(predicate, 'test', '(Ljava/lang/Object;)Z', [node.$javaObject ?? node]) ? node : null; }
+        catch (_) { return null; }
+      });
+      return found?.$javaObject ?? found ?? null;
+    },
+    'findViewByPredicateInsideOut(Landroid/view/View;Ljava/util/function/Predicate;)Landroid/view/View;': (self, [startView, predicate], vm) => {
+      let node = startView?.$view ?? startView ?? self.view;
+      while (node) {
+        try {
+          if (vm.invokeInterface(predicate, 'test', '(Ljava/lang/Object;)Z', [node.$javaObject ?? node])) {
+            return node.$javaObject ?? node;
+          }
+        } catch (_) {}
+        node = node.parent;
+      }
+      return null;
+    },
+    'setIsRootNamespace(Z)V': (self, [isRoot]) => {
+      if (self.view) self.view.$rootNamespace = !!isRoot;
+    },
+    'isRootNamespace()Z': (self) => (self.view?.$rootNamespace ? 1 : 0),
+    'setTagInternal(ILjava/lang/Object;)V': (self, [key, value]) => {
+      const view = self.view;
+      if (!view) return;
+      if (!view.$internalTags) view.$internalTags = new Map();
+      view.$internalTags.set(key | 0, value ?? null);
+    },
+    'debug()V': (self) => {
+      const view = self.view;
+      if (view) view.$debugDumped = true;
+    },
+    'debug(I)V': (self, [depth]) => {
+      const view = self.view;
+      if (view) view.$debugDepth = depth | 0;
+    },
+    'debugIndent(I)Ljava/lang/String;': (_self, [depth]) => '  '.repeat(Math.max(0, depth | 0)),
+    'setDisabledSystemUiVisibility(I)V': (self, [flags]) => {
+      if (self.view) self.view.$disabledSystemUiVisibility = flags | 0;
+    },
+    'onSystemBarAppearanceChanged(I)V': (self, [appearance]) => {
+      if (self.view) self.view.$systemBarAppearance = appearance | 0;
+    },
+    'startMovingTask(FF)Z': (self, [x, y]) => {
+      const view = self.view;
+      if (!view) return 0;
+      view.$movingTask = { startX: x, startY: y };
+      return 1;
+    },
+    'finishMovingTask()V': (self) => {
+      if (self.view) self.view.$movingTask = null;
+    },
+    'onCloseSystemDialogs(Ljava/lang/String;)V': (self, [reason]) => {
+      const view = self.view;
+      if (!view) return;
+      view.$systemDialogReason = jsString(reason);
+      for (const listener of view.$closeSystemDialogListeners ?? []) {
+        try { listener(reason); } catch (_) {}
+      }
+    },
+    'applyDrawableToTransparentRegion(Landroid/graphics/drawable/Drawable;Landroid/graphics/Region;)V': (self, [drawable, region]) => {
+      if (!region) return;
+      const view = self.view;
+      const target = region.$peer ?? region;
+      const opaque = drawable && (drawable.alpha ?? 255) === 255;
+      target.opaque = !!opaque;
+      target.view = view ?? null;
+    },
+    'getVerticalScrollFactor()F': () => 1,
+    'getHorizontalScrollFactor()F': () => 1,
+    'getRawTextDirection()I': (self) => self.view?.textDirection ?? -1,
+    'resolveTextDirection()Z': (self) => {
+      const view = self.view;
+      if (!view) return 0;
+      const next = resolveTextDirection(view);
+      const changed = (view.$resolvedTextDirection ?? -1) !== next;
+      view.$resolvedTextDirection = next;
+      return changed ? 1 : 0;
+    },
+    'resetResolvedTextDirection()V': (self) => {
+      if (self.view) self.view.$resolvedTextDirection = -1;
+    },
+    'isTextDirectionInherited()Z': (self) => ((self.view?.textDirection ?? -1) < 0 ? 1 : 0),
+    'getRawTextAlignment()I': (self) => self.view?.textAlignment ?? -1,
+    'resolveTextAlignment()Z': (self) => {
+      const view = self.view;
+      if (!view) return 0;
+      const next = resolveTextAlignment(view);
+      const changed = (view.$resolvedTextAlignment ?? -1) !== next;
+      view.$resolvedTextAlignment = next;
+      return changed ? 1 : 0;
+    },
+    'resetResolvedTextAlignment()V': (self) => {
+      if (self.view) self.view.$resolvedTextAlignment = -1;
+    },
+    'isTextAlignmentInherited()Z': (self) => ((self.view?.textAlignment ?? -1) < 0 ? 1 : 0),
+    'captureTransitioningViews(Ljava/util/List;)V': (self, [views]) => {
+      const target = views?.$peer?.items;
+      if (!Array.isArray(target)) return;
+      walkViews(self.view, (node) => {
+        if (node.$transitioning) target.push(node.$javaObject ?? node);
+        return null;
+      });
+    },
+    'findNamedViews(Ljava/util/Map;)V': (self, [views]) => {
+      const map = views?.$peer?.map ?? views;
+      if (!map || typeof map.set !== 'function') return;
+      walkViews(self.view, (node) => {
+        if (node.$transitionName) map.set(node.$transitionName, node.$javaObject ?? node);
+        return null;
+      });
+    },
+    'requestKeyboardShortcuts(Ljava/util/List;I)V': (self, [list], vm) => {
+      const target = list?.$peer?.items;
+      const shortcuts = self.view?.$keyboardShortcuts;
+      if (!Array.isArray(target) || !Array.isArray(shortcuts)) return;
+      for (const shortcut of shortcuts) target.push(shortcut);
+    },
+    'createScrollCaptureCallbackInternal(Landroid/graphics/Rect;Landroid/graphics/Point;)Landroid/view/ScrollCaptureCallback;': (self, _args, vm) => {
+      const callback = vm.allocateRawObject('Landroid/view/ScrollCaptureCallback;');
+      callback.$peer = { vm, view: self.view ?? null };
+      return callback;
+    },
+    'encode(Landroid/view/ViewHierarchyEncoder;)V': (self, [encoder]) => {
+      const view = self.view;
+      if (!view || !encoder) return;
+      const properties = encoder.$peer?.properties;
+      if (properties instanceof Map) {
+        properties.set('id', view.id | 0);
+        properties.set('left', view.left | 0);
+        properties.set('top', view.top | 0);
+        properties.set('right', view.right | 0);
+        properties.set('bottom', view.bottom | 0);
+      }
+    },
+    'encodeProperties(Landroid/view/ViewHierarchyEncoder;)V': (self, [encoder]) => {
+      const view = self.view;
+      if (!view || !encoder) return;
+      const properties = encoder.$peer?.properties;
+      if (properties instanceof Map) {
+        properties.set('visibility', view.visibility | 0);
+        properties.set('alpha', view.alpha);
+        properties.set('clickable', !!view.clickable);
+      }
+    },
+    'setTooltip(Ljava/lang/CharSequence;)V': (self, [text]) => {
+      if (self.view) self.view.tooltipText = text ?? null;
+    },
+    'getTooltip()Ljava/lang/CharSequence;': (self) => self.view?.tooltipText ?? null,
+    'getTooltipView()Landroid/view/View;': (self) => self.view?.$tooltipView ?? null,
+    'setDetached(Z)V': (self, [detached]) => {
+      if (self.view) self.view.$detached = !!detached;
+    },
+    'getViewTranslationCallback()Landroid/view/translation/ViewTranslationCallback;': (self) => self.view?.translationCallback ?? null,
+    'clearViewTranslationResponse()V': (self) => {
+      if (self.view) self.view.$translationResponse = null;
+    },
   };
 }
 

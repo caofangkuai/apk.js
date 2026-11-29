@@ -175,6 +175,21 @@ npm run site
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
 
+### 本轮已完成（2026-11-29 第二十七轮：View 隐藏 API 与无障碍/RTL/绘制状态）
+
+按 `check-sdk` 缺失清单补全 `android.view.View` 的 134 个隐藏方法（0 缺失），实现集中在新的 `viewExtraMethods()` 并叠加在 `viewMethods()` 之上：
+
+1. **系统窗口与输入**：`fitsSystemWindows/computeFitSystemWindows(Z)/makeFrameworkOptionalFitsSystemWindows/is...`、`setAutofilled`、`getWindowDisplayFrame`（按屏幕尺寸回填 Rect）、`onInputConnectionOpened/ClosedInternal`（保存/清空 InputConnection 与 EditorInfo）、`hasImeFocus`、`canReceivePointerEvents`、`dispatchPointerEvent`、`handleScrollBarDragging`（按滚动条宽度判定并记录拖动方向）。
+2. **无障碍**：`request/clearAccessibilityFocus`、`restoreFocusInCluster/NotInCluster`、`includeForAccessibility`（按 importantForAccessibility 与可见性）、`isActionableForAccessibility`、`performAccessibilityActionInternal`（点击/焦点/选择/无障碍焦点/滚动）、`getIterableTextForAccessibility`、选区读写与 `getIteratorForGranularity`、`notifyViewAccessibilityStateChangedIfNeeded/notifySubtree...` 真实递增状态并通知父链。
+3. **RTL/文本方向**：`getRawLayoutDirection/isLayoutRtl`、`resolveLayoutDirection/resolveRtlPropertiesIfNeeded/reset*`、`isLayoutDirectionInherited`、`resolvePadding/resetResolvedPadding`，以及文本方向/对齐的 raw/resolve/reset/inherit 全套；继承值沿父链解析。
+4. **矩阵/阴影/裁剪**：`hasIdentityMatrix`（按缩放/旋转/平移判定）、`getInverseMatrix`（生成真实逆矩阵）、`hasShadow`、`setRevealClip`、`pointInView`、`getFadeTop/getFadeHeight`、`isDefaultFocusHighlightNeeded`。
+5. **绘制与失效**：`invalidate(Z)/damageInParent/invalidateParentCaches/invalidateParentIfNeeded(AndWasQuickRejected)` 标记父链脏并刷新屏幕，`computeOpaqueFlags/hasOpaqueScrollbars`、`isVerticalScrollBarHidden`、滚动条绘制委托、`resolveDrawables/onResolveDrawables/resetResolvedDrawables`、`getViewRootImpl/getThreadedRenderer/updateDisplayListIfDirty(RenderNode 尺寸)/createSnapshot(Bitmap 尺寸)`。
+6. **布局/内边距/Insets**：`resolveLayoutParams`、`setFrame`（返回是否变化）、`internalSetPadding/resetPaddingToInitialValues`、`recomputePadding`（叠加背景 padding）、`get/setOpticalInsets`、`isForegroundInsidePadding`。
+7. **查找与调试**：`findViewTraversal/findViewWithTagTraversal/findViewByPredicate(Traversal/InsideOut)/findViewByAccessibilityIdTraversal/findViewByAutofillIdTraversal` 递归真实子视图；`setTagInternal`、`debug/debugIndent`、`setDisabledSystemUiVisibility`、`onSystemBarAppearanceChanged`、`outputDirtyFlags`、`encode/encodeProperties`（写入 ViewHierarchyEncoder 属性表）。
+8. **移动/转场/其它**：`startMovingTask/finishMovingTask`、`onCloseSystemDialogs`、`applyDrawableToTransparentRegion`、`onMovedToDisplay`、`captureTransitioningViews/findNamedViews/requestKeyboardShortcuts`、`createScrollCaptureCallbackInternal`、`setTooltip/getTooltip/getTooltipView`、`setDetached`、`getViewTranslationCallback/clearViewTranslationResponse`、`getLocationOnScreen/transformFromViewToWindowSpace/toGlobalMotionEvent/toLocalMotionEvent` 与滚动系数。
+9. **回归**：`tests/framework-state.mjs` 新增 View 段落（构造真实 View 实例），覆盖上述状态、回调与查找；`docs:coverage`（477 类 / 10903 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部无异常。
+10. **覆盖率**：`check-sdk` 缺失 2477 → 2268（View 0 缺失），方法覆盖提升至 10455/12723。
+
 ### 本轮已完成（2026-11-29 第二十六轮：PackageManager 隐藏 API 与包/权限状态）
 
 按 `check-sdk` 缺失清单补全 `android.content.pm.PackageManager` 的 144 个隐藏方法（0 缺失）：
