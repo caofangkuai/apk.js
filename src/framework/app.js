@@ -13,6 +13,7 @@ export class ActivityHost {
     this.window = null;
     this.contentView = null;
     this.finished = false;
+    this.$resumed = false;
     this.title = '';
     this.intent = null;
   }
@@ -120,6 +121,7 @@ export class ActivityHost {
 
   finish() {
     this.finished = true;
+    this.$resumed = false;
     const stack = this.vm.activityStack;
     if (Array.isArray(stack)) {
       const index = stack.indexOf(this);

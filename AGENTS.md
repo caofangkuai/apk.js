@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第二十九轮 IntentFilter/Intent 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager；本轮 IntentFilter/Intent 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11065 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10636/12733，缺失 2097（`--json=/tmp/sdk/n9.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：按缺口排名继续 `Activity`（43）、`LocationManager`（41）、`AccessibilityManager`（34）、`AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent 已 0 缺失，无需再补。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十轮 Activity 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent；本轮 Activity 补全是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11108 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10679/12733，缺失 2054（`--json=/tmp/sdk3.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：按缺口排名继续 `LocationManager`（41）、`AccessibilityManager`（34）、`AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent/Activity 均已 0 缺失，无需再补。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=800` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,21 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-04 第三十轮：Activity 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.app.Activity`（43），Activity 已 0 缺失：
+
+1. **跨用户/调用方启动**：新增 `startActivityForResultAsUser` 三个重载与 `startActivityAsCaller`，统一走 `startActivityAsUserFrom`：真实调用 `vm.startActivity`，把 `launchedFromUid`（`PROCESS_SELF_UID + userId*100000`）、`launchedFromPackage`、`resultWho/options/userId` 落到新 Activity 上；`getLaunchedFromUid/getLaunchedFromPackage` 读同一状态。
+2. **Activity/IBinder 身份**：`getAssistToken`、`getShareableActivityToken` 每个 Activity 稳定复用同一 IBinder；`autofillClientGetActivityToken` 与 `Context.getActivityToken` 共用 `contextState.activityToken`；`getActivityThread` 返回 VM 级单例并持有 `activityStack` 引用。
+3. **resumed 状态**：`ActivityPeer` 初始化 `$resumed=false`；`vm.presentActivity` 与 `engine.start` 在生命周期跑完后标记 `$resumed=true` 并把其它 Activity 置 false；`vm.startActivity` 额外把上一个 Activity 置 false；`finish()` 同步清零；`isResumed`、`autofillClientIsVisibleForAutofill` 读取真实状态。
+4. **窗口/转场状态**：`setPersistent`、`is/onBackgroundVisibleBehindChanged`、`onWindowDismissed(finishTask,suppress)`（finishTask=true 真正 finish）、`set/isOverlayWithDecorCaptionEnabled`、`setDisablePreviewScreenshots`、`dispatchEnterAnimationComplete`（回调 `onEnterAnimationComplete` + 装饰视图钩子）、`onNewActivityOptions`、`register/unregisterRemoteAnimations`、`updateUiTranslationState` 全部落真实字段/对象并触发重绘。
+5. **半透明转换**：`convertToTranslucent` 写入 `$translucent=true` 并通过 `invokeInterface` 回调 `TranslucentConversionListener.onTranslucentConversionComplete(activity,true)`；`convertFromTranslucent` 反向复位。
+6. **Autofill 客户端**：`autofillClientGetComponentName`/`contentCaptureClientGetComponentName` 复用 `getComponentName` 的 ComponentName 生成；`autofillClientRunOnUiThread` 走 `vm.runRunnable`；`autofillClientAuthenticate` 记录请求并调用 IntentSender 的 `sendIntent`；`RequestShowFillUi/RequestHideFillUi/IsFillUiShowing` 维护真实显示状态并回调 `IAutofillWindowPresenter.showFillUi/hideFillUi`；`DispatchUnhandledKey`、`ResetableStateAvailable`、`IsCompatibilityModeEnabled`、`IsDisablingEnterExitEventForAutofill` 均读写状态。
+7. **AutofillId 视图遍历**：`getNextAutofillId` 与 `autofillClientGetNextAutofillId` 共用自增器（后者返回带 `peer.viewId` 的 AutofillId 对象）；`findViewByAutofillIdTraversal`、`autofillClientFindViewsByAutofillIdTraversal`、`autofillClientFindViewByAutofillIdTraversal`、`autofillClientGetViewVisibility`、`autofillClientFindViewByAccessibilityIdTraversal` 深度遍历真实装饰视图树，可见性复用 `View.isVisibleToUser()`。
+8. **游标托管**：`managedQuery(Uri,String[],String,String)` 与既有 5 参重载共用 `activityManagedQuery`，走 `ContentResolver.query` 并把结果加入 `$managedCursors`；`startManagingCursor/stopManagingCursor` 维护同一列表。
+9. **回归**：`tests/framework-state.mjs` 新增第 31 段（真实注册 `Lcom/example/MainActivity` 继承 Activity），覆盖组件名/令牌、AutofillId 生成与视图树遍历、填充 UI presenter 回调、认证/按键、窗口与转场状态、ContentResolver 游标托管、跨用户启动的 launchedFrom 与 resumed 迁移；`docs:coverage`（483 类 / 11108 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+10. **覆盖率**：`check-sdk` 缺失 2097 → 2054（Activity 0 缺失），方法覆盖 10636/12733 → 10679/12733。
 
 ### 本轮已完成（2026-12-04 第二十九轮：IntentFilter 与 Intent 隐藏 API）
 

@@ -3774,6 +3774,121 @@ function syncDexViewField(self, vm, name, type, value) {
   } catch {}
 }
 
+/* ===== Activity 宿主辅助：视图树、AutofillId、IBinder 令牌与跨用户启动 ===== */
+
+/** 深度优先遍历视图树（对应 AOSP View.findViewByAutofillIdTraversal 的递归）。 */
+function findViewInTree(root, predicate) {
+  if (!root) return null;
+  if (predicate(root)) return root;
+  for (const child of root.children || []) {
+    const found = findViewInTree(child, predicate);
+    if (found) return found;
+  }
+  return root.child ? findViewInTree(root.child, predicate) : null;
+}
+
+/** Activity 的装饰视图树根节点；未建立窗口时退到内容视图。 */
+function activityRootView(self) {
+  return self?.decorView ?? self?.contentView ?? null;
+}
+
+/** 读取 AutofillId 上的 viewId（本模拟器以 peer.viewId 表示）。 */
+function autofillViewIdOf(autofillId) {
+  if (autofillId === null || autofillId === undefined) return -1;
+  const peer = autofillId.$peer ?? autofillId;
+  if (typeof peer === 'number') return peer | 0;
+  if (typeof peer.viewId === 'number') return peer.viewId | 0;
+  if (typeof peer.id === 'number') return peer.id | 0;
+  return -1;
+}
+
+/** 构造 AutofillId 对象；该类在 android-all 中属于隐藏 API，按 peer 建模。 */
+function autofillIdObject(vm, viewId) {
+  const object = vm.allocateRawObject('Landroid/view/autofill/AutofillId;');
+  object.$peer = { vm, viewId: viewId | 0 };
+  return object;
+}
+
+/** Activity 内部自增的 Autofill view id（对应 AOSP Activity.getNextAutofillId）。 */
+function nextAutofillViewId(self) {
+  const next = Number(self.$nextAutofillId) || 1;
+  self.$nextAutofillId = next + 1;
+  return next;
+}
+
+/** 统一生成 Activity 的 ComponentName（Activity 自身与 Autofill/ContentCapture 客户端共用）。 */
+function activityComponentNameObject(vm, self) {
+  const descriptor = vm.registry.classNameOf(self?.object ?? self);
+  const className = descriptor?.startsWith('L')
+    ? descriptor.slice(1, -1).replace(/\//g, '.')
+    : (vm.packageName || '');
+  const object = vm.allocateRawObject('Landroid/content/ComponentName;');
+  object.$peer = {
+    vm,
+    constructor: { $descriptor: 'Landroid/content/ComponentName;' },
+    pkg: vm.packageName || '',
+    cls: className,
+  };
+  return object;
+}
+
+/** 每个 Activity 稳定复用的 IBinder 令牌（assist / shareable / activity token）。 */
+function activityBinderToken(vm, self, key, label) {
+  if (!self[key]) {
+    const binder = vm.allocateRawObject('Landroid/os/IBinder;');
+    binder.$peer = { vm, activity: self.object ?? null, label };
+    self[key] = binder;
+  }
+  return self[key];
+}
+
+/**
+ * Activity.managedQuery 的共同实现：走 ContentResolver 查询，并把游标纳入 Activity 的托管列表。
+ */
+function activityManagedQuery(self, vm, uri, projection, selection, selectionArgs, sortOrder) {
+  let cursor = null;
+  try {
+    const resolver = vm.invokeByName('getContentResolver', '()Landroid/content/ContentResolver;', self.object || self, []);
+    if (resolver) {
+      cursor = vm.invokeByName('query',
+        '(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;',
+        resolver, [uri ?? null, projection ?? null, selection ?? null, selectionArgs ?? null, sortOrder ?? null]);
+    }
+  } catch (_) {
+    cursor = null;
+  }
+  if (cursor) {
+    if (!self.$managedCursors) self.$managedCursors = [];
+    self.$managedCursors.push(cursor);
+  }
+  return cursor;
+}
+
+/**
+ * 以调用方身份启动目标 Activity，并把 AOSP 记录的 launchedFrom 信息落到新 Activity 上。
+ * 对应 Activity.startActivityAsUser / startActivityAsCaller 的共同路径。
+ */
+function startActivityAsUserFrom(self, intent, requestCode, options, user, resultWho, callerPackage) {
+  const vm = self.vm;
+  const activityObject = self.object || self;
+  const code = requestCode | 0;
+  if (handleBrowserIntent(vm, activityObject, intent, code)) return null;
+  const started = vm.startActivity(intent, self);
+  const peer = started ? vm.registry.getPeer(started, vm.activityDescriptor) : null;
+  if (peer) {
+    const userId = (user?.$peer?.id | 0);
+    peer.$launchedFromUid = PROCESS_SELF_UID + userId * 100000;
+    peer.$launchedFromPackage = callerPackage ?? vm.packageName ?? null;
+    peer.$launchRequest = {
+      requestCode: code,
+      options: options ?? null,
+      resultWho: resultWho ?? null,
+      userId,
+    };
+  }
+  return started;
+}
+
 export function buildFrameworkDefinitions(vm) {
   const defs = [];
   defs.push(
@@ -3963,12 +4078,9 @@ export function buildFrameworkDefinitions(vm) {
         'showAssist(Landroid/os/Bundle;)Z': () => false,
         'reportFullyDrawn()V': () => undefined,
         'unregisterActivityLifecycleCallbacks(Landroid/app/Application$ActivityLifecycleCallbacks;)V': () => undefined,
-        'getNextAutofillId()I': (self) => {
-          const next = Number(self.$nextAutofillId) || 1;
-          self.$nextAutofillId = next + 1;
-          return next;
-        },
-        'autofillClientGetNextAutofillId()Landroid/view/autofill/AutofillId;': () => null,
+        'getNextAutofillId()I': (self) => nextAutofillViewId(self),
+        'autofillClientGetNextAutofillId()Landroid/view/autofill/AutofillId;': (self, _args, vm) =>
+          autofillIdObject(vm, nextAutofillViewId(self)),
         'onSaveInstanceState(Landroid/os/Bundle;)V': () => undefined,
         'onRestoreInstanceState(Landroid/os/Bundle;)V': () => undefined,
         'setContentView(I)V': (self, [resId], vm) => {
@@ -4037,21 +4149,8 @@ export function buildFrameworkDefinitions(vm) {
         'setIntent(Landroid/content/Intent;)V': (self, [intent]) => {
           self.intent = intent;
         },
-        'getComponentName()Landroid/content/ComponentName;': (self, _args, vm) => {
-          const activityDescriptor = vm.registry.classNameOf(self.object);
-          const className = activityDescriptor?.startsWith('L')
-            ? activityDescriptor.slice(1, -1).replace(/\//g, '.')
-            : (vm.packageName || '');
-          const packageName = vm.packageName || '';
-          const object = vm.allocateRawObject('Landroid/content/ComponentName;');
-          object.$peer = {
-            vm,
-            constructor: { $descriptor: 'Landroid/content/ComponentName;' },
-            pkg: packageName,
-            cls: className,
-          };
-          return object;
-        },
+        'getComponentName()Landroid/content/ComponentName;': (self, _args, vm) =>
+          activityComponentNameObject(vm, self),
         'getCallingActivity()Landroid/content/ComponentName;': () => null,
         'getCallingPackage()Ljava/lang/String;': () => null,
         'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => {
@@ -4191,9 +4290,21 @@ export function buildFrameworkDefinitions(vm) {
         'getContentScene()Landroid/transition/Scene;': () => null,
         'setFinishOnTouchOutside(Z)V': () => undefined,
         'onAttachFragment(Landroid/app/Fragment;)V': () => undefined,
-        'managedQuery(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': () => null,
-        'startManagingCursor(Landroid/database/Cursor;)V': () => undefined,
-        'stopManagingCursor(Landroid/database/Cursor;)V': () => undefined,
+        'managedQuery(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [uri, projection, selection, sortOrder], vm) =>
+          activityManagedQuery(self, vm, uri, projection, selection, null, sortOrder),
+        'managedQuery(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [uri, projection, selection, selectionArgs, sortOrder], vm) =>
+          activityManagedQuery(self, vm, uri, projection, selection, selectionArgs, sortOrder),
+        'startManagingCursor(Landroid/database/Cursor;)V': (self, [cursor]) => {
+          if (!cursor) return;
+          if (!self.$managedCursors) self.$managedCursors = [];
+          if (!self.$managedCursors.includes(cursor)) self.$managedCursors.push(cursor);
+        },
+        'stopManagingCursor(Landroid/database/Cursor;)V': (self, [cursor]) => {
+          const list = self.$managedCursors;
+          if (!list) return;
+          const index = list.indexOf(cursor);
+          if (index >= 0) list.splice(index, 1);
+        },
         'onCreateView(Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;': () => null,
         'onCreateView(Landroid/view/View;Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;': () => null,
 
@@ -4317,6 +4428,183 @@ export function buildFrameworkDefinitions(vm) {
         'getVolumeControlStream()I': (self) => self.$volumeControlStream ?? 3,
         'setMediaController(Landroid/media/session/MediaController;)V': (self, [controller]) => { self.$mediaController = controller ?? null; },
         'getMediaController()Landroid/media/session/MediaController;': (self) => self.$mediaController ?? null,
+
+        // —— 隐藏 Activity API：跨用户启动 / 窗口状态 / 转场 ——
+        'startActivityForResultAsUser(Landroid/content/Intent;ILandroid/os/UserHandle;)V': (self, [intent, requestCode, user]) =>
+          startActivityAsUserFrom(self, intent, requestCode, null, user, null, null),
+        'startActivityForResultAsUser(Landroid/content/Intent;ILandroid/os/Bundle;Landroid/os/UserHandle;)V': (self, [intent, requestCode, options, user]) =>
+          startActivityAsUserFrom(self, intent, requestCode, options, user, null, null),
+        'startActivityForResultAsUser(Landroid/content/Intent;Ljava/lang/String;ILandroid/os/Bundle;Landroid/os/UserHandle;)V': (self, [intent, who, requestCode, options, user]) =>
+          startActivityAsUserFrom(self, intent, requestCode, options, user, who, null),
+        'startActivityAsCaller(Landroid/content/Intent;Landroid/os/Bundle;Landroid/os/IBinder;ZI)V': (self, [intent, options, resultWho, , userId], vm) =>
+          startActivityAsUserFrom(self, intent, -1, options, { $peer: { id: userId | 0 } }, resultWho,
+            resultWho?.$peer?.packageName ?? vm.packageName ?? null),
+        'getLaunchedFromUid()I': (self) => (self.$launchedFromUid ?? -1) | 0,
+        'getLaunchedFromPackage()Ljava/lang/String;': (self) => self.$launchedFromPackage ?? null,
+
+        'getAssistToken()Landroid/os/IBinder;': (self, _args, vm) =>
+          activityBinderToken(vm, self, '$assistToken', 'assist'),
+        'getShareableActivityToken()Landroid/os/IBinder;': (self, _args, vm) =>
+          activityBinderToken(vm, self, '$shareableActivityToken', 'shareable'),
+        'getActivityThread()Landroid/app/ActivityThread;': (self, _args, vm) => {
+          if (!vm.$activityThreadObject) {
+            const object = vm.allocateRawObject('Landroid/app/ActivityThread;');
+            object.$peer = { vm, activities: vm.activityStack ?? [] };
+            vm.$activityThreadObject = object;
+          }
+          return vm.$activityThreadObject;
+        },
+        'isResumed()Z': (self) => !!self.$resumed,
+        'setPersistent(Z)V': (self, [persistent]) => { self.$persistent = !!persistent; },
+        'isBackgroundVisibleBehind()Z': (self) => !!self.$backgroundVisibleBehind,
+        'onBackgroundVisibleBehindChanged(Z)V': (self, [visible]) => {
+          self.$backgroundVisibleBehind = !!visible;
+          self.screen?.invalidate?.();
+        },
+        'onWindowDismissed(ZZ)V': (self, [finishTask, suppressWindowTransition]) => {
+          self.$windowDismissed = { finishTask: !!finishTask, suppressWindowTransition: !!suppressWindowTransition };
+          if (finishTask) self.finish?.();
+        },
+        'isOverlayWithDecorCaptionEnabled()Z': (self) => !!self.$overlayWithDecorCaption,
+        'setOverlayWithDecorCaptionEnabled(Z)V': (self, [enabled]) => { self.$overlayWithDecorCaption = !!enabled; },
+        'setDisablePreviewScreenshots(Z)V': (self, [disabled]) => { self.$disablePreviewScreenshots = !!disabled; },
+        'isDisablingEnterExitEventForAutofill()Z': (self) => !!self.$disableEnterExitEventAutofill,
+        'dispatchEnterAnimationComplete()V': (self, _args, vm) => {
+          try { vm.invokeByName('onEnterAnimationComplete', '()V', self.object || self, []); } catch (_) { /* 应用未覆写 */ }
+          self.decorView?.dispatchEnterAnimationComplete?.();
+          self.screen?.invalidate?.();
+        },
+        'onNewActivityOptions(Landroid/app/ActivityOptions;)V': (self, [options]) => {
+          self.$activityOptions = options ?? null;
+        },
+        'convertFromTranslucent()V': (self) => {
+          self.$translucent = false;
+          self.screen?.invalidate?.();
+        },
+        'convertToTranslucent(Landroid/app/Activity$TranslucentConversionListener;Landroid/app/ActivityOptions;)Z': (self, [listener], vm) => {
+          self.$translucent = true;
+          if (listener) {
+            try {
+              vm.invokeInterface(listener, 'onTranslucentConversionComplete',
+                '(Landroid/app/Activity;Z)V', [self.object || self, true]);
+            } catch (_) { /* 回调实现异常不影响转换结果 */ }
+          }
+          self.screen?.invalidate?.();
+          return true;
+        },
+        'registerRemoteAnimations(Landroid/view/RemoteAnimationDefinition;)V': (self, [definition]) => {
+          self.$remoteAnimationDefinition = definition ?? null;
+        },
+        'unregisterRemoteAnimations()V': (self) => { self.$remoteAnimationDefinition = null; },
+        'updateUiTranslationState(ILandroid/view/translation/TranslationSpec;Landroid/view/translation/TranslationSpec;Ljava/util/List;Landroid/view/translation/UiTranslationSpec;)V': (self, [state, sourceSpec, targetSpec, viewIds, uiSpec]) => {
+          self.$uiTranslation = {
+            state: state | 0,
+            sourceSpec: sourceSpec ?? null,
+            targetSpec: targetSpec ?? null,
+            viewIds: viewIds ?? null,
+            uiTranslationSpec: uiSpec ?? null,
+          };
+          self.screen?.invalidate?.();
+        },
+
+        // —— Autofill 客户端：组件名 / 填充 UI / AutofillId 视图遍历 ——
+        'autofillClientGetComponentName()Landroid/content/ComponentName;': (self, _args, vm) =>
+          activityComponentNameObject(vm, self),
+        'contentCaptureClientGetComponentName()Landroid/content/ComponentName;': (self, _args, vm) =>
+          activityComponentNameObject(vm, self),
+        'autofillClientRunOnUiThread(Ljava/lang/Runnable;)V': (self, [runnable], vm) => {
+          try { vm.runRunnable(runnable); } catch (_) { /* Runnable 异常不阻塞 UI */ }
+        },
+        'autofillClientAuthenticate(ILandroid/content/IntentSender;Landroid/content/Intent;Z)V': (self, [requestId, intentSender, intent, fillInIntent], vm) => {
+          self.$autofillAuthentication = {
+            requestId: requestId | 0,
+            intentSender: intentSender ?? null,
+            intent: intent ?? null,
+            fillInIntent: !!fillInIntent,
+          };
+          self.$autofillFillUiShowing = false;
+          if (intentSender) {
+            try {
+              vm.invokeInterface(intentSender, 'sendIntent',
+                '(Landroid/content/Context;ILandroid/content/Intent;Landroid/content/IntentSender$OnFinished;Landroid/os/Handler;)V',
+                [self.object || self, 2, intent ?? null, null, null]);
+            } catch (_) { /* IntentSender 未实现时保留认证状态 */ }
+          }
+        },
+        'autofillClientResetableStateAvailable()V': (self) => { self.$autofillResetableStateAvailable = true; },
+        'autofillClientRequestShowFillUi(Landroid/view/View;IILandroid/graphics/Rect;Landroid/view/autofill/IAutofillWindowPresenter;)Z': (self, [view, width, height, anchorBounds, presenter], vm) => {
+          if (!view) return false;
+          self.$autofillFillPresenter = presenter ?? null;
+          self.$autofillFillUiShowing = true;
+          self.$autofillFillUiBounds = { width: width | 0, height: height | 0, anchorBounds: anchorBounds ?? null };
+          if (presenter) {
+            try {
+              vm.invokeInterface(presenter, 'showFillUi',
+                '(Landroid/view/View;Landroid/graphics/Rect;IIZ)V',
+                [view, anchorBounds ?? null, width | 0, height | 0, true]);
+            } catch (_) { /* presenter 未实现时保留本地显示状态 */ }
+          }
+          return true;
+        },
+        'autofillClientRequestHideFillUi()Z': (self, _args, vm) => {
+          const wasShowing = !!self.$autofillFillUiShowing;
+          const presenter = self.$autofillFillPresenter;
+          if (presenter) {
+            try { vm.invokeInterface(presenter, 'hideFillUi', '(Landroid/os/IBinder;)V', [null]); } catch (_) { /* presenter 未实现 */ }
+          }
+          self.$autofillFillUiShowing = false;
+          return wasShowing;
+        },
+        'autofillClientIsFillUiShowing()Z': (self) => !!self.$autofillFillUiShowing,
+        'autofillClientDispatchUnhandledKey(Landroid/view/View;Landroid/view/KeyEvent;)V': (self, [view, event]) => {
+          self.$lastAutofillUnhandledKey = { view: view ?? null, event: event ?? null };
+        },
+        'autofillClientFindViewsByAutofillIdTraversal([Landroid/view/autofill/AutofillId;)[Landroid/view/View;': (self, [ids], vm) => {
+          const list = Array.isArray(ids?.$data) ? ids.$data : [];
+          const found = list.map((id) => {
+            const view = findViewInTree(activityRootView(self),
+              (node) => ((node.$autofillId | 0) === autofillViewIdOf(id)));
+            return view ? viewObject(vm, view) : null;
+          });
+          return vm.newArray('[Landroid/view/View;', found.length, found);
+        },
+        'findViewByAutofillIdTraversal(Landroid/view/autofill/AutofillId;)Landroid/view/View;': (self, [id], vm) => {
+          const target = autofillViewIdOf(id);
+          const view = findViewInTree(activityRootView(self),
+            (node) => ((node.$autofillId | 0) === target));
+          return view ? viewObject(vm, view) : null;
+        },
+        'autofillClientFindViewByAutofillIdTraversal(Landroid/view/autofill/AutofillId;)Landroid/view/View;': (self, [id], vm) => {
+          const target = autofillViewIdOf(id);
+          const view = findViewInTree(activityRootView(self),
+            (node) => ((node.$autofillId | 0) === target));
+          return view ? viewObject(vm, view) : null;
+        },
+        'autofillClientGetViewVisibility([Landroid/view/autofill/AutofillId;)[Z': (self, [ids], vm) => {
+          const list = Array.isArray(ids?.$data) ? ids.$data : [];
+          const visible = list.map((id) => {
+            const view = findViewInTree(activityRootView(self),
+              (node) => ((node.$autofillId | 0) === autofillViewIdOf(id)));
+            if (!view) return false;
+            try { return !!view.isVisibleToUser?.(); } catch (_) { return false; }
+          });
+          return vm.newArray('[Z', visible.length, visible);
+        },
+        'autofillClientFindViewByAccessibilityIdTraversal(II)Landroid/view/View;': (self, [accessibilityId], vm) => {
+          const view = findViewInTree(activityRootView(self),
+            (node) => ((node.$accessibilityId | 0) === (accessibilityId | 0)));
+          return view ? viewObject(vm, view) : null;
+        },
+        'autofillClientGetActivityToken()Landroid/os/IBinder;': (self, _args, vm) => {
+          const state = contextState(vm, self.object || self);
+          if (!state.activityToken) {
+            state.activityToken = activityBinderToken(vm, self, '$activityToken', 'activity');
+          }
+          return state.activityToken;
+        },
+        'autofillClientIsVisibleForAutofill()Z': (self) => !self.finished && !!self.$resumed,
+        'autofillClientIsCompatibilityModeEnabled()Z': (self, _args, vm) =>
+          !!contextState(vm, self.object || self).autofillCompatibility,
         'dump(Ljava/lang/String;Ljava/io/FileDescriptor;Ljava/io/PrintWriter;[Ljava/lang/String;)V': () => undefined,
       },
     })

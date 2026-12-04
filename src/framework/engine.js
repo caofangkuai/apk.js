@@ -264,6 +264,12 @@ export class EmulatorEngine {
       }
     }
 
+    // 生命周期走完后记录“已恢复”：栈内其它 Activity 都退到非 resumed 状态。
+    if (activityPeer) activityPeer.$resumed = true;
+    for (const peer of vm.activityStack || []) {
+      if (peer !== activityPeer) peer.$resumed = false;
+    }
+
     if (this.screen && !this.screen.decorView) {
       const peer = vm.registry.getPeer(activity, descriptor);
       peer.ensureWindow?.();

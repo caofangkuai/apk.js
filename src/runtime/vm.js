@@ -535,6 +535,11 @@ export class JavaVM {
     }
     peer.relayout?.();
     this.screen?.invalidate?.();
+    // 生命周期结束后记录 resumed：栈里其它 Activity 视为已离开前台。
+    peer.$resumed = true;
+    for (const other of this.activityStack || []) {
+      if (other !== peer) other.$resumed = false;
+    }
     return peer;
   }
 
@@ -580,9 +585,15 @@ export class JavaVM {
       }
     }
     const activityObject = this.instantiate(descriptor, []);
+    const previousActivity = this.activity;
+    const previousDescriptor = this.activityDescriptor;
     this.activity = activityObject;
     this.activityDescriptor = descriptor;
     this.presentActivity(activityObject, descriptor, intent);
+    if (previousActivity && previousActivity !== activityObject && this.registry.hasPeer(previousActivity)) {
+      const previousPeer = this.registry.getPeer(previousActivity, previousDescriptor);
+      if (previousPeer) previousPeer.$resumed = false;
+    }
     return activityObject;
   }
 

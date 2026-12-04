@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { JavaVM } from '../src/runtime/vm.js';
 import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
 import { JAVA_CORE_CLASSES, VIRTUAL_FS } from '../src/framework/java-core.js';
+import { NativeClassDef } from '../src/runtime/class-registry.js';
 import { View } from '../src/framework/view.js';
 
 const vm = new JavaVM({});
@@ -1531,5 +1532,182 @@ const serviceComponent = call(IN,
   intentServiceTarget, [null, 0]);
 assert.equal(serviceComponent.className, 'com.demo.Service');
 assert.equal(serviceComponent.packageName, 'com.demo');
+
+/* 31. Activity：隐藏 API 的真实状态、Autofill 视图遍历与跨用户启动 */
+const ACTV = 'Landroid/app/Activity;';
+vm.screen = null;
+vm.registry.registerNative(new NativeClassDef('Lcom/example/MainActivity;', { super: 'Landroid/app/Activity;' }));
+const actObject = vm.instantiate('Lcom/example/MainActivity;', []);
+const act = vm.registry.getPeer(actObject);
+vm.packageName = 'com.example';
+
+// 组件名 / IBinder 令牌 / ActivityThread 单例
+const actComponent = call(ACTV, 'getComponentName()Landroid/content/ComponentName;', act);
+assert.equal(actComponent.$peer.pkg, 'com.example');
+assert.equal(actComponent.$peer.cls, 'com.example.MainActivity');
+const assistToken = call(ACTV, 'getAssistToken()Landroid/os/IBinder;', act);
+assert.ok(assistToken === call(ACTV, 'getAssistToken()Landroid/os/IBinder;', act));
+assert.equal(assistToken.$peer.label, 'assist');
+assert.equal(call(ACTV, 'getShareableActivityToken()Landroid/os/IBinder;', act).$peer.label, 'shareable');
+assert.ok(call(ACTV, 'getActivityThread()Landroid/app/ActivityThread;', act)
+  === call(ACTV, 'getActivityThread()Landroid/app/ActivityThread;', act));
+
+// Autofill / ContentCapture 客户端组件名与小工具方法
+assert.equal(call(ACTV, 'autofillClientGetComponentName()Landroid/content/ComponentName;', act).$peer.cls,
+  'com.example.MainActivity');
+assert.equal(call(ACTV, 'contentCaptureClientGetComponentName()Landroid/content/ComponentName;', act).$peer.cls,
+  'com.example.MainActivity');
+let runnableRuns = 0;
+call(ACTV, 'autofillClientRunOnUiThread(Ljava/lang/Runnable;)V', act, [{ run: () => { runnableRuns += 1; } }]);
+assert.equal(runnableRuns, 1);
+call(ACTV, 'autofillClientResetableStateAvailable()V', act);
+assert.equal(act.$autofillResetableStateAvailable, true);
+
+// AutofillId 自增与 Activity token 复用
+const autoId1 = call(ACTV, 'autofillClientGetNextAutofillId()Landroid/view/autofill/AutofillId;', act);
+assert.equal(autoId1.$peer.viewId, 1);
+assert.equal(call(ACTV, 'getNextAutofillId()I', act), 2);
+const actToken = call(ACTV, 'autofillClientGetActivityToken()Landroid/os/IBinder;', act);
+assert.equal(actToken.$peer.label, 'activity');
+assert.ok(call(ACTV, 'autofillClientGetActivityToken()Landroid/os/IBinder;', act) === actToken);
+assert.ok(call('Landroid/content/Context;', 'getActivityToken()Landroid/os/IBinder;', actObject) === actToken);
+
+// 基于真实视图树的 AutofillId / AccessibilityId 遍历
+const actRoot = new View(vm.contextObject);
+actRoot.attachedToWindow = true;
+const autofillChild = new View(vm.contextObject);
+autofillChild.$autofillId = 11;
+autofillChild.$accessibilityId = 55;
+const hiddenChild = new View(vm.contextObject);
+hiddenChild.$autofillId = 12;
+hiddenChild.visibility = 8;
+autofillChild.children.push(hiddenChild);
+hiddenChild.parent = autofillChild;
+actRoot.children.push(autofillChild);
+autofillChild.parent = actRoot;
+act.decorView = actRoot;
+act.contentView = autofillChild;
+const autofillIdOf = (viewId) => {
+  const id = vm.allocateRawObject('Landroid/view/autofill/AutofillId;');
+  id.$peer = { vm, viewId };
+  return id;
+};
+assert.ok(call(ACTV, 'findViewByAutofillIdTraversal(Landroid/view/autofill/AutofillId;)Landroid/view/View;',
+  act, [autofillIdOf(11)]).$view === autofillChild);
+assert.ok(call(ACTV, 'autofillClientFindViewByAutofillIdTraversal(Landroid/view/autofill/AutofillId;)Landroid/view/View;',
+  act, [autofillIdOf(12)]).$view === hiddenChild);
+const foundViews = call(ACTV,
+  'autofillClientFindViewsByAutofillIdTraversal([Landroid/view/autofill/AutofillId;)[Landroid/view/View;',
+  act, [vm.newArray('[Landroid/view/autofill/AutofillId;', 2, [autofillIdOf(11), autofillIdOf(12)])]);
+assert.ok(foundViews.$data[0].$view === autofillChild);
+assert.ok(foundViews.$data[1].$view === hiddenChild);
+const visibility = call(ACTV,
+  'autofillClientGetViewVisibility([Landroid/view/autofill/AutofillId;)[Z',
+  act, [vm.newArray('[Landroid/view/autofill/AutofillId;', 2, [autofillIdOf(11), autofillIdOf(12)])]);
+assert.equal(visibility.$data[0], true);
+assert.equal(visibility.$data[1], false);
+assert.ok(call(ACTV, 'autofillClientFindViewByAccessibilityIdTraversal(II)Landroid/view/View;',
+  act, [55, 0]).$view === autofillChild);
+
+// 填充 UI 的显示/隐藏走 presenter 回调
+const presenterCalls = [];
+const fillPresenter = {
+  showFillUi: (view, rect, width, height, shown) => presenterCalls.push(['show', width, height, shown]),
+  hideFillUi: (binder) => presenterCalls.push(['hide', binder]),
+};
+assert.ok(call(ACTV,
+  'autofillClientRequestShowFillUi(Landroid/view/View;IILandroid/graphics/Rect;Landroid/view/autofill/IAutofillWindowPresenter;)Z',
+  act, [{ $view: autofillChild }, 120, 40, null, fillPresenter]));
+assert.deepEqual(presenterCalls[0], ['show', 120, 40, true]);
+assert.ok(call(ACTV, 'autofillClientIsFillUiShowing()Z', act));
+assert.ok(call(ACTV, 'autofillClientRequestHideFillUi()Z', act));
+assert.deepEqual(presenterCalls[1], ['hide', null]);
+assert.equal(call(ACTV, 'autofillClientIsFillUiShowing()Z', act), false);
+
+// 认证与未处理按键都落到真实状态
+let authenticateCall = null;
+call(ACTV, 'autofillClientAuthenticate(ILandroid/content/IntentSender;Landroid/content/Intent;Z)V',
+  act, [7, { sendIntent: (context, code, intent) => { authenticateCall = { code, intent }; } }, null, true]);
+assert.equal(authenticateCall.code, 2);
+assert.equal(act.$autofillAuthentication.requestId, 7);
+assert.equal(act.$autofillAuthentication.fillInIntent, true);
+const unhandledKey = { $peer: { keyCode: 4 } };
+call(ACTV, 'autofillClientDispatchUnhandledKey(Landroid/view/View;Landroid/view/KeyEvent;)V',
+  act, [{ $view: autofillChild }, unhandledKey]);
+assert.ok(act.$lastAutofillUnhandledKey.event === unhandledKey);
+
+// 窗口 / 转场 / ActivityOptions / 远程动画 / 翻译状态
+call(ACTV, 'setPersistent(Z)V', act, [true]);
+assert.equal(act.$persistent, true);
+call(ACTV, 'onBackgroundVisibleBehindChanged(Z)V', act, [true]);
+assert.ok(call(ACTV, 'isBackgroundVisibleBehind()Z', act));
+call(ACTV, 'setOverlayWithDecorCaptionEnabled(Z)V', act, [true]);
+assert.ok(call(ACTV, 'isOverlayWithDecorCaptionEnabled()Z', act));
+call(ACTV, 'setDisablePreviewScreenshots(Z)V', act, [true]);
+assert.equal(act.$disablePreviewScreenshots, true);
+let translucentCallback = null;
+assert.ok(call(ACTV,
+  'convertToTranslucent(Landroid/app/Activity$TranslucentConversionListener;Landroid/app/ActivityOptions;)Z',
+  act, [{ onTranslucentConversionComplete: (activity, complete) => { translucentCallback = { activity, complete }; } }, null]));
+assert.ok(translucentCallback.activity === actObject);
+assert.equal(translucentCallback.complete, true);
+assert.equal(act.$translucent, true);
+call(ACTV, 'convertFromTranslucent()V', act);
+assert.equal(act.$translucent, false);
+call(ACTV, 'onNewActivityOptions(Landroid/app/ActivityOptions;)V', act, [{ $peer: {} }]);
+assert.ok(act.$activityOptions);
+call(ACTV, 'registerRemoteAnimations(Landroid/view/RemoteAnimationDefinition;)V', act, [{ $peer: {} }]);
+assert.ok(act.$remoteAnimationDefinition);
+call(ACTV, 'unregisterRemoteAnimations()V', act);
+assert.equal(act.$remoteAnimationDefinition, null);
+call(ACTV,
+  'updateUiTranslationState(ILandroid/view/translation/TranslationSpec;Landroid/view/translation/TranslationSpec;Ljava/util/List;Landroid/view/translation/UiTranslationSpec;)V',
+  act, [2, null, null, null, null]);
+assert.equal(act.$uiTranslation.state, 2);
+
+// managedQuery 走 ContentResolver 并把游标纳入托管列表
+const CR = 'Landroid/content/ContentResolver;';
+const crQueryKey = 'query(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;';
+const originalQuery = defOf(CR).methods.get(crQueryKey);
+const fakeCursor = { $peer: { rows: 2 } };
+defOf(CR).methods.set(crQueryKey, () => fakeCursor);
+const managed = call(ACTV, 'managedQuery(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;',
+  act, [null, null, null, null]);
+assert.ok(managed === fakeCursor);
+assert.equal(act.$managedCursors.length, 1);
+call(ACTV, 'stopManagingCursor(Landroid/database/Cursor;)V', act, [fakeCursor]);
+assert.equal(act.$managedCursors.length, 0);
+defOf(CR).methods.set(crQueryKey, originalQuery);
+
+// 跨用户启动：launchedFrom 与 resumed 都落到真实 Activity 上
+vm.registry.registerNative(new NativeClassDef('Lcom/demo/ChildActivity;', { super: 'Landroid/app/Activity;' }));
+const childIntent = vm.instantiate('Landroid/content/Intent;', []);
+childIntent.$peer.className = 'com.demo.ChildActivity';
+call(ACTV, 'startActivityAsCaller(Landroid/content/Intent;Landroid/os/Bundle;Landroid/os/IBinder;ZI)V',
+  act, [childIntent, null, null, false, 3]);
+const childPeer = vm.registry.getPeer(vm.activity, vm.activityDescriptor);
+assert.equal(call(ACTV, 'getLaunchedFromUid()I', childPeer), 10000 + 3 * 100000);
+assert.equal(call(ACTV, 'getLaunchedFromPackage()Ljava/lang/String;', childPeer), 'com.example');
+assert.ok(call(ACTV, 'isResumed()Z', childPeer));
+assert.ok(call(ACTV, 'autofillClientIsVisibleForAutofill()Z', childPeer));
+assert.equal(call(ACTV, 'isResumed()Z', act), false);
+
+const user2 = vm.allocateRawObject('Landroid/os/UserHandle;');
+user2.$peer = { vm, id: 2 };
+const childIntent2 = vm.instantiate('Landroid/content/Intent;', []);
+childIntent2.$peer.className = 'com.demo.ChildActivity';
+const startedUser2 = call(ACTV, 'startActivityForResultAsUser(Landroid/content/Intent;ILandroid/os/UserHandle;)V',
+  act, [childIntent2, 9, user2]);
+const user2Peer = vm.registry.getPeer(startedUser2, vm.activityDescriptor);
+assert.equal(call(ACTV, 'getLaunchedFromUid()I', user2Peer), 10000 + 2 * 100000);
+assert.equal(user2Peer.$launchRequest.requestCode, 9);
+assert.equal(user2Peer.$launchRequest.userId, 2);
+assert.ok(call(ACTV, 'isResumed()Z', user2Peer));
+assert.equal(call(ACTV, 'isResumed()Z', childPeer), false);
+
+// onWindowDismissed(finishTask=true) 会真正结束 Activity
+call(ACTV, 'onWindowDismissed(ZZ)V', act, [true, true]);
+assert.equal(act.finished, true);
+assert.equal(act.$windowDismissed.finishTask, true);
 
 console.log('framework state OK');
