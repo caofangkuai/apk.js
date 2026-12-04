@@ -455,6 +455,187 @@ function patternMatcherObject(vm, pattern, type) {
   return object;
 }
 
+/** 从 PatternMatcher 宿主对象取 pattern/type（对应 AOSP PatternMatcher 的 mPattern/mType）。 */
+function patternMatcherParts(value) {
+  const peer = value?.$peer ?? value ?? {};
+  return {
+    pattern: jsString(peer.pattern ?? peer.$pattern ?? '') ?? '',
+    type: toInt(peer.type ?? peer.$type ?? 0),
+  };
+}
+
+/** 从 IntentFilter$AuthorityEntry 取 host/port（对应 AOSP AuthorityEntry 的 mHost/mPort）。 */
+function authorityEntryParts(value) {
+  const peer = value?.$peer ?? value ?? {};
+  const port = peer.port ?? peer.$port;
+  return {
+    host: jsString(peer.host ?? peer.$host ?? '') ?? '',
+    port: port === null || port === undefined ? -1 : toInt(port),
+  };
+}
+
+/** 判断 IntentFilter 是否处理网页 URI（对应 AOSP IntentFilter.handlesWebUris）。 */
+function intentFilterHandlesWebUris(self, onlyWebSchemes) {
+  const actions = self.actions || [];
+  const categories = self.categories || [];
+  if (!actions.includes('android.intent.action.VIEW')) return false;
+  if (!categories.includes('android.intent.category.BROWSABLE')) return false;
+  const schemes = self.schemes || [];
+  if (!schemes.length) return false;
+  for (const scheme of schemes) {
+    if (scheme === 'http' || scheme === 'https') continue;
+    if (!onlyWebSchemes && (scheme === 'file' || scheme === 'content')) continue;
+    return false;
+  }
+  return true;
+}
+
+/** 重置 IntentFilter 的全部状态（各构造器共用）。 */
+function resetIntentFilterState(self, seed = {}) {
+  self.actions = [...(seed.actions || [])];
+  self.categories = [...(seed.categories || [])];
+  self.dataTypes = [...(seed.dataTypes || [])];
+  self.schemes = [...(seed.schemes || [])];
+  self.ssps = (seed.ssps || []).map((entry) => ({ pattern: entry.pattern, type: toInt(entry.type) }));
+  self.authorities = (seed.authorities || []).map((entry) => ({ host: entry.host, port: toInt(entry.port) }));
+  self.paths = (seed.paths || []).map((entry) => ({ pattern: entry.pattern, type: toInt(entry.type) }));
+  self.priority = toInt(seed.priority);
+  self.order = toInt(seed.order);
+  self.autoVerify = !!seed.autoVerify;
+  self.verified = !!seed.verified;
+  self.visibility = seed.visibility === undefined ? -1 : toInt(seed.visibility);
+  self.dynamicDataTypes = [...(seed.dynamicDataTypes || [])];
+  self.mimeGroups = [...(seed.mimeGroups || [])];
+}
+
+/** 重置 Intent 的全部状态（构造器 / Parcel / 拷贝共用）。 */
+function resetIntentState(self, seed = {}) {
+  self.action = seed.action ?? null;
+  self.component = seed.component ?? null;
+  self.className = seed.className ?? null;
+  self.packageName = seed.packageName ?? null;
+  self.data = seed.data ?? null;
+  self.type = seed.type ?? null;
+  self.identifier = seed.identifier ?? null;
+  self.categories = [...(seed.categories || [])];
+  self.selector = seed.selector ?? null;
+  self.clipData = seed.clipData ?? null;
+  self.sourceBounds = seed.sourceBounds ?? null;
+  self.extras = seed.extras instanceof Map ? new Map(seed.extras) : new Map(seed.extras || []);
+  self.flags = toInt(seed.flags) >>> 0;
+  self.contentUserHint = seed.contentUserHint === undefined ? -1 : toInt(seed.contentUserHint);
+  self.launchToken = seed.launchToken ?? null;
+  self.allowFds = seed.allowFds ?? null;
+  self.defusable = seed.defusable ?? true;
+  self.$leavingProcess = !!seed.$leavingProcess;
+  self.$grantUriPermissions = !!seed.$grantUriPermissions;
+  self.$attributionSource = seed.$attributionSource ?? null;
+}
+
+/** 把快照写入 Parcel 的 written 队列（Intent / IntentFilter 的 Parcelable 约定）。 */
+function writeParcelSnapshot(parcel, snapshot) {
+  const peer = parcel?.$peer ?? parcel;
+  if (!peer || typeof peer !== 'object') return;
+  (peer.written ||= []).push(snapshot);
+}
+
+/** 从 Parcel 的 written 队列取最近一个指定类型的快照。 */
+function lastParcelSnapshot(parcel, type) {
+  const peer = parcel?.$peer ?? parcel;
+  const written = peer?.written;
+  if (!Array.isArray(written)) return null;
+  for (let index = written.length - 1; index >= 0; index--) {
+    if ((written[index]?.kind ?? written[index]?.type) === type) return written[index];
+  }
+  return null;
+}
+
+/** 写一条 XML 记录：优先调用真实 XmlSerializer，否则落到 written 队列。 */
+function writeXmlSnapshot(serializer, tag, attributes) {
+  const peer = serializer?.$peer ?? serializer;
+  if (!peer || typeof peer !== 'object') return;
+  const entries = Object.entries(attributes).filter(([, value]) => value !== null && value !== undefined);
+  if (typeof peer.startTag === 'function') {
+    try { peer.startTag(null, tag); } catch (_) { void _; }
+    for (const [name, value] of entries) {
+      if (typeof peer.attribute === 'function') {
+        try { peer.attribute(null, name, String(value)); } catch (_) { void _; }
+      }
+    }
+    if (typeof peer.endTag === 'function') {
+      try { peer.endTag(null, tag); } catch (_) { void _; }
+    }
+    return;
+  }
+  (peer.written ||= []).push({ tag, attributes: Object.fromEntries(entries) });
+}
+
+/** 读取 XmlPullParser 的属性表（支持 attributes / $attributes / written 三种宿主形态）。 */
+function readXmlAttributes(parser, tag) {
+  const peer = parser?.$peer ?? parser;
+  if (!peer || typeof peer !== 'object') return null;
+  const direct = peer.attributes ?? peer.$attributes;
+  if (direct && typeof direct === 'object') return { ...direct };
+  if (Array.isArray(peer.written)) {
+    for (let index = peer.written.length - 1; index >= 0; index--) {
+      const entry = peer.written[index];
+      if (entry?.tag === tag) return { ...entry.attributes };
+    }
+  }
+  return null;
+}
+
+/** Intent 的短描述文本（secure 隐藏 URI 查询串，comp/extras/clip 控制附加字段）。 */
+function intentShortString(self, secure, comp, extras, clip) {
+  const parts = [];
+  if (self.action) parts.push(`act=${self.action}`);
+  if (self.data) {
+    const raw = String(self.data?.$peer?.$value ?? self.data);
+    parts.push(`dat=${secure ? raw.split('?')[0] : raw}`);
+  }
+  if (self.type) parts.push(`typ=${self.type}`);
+  if (self.identifier) parts.push(`id=${self.identifier}`);
+  if (self.packageName) parts.push(`pkg=${self.packageName}`);
+  if (comp && self.className) parts.push(`cmp=${self.packageName || ''}/${self.className}`);
+  if ((self.categories || []).length) parts.push(`cat=[${self.categories.join(',')}]`);
+  if (self.flags) parts.push(`flg=0x${(self.flags >>> 0).toString(16)}`);
+  if (extras && self.extras?.size) parts.push(`extras=${self.extras.size}`);
+  if (clip && self.clipData) parts.push('clip');
+  return `Intent { ${parts.join(' ')} }`;
+}
+
+/** 判断 extras 里的值是否属于不安全类型（IBinder / FileDescriptor）。 */
+function intentUnsafeExtra(value) {
+  if (!value || typeof value !== 'object') return false;
+  const descriptor = String(value.$descriptor || value.$peer?.$descriptor || '');
+  if (descriptor.includes('IBinder') || descriptor.includes('FileDescriptor')) return true;
+  const peer = value.$peer;
+  return !!(peer && typeof peer === 'object' && (peer.$binder || peer.fd !== undefined || peer.$fd !== undefined));
+}
+
+/** 去除 extras 中的 IBinder / FileDescriptor（对应 Intent.removeUnsafeExtras）。 */
+function stripUnsafeIntentExtras(peer) {
+  if (!(peer?.extras instanceof Map)) return false;
+  let removed = false;
+  for (const [key, value] of [...peer.extras.entries()]) {
+    if (intentUnsafeExtra(value)) {
+      peer.extras.delete(key);
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+/** 把 Intent.EXTRA_STREAM 迁移到 ClipData（对应 migrateExtraStreamToClipData）。 */
+function migrateIntentStreamToClipData(vm, peer) {
+  if (!peer || peer.clipData) return false;
+  const stream = peer.extras?.get('android.intent.extra.STREAM');
+  if (!stream) return false;
+  const values = Array.isArray(stream?.$data) ? stream.$data : (Array.isArray(stream) ? stream : [stream]);
+  peer.clipData = makeClipData(vm || peer.vm, '', values, [peer.type || '*/*']);
+  return true;
+}
+
 function notificationKey(object) {
   const peer = object?.$peer ?? object ?? {};
   return jsString(peer.id ?? peer.mId ?? '');
@@ -1178,6 +1359,10 @@ function makeIntentObject(vm) {
     sourceBounds: null,
     extras: new Map(),
     flags: 0,
+    contentUserHint: -1,
+    launchToken: null,
+    allowFds: null,
+    defusable: true,
     setClass(className) {
       this.className = normalizeClassName(className, this.vm?.packageName);
       this.packageName = packageOfClassName(this.className) || this.vm?.packageName || null;
@@ -6345,19 +6530,7 @@ export function buildFrameworkDefinitions(vm) {
       ctor: class IntentPeer {
         constructor(vm) {
           this.vm = vm;
-          this.action = null;
-          this.component = null;
-          this.className = null;
-          this.packageName = null;
-          this.data = null;
-          this.type = null;
-          this.identifier = null;
-          this.categories = [];
-          this.selector = null;
-          this.clipData = null;
-          this.sourceBounds = null;
-          this.extras = new Map();
-          this.flags = 0;
+          resetIntentState(this);
         }
 
         setClass(className) {
@@ -6368,51 +6541,29 @@ export function buildFrameworkDefinitions(vm) {
       },
       methods: {
         '<init>()V': (self) => {
-          self.action = null;
-          self.className = null;
-          self.packageName = null;
-          self.data = null;
-          self.type = null;
-          self.identifier = null;
-          self.categories = [];
-          self.selector = null;
-          self.clipData = null;
-          self.sourceBounds = null;
-          self.extras = new Map();
-          self.flags = 0;
+          resetIntentState(self);
+        },
+        '<init>(Landroid/os/Parcel;)V': (self, [parcel]) => {
+          resetIntentState(self, lastParcelSnapshot(parcel, 'Intent') || {});
         },
         '<init>(Ljava/lang/String;Landroid/net/Uri;)V': (self, [action, data]) => {
-          self.action = jsString(action);
-          self.data = data ?? null;
+          resetIntentState(self, { action: jsString(action), data: data ?? null });
         },
         '<init>(Ljava/lang/String;Landroid/net/Uri;Landroid/content/Context;Ljava/lang/Class;)V': (self, [action, data, _context, klass]) => {
-          self.action = jsString(action);
-          self.data = data ?? null;
+          resetIntentState(self, { action: jsString(action), data: data ?? null });
           const descriptor = klass?.$descriptor || klass?.$peer?.descriptor || null;
           if (descriptor) self.setClass(descriptor);
         },
         '<init>(Landroid/content/Context;Ljava/lang/Class;)V': (self, [context, klass]) => {
+          resetIntentState(self);
           const descriptor = klass?.$descriptor || klass?.$peer?.descriptor || null;
           if (descriptor) self.setClass(descriptor);
         },
         '<init>(Ljava/lang/String;)V': (self, [action]) => {
-          self.action = jsString(action);
+          resetIntentState(self, { action: jsString(action) });
         },
         '<init>(Landroid/content/Intent;)V': (self, [other]) => {
-          const source = other?.$peer || other;
-          self.action = source?.action ?? null;
-          self.component = source?.component ?? null;
-          self.className = source?.className ?? null;
-          self.packageName = source?.packageName ?? null;
-          self.data = source?.data ?? null;
-          self.type = source?.type ?? null;
-          self.identifier = source?.identifier ?? null;
-          self.categories = [...(source?.categories || [])];
-          self.selector = source?.selector ?? null;
-          self.clipData = source?.clipData ?? null;
-          self.sourceBounds = source?.sourceBounds ?? null;
-          self.extras = new Map(source?.extras || []);
-          self.flags = source?.flags ?? 0;
+          resetIntentState(self, other?.$peer || other || {});
         },
         'setClass(Landroid/content/Context;Ljava/lang/Class;)Landroid/content/Intent;': (self, [_context, klass]) => {
           const descriptor = klass?.$descriptor || klass?.$peer?.descriptor || null;
@@ -6723,15 +6874,304 @@ export function buildFrameworkDefinitions(vm) {
           const info = resolveIntentComponent(vm, self, null);
           return info ? activityInfoObject(vm, info) : null;
         },
+        'getContentUserHint()I': (self) => (self.contentUserHint === undefined ? -1 : toInt(self.contentUserHint)),
+        'getLaunchToken()Ljava/lang/String;': (self) => self.launchToken ?? null,
+        'setLaunchToken(Ljava/lang/String;)V': (self, [token]) => { self.launchToken = jsString(token); },
+        'setAllowFds(Z)V': (self, [value]) => { self.allowFds = !!value; },
+        'setDefusable(Z)V': (self, [value]) => { self.defusable = !!value; },
+        'getExtra(Ljava/lang/String;)Ljava/lang/Object;': (self, [key]) => self.extras?.get(jsString(key)) ?? null,
+        'getExtra(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;': (self, [key, fallback]) => {
+          const name = jsString(key);
+          return self.extras?.has(name) ? self.extras.get(name) : (fallback ?? null);
+        },
+        'getIBinderExtra(Ljava/lang/String;)Landroid/os/IBinder;': (self, [key]) => {
+          const value = self.extras?.get(jsString(key));
+          return value && typeof value === 'object' ? value : null;
+        },
+        'removeUnsafeExtras()V': (self) => { stripUnsafeIntentExtras(self); },
+        'canStripForHistory()Z': (self) => (self.extras?.has('android.intent.extra.ORIGINATING_URI') ? 0 : 1),
+        'maybeStripForHistory()Landroid/content/Intent;': (self, _args, vm) => {
+          if (self.extras?.has('android.intent.extra.ORIGINATING_URI')) return self;
+          const copy = cloneIntent(vm, self);
+          stripUnsafeIntentExtras(copy.$peer);
+          return copy;
+        },
+        'isExcludingStopped()Z': (self) => (((self.flags | 0) & 0x00000010) !== 0 ? 1 : 0),
+        'resolveSystemService(Landroid/content/pm/PackageManager;I)Landroid/content/ComponentName;': (self, [pm], vm) => {
+          const info = resolveIntentComponent(vm, self, pm);
+          return info ? { $descriptor: 'Landroid/content/ComponentName;', packageName: info.packageName, className: info.name } : null;
+        },
+        'prepareToLeaveUser(I)V': (self, [userId]) => { self.contentUserHint = toInt(userId); },
+        'putExtra(Ljava/lang/String;Landroid/os/IBinder;)Landroid/content/Intent;': (self, [key, value]) => {
+          self.extras.set(jsString(key), value ?? null);
+          return self;
+        },
+        'toInsecureString()Ljava/lang/String;': (self) => intentShortString(self, false, true, false, false),
+        'toShortString(ZZZZ)Ljava/lang/String;': (self, [secure, comp, extras, clip]) =>
+          intentShortString(self, !!secure, !!comp, !!extras, !!clip),
+        'toShortString(Ljava/lang/StringBuilder;ZZZZ)V': (self, [builder, secure, comp, extras, clip], vm) => {
+          appendClipText(vm, builder, intentShortString(self, !!secure, !!comp, !!extras, !!clip));
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V': (self, [proto, fieldId]) => {
+          const peer = proto?.$peer ?? proto;
+          if (peer && typeof peer === 'object') {
+            (peer.written ||= []).push({
+              fieldId: Number(fieldId ?? 0),
+              action: self.action,
+              data: self.data?.$peer?.$value ?? (typeof self.data === 'string' ? self.data : null),
+              type: self.type,
+              identifier: self.identifier,
+              packageName: self.packageName,
+              className: self.className,
+              flags: toInt(self.flags) >>> 0,
+              categories: [...(self.categories || [])],
+              extras: [...(self.extras?.keys() || [])],
+              clipData: !!self.clipData,
+            });
+          }
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;)V': (self, [proto]) => {
+          const peer = proto?.$peer ?? proto;
+          if (peer && typeof peer === 'object') {
+            (peer.written ||= []).push({ fieldId: 0, action: self.action, className: self.className, flags: toInt(self.flags) >>> 0 });
+          }
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;JZZZZ)V': (self, [proto, fieldId, secure, comp, extras, clip]) => {
+          const peer = proto?.$peer ?? proto;
+          if (peer && typeof peer === 'object') {
+            (peer.written ||= []).push({
+              fieldId: Number(fieldId ?? 0),
+              text: intentShortString(self, !!secure, !!comp, !!extras, !!clip),
+            });
+          }
+        },
+        'saveToXml(Lorg/xmlpull/v1/XmlSerializer;)V': (self, [serializer]) => {
+          writeXmlSnapshot(serializer, 'intent', {
+            action: self.action,
+            data: self.data?.$peer?.$value ?? (typeof self.data === 'string' ? self.data : null),
+            type: self.type,
+            identifier: self.identifier,
+            package: self.packageName,
+            component: self.className,
+            flags: toInt(self.flags) >>> 0,
+            categories: (self.categories || []).join(','),
+          });
+        },
+        'prepareToLeaveProcess(Landroid/content/Context;)V': (self, [context]) => {
+          const contextPackage = context?.$peer?.packageName ?? context?.packageName ?? null;
+          const leaving = !self.packageName || contextPackage === null || self.packageName !== contextPackage;
+          self.$leavingProcess = true;
+          self.$grantUriPermissions = !!leaving;
+          if (leaving) migrateIntentStreamToClipData(self.vm, self);
+        },
+        'prepareToLeaveProcess(Z)V': (self, [grantUriPermissions]) => {
+          self.$leavingProcess = true;
+          self.$grantUriPermissions = !!grantUriPermissions;
+          if (grantUriPermissions) migrateIntentStreamToClipData(self.vm, self);
+        },
+        'prepareToEnterProcess(ZLandroid/content/AttributionSource;)V': (self, [grantUriPermissions, source]) => {
+          self.$leavingProcess = false;
+          self.$grantUriPermissions = !!grantUriPermissions;
+          self.$attributionSource = source ?? null;
+        },
+        'hasWebURI()Z': (self) => {
+          const scheme = self.data?.$peer?.$scheme ?? self.data?.$scheme ?? null;
+          return (scheme === 'http' || scheme === 'https') ? 1 : 0;
+        },
+        'isWebIntent()Z': (self) => {
+          if (self.action !== 'android.intent.action.VIEW') return 0;
+          const scheme = self.data?.$peer?.$scheme ?? self.data?.$scheme ?? null;
+          return (scheme === 'http' || scheme === 'https') ? 1 : 0;
+        },
+        'isImplicitImageCaptureIntent()Z': (self) => (
+          self.action === 'android.media.action.IMAGE_CAPTURE' && !self.className && !self.packageName ? 1 : 0
+        ),
+        'isDocument()Z': (self) => (
+          ['android.intent.action.OPEN_DOCUMENT', 'android.intent.action.CREATE_DOCUMENT', 'android.intent.action.OPEN_DOCUMENT_TREE']
+            .includes(self.action) ? 1 : 0
+        ),
+        'fixUris(I)V': (self, [mode], vm) => {
+          self.$fixMode = mode | 0;
+          migrateIntentStreamToClipData(vm || self.vm, self);
+          if (self.clipData && vm) {
+            try {
+              vm.invokeByName('fixUris', '(I)V', self.clipData, [mode | 0]);
+            } catch (_) {
+              void _;
+            }
+          }
+        },
+        'migrateExtraStreamToClipData()Z': (self, _args, vm) => (migrateIntentStreamToClipData(vm || self.vm, self) ? 1 : 0),
+        'migrateExtraStreamToClipData(Landroid/content/Context;)Z': (self, _args, vm) => (migrateIntentStreamToClipData(vm || self.vm, self) ? 1 : 0),
         'toURI()Ljava/lang/String;': (self) => intentUriString(self),
         'toUri(I)Ljava/lang/String;': (self) => intentUriString(self),
         'describeContents()I': () => 0,
-        'writeToParcel(Landroid/os/Parcel;I)V': () => undefined,
-        'readFromParcel(Landroid/os/Parcel;)V': () => undefined,
+        'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel, flags]) => {
+          writeParcelSnapshot(parcel, {
+            kind: 'Intent',
+            action: self.action,
+            component: self.component,
+            className: self.className,
+            packageName: self.packageName,
+            data: self.data,
+            type: self.type,
+            identifier: self.identifier,
+            categories: [...(self.categories || [])],
+            selector: self.selector,
+            clipData: self.clipData,
+            sourceBounds: self.sourceBounds,
+            extras: new Map(self.extras || []),
+            flags: toInt(self.flags) >>> 0,
+            parcelFlags: flags | 0,
+            contentUserHint: self.contentUserHint,
+            launchToken: self.launchToken,
+            allowFds: self.allowFds,
+            defusable: self.defusable,
+            $leavingProcess: !!self.$leavingProcess,
+            $grantUriPermissions: !!self.$grantUriPermissions,
+            $attributionSource: self.$attributionSource ?? null,
+          });
+        },
+        'readFromParcel(Landroid/os/Parcel;)V': (self, [parcel]) => {
+          const snapshot = lastParcelSnapshot(parcel, 'Intent');
+          if (snapshot) resetIntentState(self, snapshot);
+        },
         'toString()Ljava/lang/String;': (self) =>
           `Intent { ${self.action ? `act=${self.action} ` : ''}${self.className ? `cmp=${self.packageName || ''}/${self.className}` : ''} }`,
       },
       staticMethods: {
+        'isAccessUriMode(I)Z': (_self, [mode]) => {
+          const flags = mode | 0;
+          return (flags & (0x00000001 | 0x00000002 | 0x00000040 | 0x00000080)) !== 0 ? 1 : 0;
+        },
+        'parseCommandArgs(Landroid/os/ShellCommand;Landroid/content/Intent$CommandOptionHandler;)Landroid/content/Intent;': (_self, [command, handler], vm) => {
+          const intent = makeIntentObject(vm);
+          const peer = intent.$peer;
+          const cmd = command?.$peer ?? command;
+          if (!cmd || typeof cmd !== 'object') return intent;
+          const args = Array.isArray(cmd.args) ? cmd.args : null;
+          let cursor = Number.isInteger(cmd.cursor) ? cmd.cursor : 0;
+          const nextArg = typeof cmd.getNextArg === 'function'
+            ? () => cmd.getNextArg()
+            : () => (args && cursor < args.length ? args[cursor++] : null);
+          const nextOption = typeof cmd.getNextOption === 'function'
+            ? () => cmd.getNextOption()
+            : () => {
+              while (args && cursor < args.length) {
+                const token = String(args[cursor]);
+                if (!token.startsWith('-')) break;
+                cursor++;
+                return token;
+              }
+              return null;
+            };
+          const handledByCallback = (option) => {
+            const target = handler?.$peer?.handleOption ? handler.$peer : handler;
+            if (target && typeof target.handleOption === 'function') return !!target.handleOption(option, command);
+            return false;
+          };
+          const putTypedExtra = (option, key, raw) => {
+            const name = jsString(key);
+            if (name === null) return;
+            if (option === '--ei') peer.extras.set(name, toInt(raw));
+            else if (option === '--ez') peer.extras.set(name, String(raw) === 'true');
+            else if (option === '--el') peer.extras.set(name, BigInt(String(raw)));
+            else if (option === '--ef') peer.extras.set(name, Number(raw));
+            else if (option === '--ed') peer.extras.set(name, Number(raw));
+            else peer.extras.set(name, jsString(raw));
+          };
+          let option = null;
+          while ((option = nextOption()) !== null && option !== undefined) {
+            if (handledByCallback(option)) continue;
+            switch (option) {
+              case '-a': peer.action = jsString(nextArg()); break;
+              case '-d': peer.data = uriObject(vm, jsString(nextArg())); break;
+              case '-t': peer.type = jsString(nextArg()); break;
+              case '-p': peer.packageName = jsString(nextArg()); break;
+              case '-n': {
+                const component = String(jsString(nextArg()) ?? '');
+                const slash = component.indexOf('/');
+                if (slash >= 0) {
+                  peer.packageName = component.slice(0, slash) || null;
+                  const name = component.slice(slash + 1);
+                  peer.className = normalizeClassName(
+                    name.startsWith('.') ? `${peer.packageName || ''}${name}` : name,
+                    peer.packageName,
+                  );
+                }
+                break;
+              }
+              case '-f': peer.flags = Number.parseInt(String(nextArg()), 0) >>> 0; break;
+              case '-c': {
+                const category = jsString(nextArg());
+                if (category && !peer.categories.includes(category)) peer.categories.push(category);
+                break;
+              }
+              case '-e': case '--es': {
+                const key = nextArg();
+                putTypedExtra(option, key, nextArg());
+                break;
+              }
+              case '--ei': case '--ez': case '--el': case '--ef': case '--ed': {
+                const key = nextArg();
+                putTypedExtra(option, key, nextArg());
+                break;
+              }
+              default:
+                return intent;
+            }
+          }
+          const positional = nextArg();
+          if (positional !== null && positional !== undefined && !peer.data) {
+            peer.data = uriObject(vm, jsString(positional));
+          }
+          return intent;
+        },
+        'printIntentArgsHelp(Ljava/io/PrintWriter;Ljava/lang/String;)V': (_self, [writer, prefix]) => {
+          const head = jsString(prefix) ?? '';
+          const lines = [
+            '-a <action>', '-d <data_uri>', '-t <mime_type>', '-p <package>', '-n <package/class>',
+            '-f <flags>', '-c <category>', '-e|--es <key> <value>', '--ei <key> <int>', '--ez <key> <boolean>',
+          ].map((line) => `${head}${line}`);
+          const peer = writer?.$peer ?? writer;
+          if (peer && typeof peer.println === 'function') {
+            for (const line of lines) peer.println(line);
+            return;
+          }
+          if (peer && Array.isArray(peer.lines)) {
+            peer.lines.push(...lines);
+            return;
+          }
+          if (peer && typeof peer === 'object') (peer.written ||= []).push(...lines);
+        },
+        'restoreFromXml(Lorg/xmlpull/v1/XmlPullParser;)Landroid/content/Intent;': (_self, [parser], vm) => {
+          const attributes = readXmlAttributes(parser, 'intent');
+          if (!attributes) return null;
+          const intent = makeIntentObject(vm);
+          const peer = intent.$peer;
+          if (attributes.action) peer.action = jsString(attributes.action);
+          if (attributes.data) peer.data = uriObject(vm, jsString(attributes.data));
+          if (attributes.type) peer.type = jsString(attributes.type);
+          if (attributes.identifier) peer.identifier = jsString(attributes.identifier);
+          if (attributes.package) peer.packageName = jsString(attributes.package);
+          if (attributes.component) {
+            peer.className = normalizeClassName(jsString(attributes.component), peer.packageName);
+            peer.packageName = peer.packageName || packageOfClassName(peer.className);
+          }
+          if (attributes.flags !== undefined && attributes.flags !== null) peer.flags = toInt(attributes.flags) >>> 0;
+          if (attributes.categories) peer.categories = String(attributes.categories).split(',').filter(Boolean);
+          return intent;
+        },
+        'dockStateToString(I)Ljava/lang/String;': (_self, [state]) => {
+          switch (state | 0) {
+            case 0: return 'undocked';
+            case 1: return 'desk';
+            case 2: return 'car';
+            case 3: return 'low desk';
+            case 4: return 'high desk';
+            default: return String(state | 0);
+          }
+        },
         'createChooser(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;': (_self, [intent], vm) => {
           const chooser = vm.allocateRawObject('Landroid/content/Intent;');
           chooser.$peer = { vm, action: 'android.intent.action.CHOOSER', extras: new Map([['android.intent.extra.INTENT', intent]]) };
@@ -15129,29 +15569,27 @@ function vmShowChild(self, index) {
   defs.push(
     nativeDef('Landroid/content/IntentFilter;', {
       super: 'Ljava/lang/Object;',
-      ctor: class IntentFilterPeer { constructor() { this.actions = []; this.categories = []; this.dataTypes = []; this.schemes = []; this.ssps = []; this.authorities = []; this.paths = []; this.priority = 0; } },
+      ctor: class IntentFilterPeer {
+        constructor() {
+          resetIntentFilterState(this);
+        }
+      },
       methods: {
-        '<init>()V': (self) => { self.actions = []; self.categories = []; self.dataTypes = []; self.schemes = []; self.ssps = []; self.authorities = []; self.paths = []; self.priority = 0; },
-        '<init>(Ljava/lang/String;)V': (self, [action]) => { self.actions = [jsString(action)]; self.categories = []; self.dataTypes = []; self.schemes = []; self.ssps = []; self.authorities = []; self.paths = []; },
+        '<init>()V': (self) => { resetIntentFilterState(self); },
+        '<init>(Landroid/os/Parcel;)V': (self, [parcel]) => {
+          resetIntentFilterState(self, lastParcelSnapshot(parcel, 'IntentFilter') || {});
+        },
+        '<init>(Ljava/lang/String;)V': (self, [action]) => {
+          resetIntentFilterState(self, { actions: action ? [jsString(action)] : [] });
+        },
         '<init>(Ljava/lang/String;Ljava/lang/String;)V': (self, [action, dataType]) => {
-          self.actions = action ? [jsString(action)] : [];
-          self.dataTypes = dataType ? [jsString(dataType)] : [];
-          self.categories = [];
-          self.schemes = [];
-          self.ssps = [];
-          self.authorities = [];
-          self.paths = [];
+          resetIntentFilterState(self, {
+            actions: action ? [jsString(action)] : [],
+            dataTypes: dataType ? [jsString(dataType)] : [],
+          });
         },
         '<init>(Landroid/content/IntentFilter;)V': (self, [other]) => {
-          const source = other?.$peer ?? other ?? {};
-          self.actions = [...(source.actions || [])];
-          self.categories = [...(source.categories || [])];
-          self.dataTypes = [...(source.dataTypes || [])];
-          self.schemes = [...(source.schemes || [])];
-          self.ssps = [...(source.ssps || [])];
-          self.authorities = [...(source.authorities || [])];
-          self.paths = [...(source.paths || [])];
-          self.priority = toInt(source.priority);
+          resetIntentFilterState(self, other?.$peer ?? other ?? {});
         },
         'addAction(Ljava/lang/String;)V': (self, [action]) => { (self.actions ||= []).push(jsString(action)); },
         'addCategory(Ljava/lang/String;)V': (self, [category]) => { (self.categories ||= []).push(jsString(category)); },
@@ -15281,11 +15719,220 @@ function vmShowChild(self, index) {
           }
           return 0;
         },
-        'writeToXml(Lorg/xmlpull/v1/XmlSerializer;)V': () => undefined,
-        'readFromXml(Lorg/xmlpull/v1/XmlPullParser;)V': () => undefined,
-        'dump(Landroid/util/Printer;Ljava/lang/String;)V': () => undefined,
+        'setOrder(I)V': (self, [value]) => { self.order = toInt(value); },
+        'getOrder()I': (self) => toInt(self.order),
+        'setAutoVerify(Z)V': (self, [value]) => { self.autoVerify = !!value; },
+        'getAutoVerify()Z': (self) => (self.autoVerify ? 1 : 0),
+        'handlesWebUris(Z)Z': (self, [onlyWebSchemes]) => (intentFilterHandlesWebUris(self, !!onlyWebSchemes) ? 1 : 0),
+        'handleAllWebDataURI()Z': (self) => {
+          if ((self.categories || []).includes('android.intent.category.APP_BROWSER')) return 1;
+          return (intentFilterHandlesWebUris(self, false) && (self.authorities || []).length === 0) ? 1 : 0;
+        },
+        'needsVerification()Z': (self) => ((self.autoVerify && intentFilterHandlesWebUris(self, true)) ? 1 : 0),
+        'isVerified()Z': (self) => (self.verified ? 1 : 0),
+        'setVerified(Z)V': (self, [value]) => { self.verified = !!value; },
+        'setVisibilityToInstantApp(I)V': (self, [value]) => { self.visibility = toInt(value); },
+        'getVisibilityToInstantApp()I': (self) => (self.visibility === undefined ? -1 : toInt(self.visibility)),
+        'isVisibleToInstantApp()Z': (self) => ((self.visibility ?? -1) >= 0 ? 1 : 0),
+        'isExplicitlyVisibleToInstantApp()Z': (self) => ((self.visibility ?? -1) === 1 ? 1 : 0),
+        'isImplicitlyVisibleToInstantApp()Z': (self) => ((self.visibility ?? -1) === 0 ? 1 : 0),
+        'addDynamicDataType(Ljava/lang/String;)V': (self, [type]) => {
+          const value = jsString(type);
+          if (value && !(self.dynamicDataTypes ||= []).includes(value)) self.dynamicDataTypes.push(value);
+        },
+        'clearDynamicDataTypes()V': (self) => { self.dynamicDataTypes = []; },
+        'countStaticDataTypes()I': (self) => (self.dataTypes || []).length,
+        'hasExactDataType(Ljava/lang/String;)Z': (self, [type]) => {
+          const value = jsString(type);
+          if (value === null) return 0;
+          return ((self.dataTypes || []).includes(value) || (self.dynamicDataTypes || []).includes(value)) ? 1 : 0;
+        },
+        'hasExactDynamicDataType(Ljava/lang/String;)Z': (self, [type]) => {
+          const value = jsString(type);
+          return value !== null && (self.dynamicDataTypes || []).includes(value) ? 1 : 0;
+        },
+        'hasExactStaticDataType(Ljava/lang/String;)Z': (self, [type]) => {
+          const value = jsString(type);
+          return value !== null && (self.dataTypes || []).includes(value) ? 1 : 0;
+        },
+        'dataTypes()Ljava/util/List;': (self, _args, vm) => listOfStrings(vm, self.dataTypes || []),
+        'addMimeGroup(Ljava/lang/String;)V': (self, [group]) => {
+          const value = jsString(group);
+          if (value && !(self.mimeGroups ||= []).includes(value)) self.mimeGroups.push(value);
+        },
+        'hasMimeGroup(Ljava/lang/String;)Z': (self, [group]) => ((self.mimeGroups || []).includes(jsString(group)) ? 1 : 0),
+        'getMimeGroup(I)Ljava/lang/String;': (self, [index]) => (self.mimeGroups || [])[index | 0] ?? null,
+        'countMimeGroups()I': (self) => (self.mimeGroups || []).length,
+        'mimeGroupsIterator()Ljava/util/Iterator;': (self, _args, vm) => snapshotIterator(vm, self.mimeGroups || []),
+        'addDataSchemeSpecificPart(Landroid/os/PatternMatcher;)V': (self, [matcher]) => {
+          const { pattern, type } = patternMatcherParts(matcher);
+          (self.ssps ||= []).push({ pattern, type });
+        },
+        'hasDataSchemeSpecificPart(Landroid/os/PatternMatcher;)Z': (self, [matcher]) => {
+          const { pattern, type } = patternMatcherParts(matcher);
+          return (self.ssps || []).some((entry) => entry.pattern === pattern && toInt(entry.type) === type) ? 1 : 0;
+        },
+        'addDataAuthority(Landroid/content/IntentFilter$AuthorityEntry;)V': (self, [entry]) => {
+          const { host, port } = authorityEntryParts(entry);
+          (self.authorities ||= []).push({ host, port });
+        },
+        'hasDataAuthority(Landroid/content/IntentFilter$AuthorityEntry;)Z': (self, [entry]) => {
+          const { host, port } = authorityEntryParts(entry);
+          return (self.authorities || []).some((item) => item.host === host && toInt(item.port) === port) ? 1 : 0;
+        },
+        'addDataPath(Landroid/os/PatternMatcher;)V': (self, [matcher]) => {
+          const { pattern, type } = patternMatcherParts(matcher);
+          (self.paths ||= []).push({ pattern, type });
+        },
+        'hasDataPath(Landroid/os/PatternMatcher;)Z': (self, [matcher]) => {
+          const { pattern, type } = patternMatcherParts(matcher);
+          return (self.paths || []).some((entry) => entry.pattern === pattern && toInt(entry.type) === type) ? 1 : 0;
+        },
+        'matchDataAuthority(Landroid/net/Uri;Z)I': (self, [uri]) => {
+          const peer = uri?.$peer ?? uri ?? {};
+          const host = peer.$host ?? peer.host ?? '';
+          const port = Number(peer.$port ?? peer.port);
+          for (const entry of self.authorities || []) {
+            if (entry.host && entry.host !== host) continue;
+            if (entry.port >= 0 && Number.isFinite(port) && entry.port !== port) continue;
+            return 2;
+          }
+          return -1;
+        },
+        'match(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/net/Uri;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Collection;)I': (self, [action, type, scheme, uri, categories, , , mismatches]) => {
+          const record = (reason) => {
+            const peer = mismatches?.$peer ?? mismatches;
+            const target = Array.isArray(peer?.items) ? peer.items : (Array.isArray(peer) ? peer : null);
+            if (target) target.push({ $descriptor: 'Landroid/content/IntentFilter$Mismatch;', reason });
+          };
+          const actions = self.actions || [];
+          if (jsString(action)) {
+            if (actions.length > 0 && !actions.includes(jsString(action))) { record('action'); return -4; }
+          } else if (actions.length > 0) {
+            record('action');
+            return -3;
+          }
+          const peerSet = categories?.$peer ?? categories ?? null;
+          const categoryValues = new Set(((peerSet?.items || peerSet?.setItems || [])).map((item) => jsString(item)));
+          for (const category of self.categories || []) {
+            if (!categoryValues.has(category)) { record('category'); return -4; }
+          }
+          const schemes = self.schemes || [];
+          const schemeText = jsString(scheme);
+          if (schemes.length > 0 && !schemes.includes(schemeText)) { record('scheme'); return -2; }
+          const uriPeer = uri?.$peer ?? uri ?? {};
+          const host = uriPeer.$host ?? uriPeer.host ?? '';
+          const port = Number(uriPeer.$port ?? uriPeer.port);
+          if ((self.authorities || []).length > 0) {
+            const matched = (self.authorities || []).some((entry) => {
+              if (entry.host && entry.host !== host) return false;
+              if (entry.port >= 0 && Number.isFinite(port) && entry.port !== port) return false;
+              return true;
+            });
+            if (!matched) { record('authority'); return -2; }
+          }
+          if ((self.dataTypes || []).length > 0) {
+            const typeText = jsString(type) || '';
+            const matched = (self.dataTypes || []).some((entry) => entry === typeText || (entry.endsWith('/*') && typeText.startsWith(entry.slice(0, -1))));
+            if (!matched) { record('type'); return -2; }
+            return 3;
+          }
+          return 0;
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V': (self, [proto, fieldId]) => {
+          const peer = proto?.$peer ?? proto;
+          if (peer && typeof peer === 'object') {
+            (peer.written ||= []).push({
+              fieldId: Number(fieldId ?? 0),
+              actions: [...(self.actions || [])],
+              categories: [...(self.categories || [])],
+              dataTypes: [...(self.dataTypes || [])],
+              dynamicDataTypes: [...(self.dynamicDataTypes || [])],
+              schemes: [...(self.schemes || [])],
+              authorities: (self.authorities || []).map((entry) => ({ ...entry })),
+              paths: (self.paths || []).map((entry) => ({ ...entry })),
+              mimeGroups: [...(self.mimeGroups || [])],
+              priority: toInt(self.priority),
+              order: toInt(self.order),
+              autoVerify: !!self.autoVerify,
+              verified: !!self.verified,
+              visibility: self.visibility ?? -1,
+            });
+          }
+        },
+        'debugCheck()Z': (self) => {
+          const lists = [self.actions, self.categories, self.dataTypes, self.schemes, self.ssps,
+            self.authorities, self.paths, self.dynamicDataTypes, self.mimeGroups];
+          const visibility = self.visibility ?? -1;
+          return (lists.every((list) => Array.isArray(list)) && visibility >= -1 && visibility <= 1) ? 1 : 0;
+        },
+        'getHostsList()Ljava/util/ArrayList;': (self, _args, vm) => {
+          const hosts = [...new Set((self.authorities || []).map((entry) => entry.host).filter((host) => host !== null && host !== undefined))];
+          const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+          list.$peer = { items: hosts };
+          return list;
+        },
+        'getHosts()[Ljava/lang/String;': (self, _args, vm) => {
+          const hosts = [...new Set((self.authorities || []).map((entry) => entry.host).filter((host) => host !== null && host !== undefined))];
+          return vm.newArray('[Ljava/lang/String;', hosts.length, hosts);
+        },
+        'writeToXml(Lorg/xmlpull/v1/XmlSerializer;)V': (self, [serializer]) => {
+          writeXmlSnapshot(serializer, 'intent-filter', {
+            action: (self.actions || [])[0] ?? null,
+            priority: toInt(self.priority),
+            order: toInt(self.order),
+            autoVerify: !!self.autoVerify,
+            verified: !!self.verified,
+            visibility: self.visibility ?? -1,
+          });
+        },
+        'readFromXml(Lorg/xmlpull/v1/XmlPullParser;)V': (self, [parser]) => {
+          const attributes = readXmlAttributes(parser, 'intent-filter');
+          if (!attributes) return;
+          if (attributes.action) {
+            const action = jsString(attributes.action);
+            if (action && !(self.actions ||= []).includes(action)) self.actions.push(action);
+          }
+          if (attributes.priority !== undefined && attributes.priority !== null) self.priority = toInt(attributes.priority);
+          if (attributes.order !== undefined && attributes.order !== null) self.order = toInt(attributes.order);
+          if (attributes.autoVerify !== undefined) self.autoVerify = String(attributes.autoVerify) === 'true';
+          if (attributes.verified !== undefined) self.verified = String(attributes.verified) === 'true';
+          if (attributes.visibility !== undefined) self.visibility = toInt(attributes.visibility);
+        },
+        'dump(Landroid/util/Printer;Ljava/lang/String;)V': (self, [printer, prefix]) => {
+          const text = `${jsString(prefix) ?? ''}IntentFilter{${(self.actions || []).join(', ')}}`;
+          const peer = printer?.$peer ?? printer;
+          if (peer && typeof peer.println === 'function') {
+            peer.println(text);
+            return;
+          }
+          if (peer && Array.isArray(peer.lines)) {
+            peer.lines.push(text);
+            return;
+          }
+          if (peer && typeof peer === 'object') (peer.written ||= []).push(text);
+        },
         'describeContents()I': () => 0,
-        'writeToParcel(Landroid/os/Parcel;I)V': () => undefined,
+        'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel, flags]) => {
+          writeParcelSnapshot(parcel, {
+            kind: 'IntentFilter',
+            actions: [...(self.actions || [])],
+            categories: [...(self.categories || [])],
+            dataTypes: [...(self.dataTypes || [])],
+            dynamicDataTypes: [...(self.dynamicDataTypes || [])],
+            schemes: [...(self.schemes || [])],
+            ssps: (self.ssps || []).map((entry) => ({ ...entry })),
+            authorities: (self.authorities || []).map((entry) => ({ ...entry })),
+            paths: (self.paths || []).map((entry) => ({ ...entry })),
+            mimeGroups: [...(self.mimeGroups || [])],
+            priority: toInt(self.priority),
+            order: toInt(self.order),
+            autoVerify: !!self.autoVerify,
+            verified: !!self.verified,
+            visibility: self.visibility ?? -1,
+            parcelFlags: flags | 0,
+          });
+        },
         'toString()Ljava/lang/String;': (self) => `IntentFilter{${(self.actions || []).join(', ')}}`,
         'equals(Ljava/lang/Object;)Z': (self, [other]) => other === self,
         'hashCode()I': (self, _args, vm) => vm.identityHash(self),
@@ -15293,16 +15940,11 @@ function vmShowChild(self, index) {
       staticMethods: {
         'create(Ljava/lang/String;Ljava/lang/String;)Landroid/content/IntentFilter;': (_self, [action, type], vm) => {
           const object = vm.allocateRawObject('Landroid/content/IntentFilter;');
-          object.$peer = {
+          object.$peer = {};
+          resetIntentFilterState(object.$peer, {
             actions: action ? [jsString(action)] : [],
             dataTypes: type ? [jsString(type)] : [],
-            categories: [],
-            schemes: [],
-            ssps: [],
-            authorities: [],
-            paths: [],
-            priority: 0,
-          };
+          });
           return object;
         },
       },

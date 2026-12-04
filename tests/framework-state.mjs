@@ -1318,4 +1318,218 @@ assert.equal(stat(PR, 'getUidForPid(I)I', [started.$peer.pid]), -1);
 stat(PR, 'killProcessQuiet(I)V', [webView.$peer.pid]);
 assert.equal(stat(PR, 'getUidForPid(I)I', [webView.$peer.pid]), -1);
 
+/* 30. IntentFilter / Intent：验证状态、动态类型、MIME 组、Parcel/XML 与迁移逻辑 */
+const IF = 'Landroid/content/IntentFilter;';
+const iFilter = {};
+defOf(IF).methods.get('<init>()V')(iFilter, [], vm);
+call(IF, 'addAction(Ljava/lang/String;)V', iFilter, ['android.intent.action.VIEW']);
+call(IF, 'addCategory(Ljava/lang/String;)V', iFilter, ['android.intent.category.BROWSABLE']);
+call(IF, 'addDataScheme(Ljava/lang/String;)V', iFilter, ['https']);
+assert.equal(call(IF, 'handlesWebUris(Z)Z', iFilter, [true]), 1);
+assert.equal(call(IF, 'handleAllWebDataURI()Z', iFilter), 1);
+assert.equal(call(IF, 'needsVerification()Z', iFilter), 0);
+call(IF, 'setAutoVerify(Z)V', iFilter, [true]);
+assert.equal(call(IF, 'needsVerification()Z', iFilter), 1);
+call(IF, 'setVerified(Z)V', iFilter, [true]);
+assert.equal(call(IF, 'isVerified()Z', iFilter), 1);
+call(IF, 'setOrder(I)V', iFilter, [7]);
+assert.equal(call(IF, 'getOrder()I', iFilter), 7);
+
+assert.equal(call(IF, 'getVisibilityToInstantApp()I', iFilter), -1);
+call(IF, 'setVisibilityToInstantApp(I)V', iFilter, [1]);
+assert.equal(call(IF, 'isVisibleToInstantApp()Z', iFilter), 1);
+assert.equal(call(IF, 'isExplicitlyVisibleToInstantApp()Z', iFilter), 1);
+assert.equal(call(IF, 'isImplicitlyVisibleToInstantApp()Z', iFilter), 0);
+call(IF, 'setVisibilityToInstantApp(I)V', iFilter, [0]);
+assert.equal(call(IF, 'isImplicitlyVisibleToInstantApp()Z', iFilter), 1);
+
+call(IF, 'addDataType(Ljava/lang/String;)V', iFilter, ['text/plain']);
+call(IF, 'addDynamicDataType(Ljava/lang/String;)V', iFilter, ['image/png']);
+assert.equal(call(IF, 'countStaticDataTypes()I', iFilter), 1);
+assert.equal(call(IF, 'hasExactDataType(Ljava/lang/String;)Z', iFilter, ['image/png']), 1);
+assert.equal(call(IF, 'hasExactDynamicDataType(Ljava/lang/String;)Z', iFilter, ['text/plain']), 0);
+assert.equal(call(IF, 'hasExactStaticDataType(Ljava/lang/String;)Z', iFilter, ['text/plain']), 1);
+const typeList = call(IF, 'dataTypes()Ljava/util/List;', iFilter);
+assert.deepEqual(Array.from(typeList.$peer.items), ['text/plain']);
+call(IF, 'clearDynamicDataTypes()V', iFilter);
+assert.equal(call(IF, 'hasExactDynamicDataType(Ljava/lang/String;)Z', iFilter, ['image/png']), 0);
+
+call(IF, 'addMimeGroup(Ljava/lang/String;)V', iFilter, ['images']);
+assert.equal(call(IF, 'hasMimeGroup(Ljava/lang/String;)Z', iFilter, ['images']), 1);
+assert.equal(call(IF, 'getMimeGroup(I)Ljava/lang/String;', iFilter, [0]), 'images');
+assert.equal(call(IF, 'countMimeGroups()I', iFilter), 1);
+const groupIterator = call(IF, 'mimeGroupsIterator()Ljava/util/Iterator;', iFilter);
+assert.deepEqual(groupIterator.$peer.snapshot, ['images']);
+
+const filterPattern = { $peer: { pattern: '/foo', type: 0 } };
+const filterAuthority = { $peer: { host: 'example.com', port: 443 } };
+call(IF, 'addDataSchemeSpecificPart(Landroid/os/PatternMatcher;)V', iFilter, [filterPattern]);
+assert.equal(call(IF, 'hasDataSchemeSpecificPart(Landroid/os/PatternMatcher;)Z', iFilter, [filterPattern]), 1);
+call(IF, 'addDataAuthority(Landroid/content/IntentFilter$AuthorityEntry;)V', iFilter, [filterAuthority]);
+assert.equal(call(IF, 'hasDataAuthority(Landroid/content/IntentFilter$AuthorityEntry;)Z', iFilter, [filterAuthority]), 1);
+call(IF, 'addDataPath(Landroid/os/PatternMatcher;)V', iFilter, [filterPattern]);
+assert.equal(call(IF, 'hasDataPath(Landroid/os/PatternMatcher;)Z', iFilter, [filterPattern]), 1);
+
+const filterUri = { $peer: { $scheme: 'https', $host: 'example.com', $port: 443, $path: '/foo', $value: 'https://example.com/foo' } };
+assert.equal(call(IF, 'matchDataAuthority(Landroid/net/Uri;Z)I', iFilter, [filterUri, false]), 2);
+assert.equal(call(IF, 'matchDataAuthority(Landroid/net/Uri;Z)I', iFilter,
+  [{ $peer: { $host: 'other.com', $port: 443 } }, false]), -1);
+
+const hostList = call(IF, 'getHostsList()Ljava/util/ArrayList;', iFilter);
+assert.deepEqual(Array.from(hostList.$peer.items), ['example.com']);
+const hostArray = call(IF, 'getHosts()[Ljava/lang/String;', iFilter);
+assert.deepEqual(Array.from(hostArray.$data), ['example.com']);
+
+const filterCategories = { $peer: { items: ['android.intent.category.BROWSABLE'] } };
+assert.equal(call(IF,
+  'match(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/net/Uri;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Collection;)I',
+  iFilter, ['android.intent.action.VIEW', 'text/plain', 'https', filterUri, filterCategories, null, true,
+    { $peer: { items: [] } }]), 3);
+const filterMismatches = { $peer: { items: [] } };
+assert.equal(call(IF,
+  'match(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/net/Uri;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Collection;)I',
+  iFilter, ['android.intent.action.SEND', 'text/plain', 'https', filterUri, filterCategories, null, true,
+    filterMismatches]), -4);
+assert.equal(filterMismatches.$peer.items[0].reason, 'action');
+
+const filterProto = { $peer: {} };
+call(IF, 'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V', iFilter, [filterProto, 99]);
+assert.equal(filterProto.$peer.written[0].order, 7);
+assert.equal(call(IF, 'debugCheck()Z', iFilter), 1);
+
+const filterParcel = { $peer: { written: [] } };
+call(IF, 'writeToParcel(Landroid/os/Parcel;I)V', iFilter, [filterParcel, 0]);
+const clonedFilter = {};
+defOf(IF).methods.get('<init>(Landroid/os/Parcel;)V')(clonedFilter, [filterParcel], vm);
+assert.equal(clonedFilter.order, 7);
+assert.equal(clonedFilter.verified, true);
+assert.deepEqual(clonedFilter.actions, ['android.intent.action.VIEW']);
+
+const IN = 'Landroid/content/Intent;';
+const iIntent = {};
+defOf(IN).methods.get('<init>()V')(iIntent, [], vm);
+call(IN, 'putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;', iIntent, ['name', 'value']);
+assert.equal(call(IN, 'getExtra(Ljava/lang/String;)Ljava/lang/Object;', iIntent, ['name']), 'value');
+assert.equal(call(IN, 'getExtra(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;', iIntent, ['missing', 'fallback']), 'fallback');
+const iBinder = { $descriptor: 'Landroid/os/IBinder;', $peer: { $binder: true } };
+call(IN, 'putExtra(Ljava/lang/String;Landroid/os/IBinder;)Landroid/content/Intent;', iIntent, ['binder', iBinder]);
+assert.ok(call(IN, 'getIBinderExtra(Ljava/lang/String;)Landroid/os/IBinder;', iIntent, ['binder']) === iBinder);
+call(IN, 'removeUnsafeExtras()V', iIntent);
+assert.equal(iIntent.extras.has('binder'), false);
+assert.equal(iIntent.extras.get('name'), 'value');
+
+call(IN, 'setLaunchToken(Ljava/lang/String;)V', iIntent, ['token-1']);
+assert.equal(call(IN, 'getLaunchToken()Ljava/lang/String;', iIntent), 'token-1');
+call(IN, 'prepareToLeaveUser(I)V', iIntent, [10]);
+assert.equal(call(IN, 'getContentUserHint()I', iIntent), 10);
+call(IN, 'setAllowFds(Z)V', iIntent, [false]);
+call(IN, 'setDefusable(Z)V', iIntent, [false]);
+assert.equal(iIntent.allowFds, false);
+assert.equal(iIntent.defusable, false);
+
+call(IN, 'addFlags(I)Landroid/content/Intent;', iIntent, [0x10]);
+assert.equal(call(IN, 'isExcludingStopped()Z', iIntent), 1);
+assert.equal(stat(IN, 'isAccessUriMode(I)Z', [0x00000040]), 1);
+assert.equal(stat(IN, 'isAccessUriMode(I)Z', [0]), 0);
+assert.equal(stat(IN, 'dockStateToString(I)Ljava/lang/String;', [2]), 'car');
+
+call(IN, 'setAction(Ljava/lang/String;)Landroid/content/Intent;', iIntent, ['android.intent.action.VIEW']);
+const webUri = { $peer: { $scheme: 'https', $host: 'example.com', $path: '/a', $value: 'https://example.com/a?q=1' } };
+call(IN, 'setData(Landroid/net/Uri;)Landroid/content/Intent;', iIntent, [webUri]);
+assert.equal(call(IN, 'hasWebURI()Z', iIntent), 1);
+assert.equal(call(IN, 'isWebIntent()Z', iIntent), 1);
+const secureShort = call(IN, 'toShortString(ZZZZ)Ljava/lang/String;', iIntent, [true, true, false, false]);
+assert.ok(secureShort.includes('dat=https://example.com/a'));
+assert.ok(!secureShort.includes('q=1'));
+const fullShort = call(IN, 'toShortString(ZZZZ)Ljava/lang/String;', iIntent, [false, true, true, false]);
+assert.ok(fullShort.includes('extras=1'));
+const insecureString = call(IN, 'toInsecureString()Ljava/lang/String;', iIntent);
+assert.ok(!insecureString.includes('extras='));
+const shortBuilder = { $peer: { parts: [] } };
+call(IN, 'toShortString(Ljava/lang/StringBuilder;ZZZZ)V', iIntent, [shortBuilder, false, true, false, false]);
+assert.ok(shortBuilder.$peer.parts.join('').includes('act=android.intent.action.VIEW'));
+
+const intentProto = { $peer: {} };
+call(IN, 'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V', iIntent, [intentProto, 5]);
+call(IN, 'dumpDebug(Landroid/util/proto/ProtoOutputStream;)V', iIntent, [intentProto]);
+call(IN, 'dumpDebug(Landroid/util/proto/ProtoOutputStream;JZZZZ)V', iIntent, [intentProto, 6, false, true, false, false]);
+assert.equal(intentProto.$peer.written.length, 3);
+assert.equal(intentProto.$peer.written[0].fieldId, 5);
+
+const intentParcel = { $peer: { written: [] } };
+call(IN, 'writeToParcel(Landroid/os/Parcel;I)V', iIntent, [intentParcel, 0]);
+const restoredIntent = {};
+defOf(IN).methods.get('<init>(Landroid/os/Parcel;)V')(restoredIntent, [intentParcel], vm);
+assert.equal(restoredIntent.action, 'android.intent.action.VIEW');
+assert.equal(restoredIntent.extras.get('name'), 'value');
+assert.equal(restoredIntent.contentUserHint, 10);
+
+const intentSerializer = { $peer: { written: [] } };
+call(IN, 'saveToXml(Lorg/xmlpull/v1/XmlSerializer;)V', iIntent, [intentSerializer]);
+const fromXml = stat(IN, 'restoreFromXml(Lorg/xmlpull/v1/XmlPullParser;)Landroid/content/Intent;', [intentSerializer]);
+assert.equal(fromXml.$peer.action, 'android.intent.action.VIEW');
+assert.equal(fromXml.$peer.data.$peer.$value, 'https://example.com/a?q=1');
+
+const command = { $peer: { args: [
+  '-a', 'android.intent.action.VIEW',
+  '-d', 'https://example.com/x',
+  '-c', 'android.intent.category.BROWSABLE',
+  '--es', 'k', 'v',
+  '-n', 'com.demo/.Main',
+], cursor: 0 } };
+const parsedIntent = stat(IN,
+  'parseCommandArgs(Landroid/os/ShellCommand;Landroid/content/Intent$CommandOptionHandler;)Landroid/content/Intent;',
+  [command, null]);
+assert.equal(parsedIntent.$peer.action, 'android.intent.action.VIEW');
+assert.deepEqual(parsedIntent.$peer.categories, ['android.intent.category.BROWSABLE']);
+assert.equal(parsedIntent.$peer.extras.get('k'), 'v');
+assert.equal(parsedIntent.$peer.packageName, 'com.demo');
+assert.equal(parsedIntent.$peer.className, 'com.demo.Main');
+const helpWriter = { $peer: { lines: [] } };
+stat(IN, 'printIntentArgsHelp(Ljava/io/PrintWriter;Ljava/lang/String;)V', [helpWriter, '  ']);
+assert.ok(helpWriter.$peer.lines.length > 0);
+assert.ok(helpWriter.$peer.lines[0].startsWith('  -a'));
+
+const leaveIntent = {};
+defOf(IN).methods.get('<init>()V')(leaveIntent, [], vm);
+leaveIntent.extras.set('android.intent.extra.STREAM', { $peer: { $value: 'content://media/1' } });
+assert.equal(call(IN, 'migrateExtraStreamToClipData()Z', leaveIntent), 1);
+assert.ok(leaveIntent.clipData);
+assert.equal(call(IN, 'migrateExtraStreamToClipData()Z', leaveIntent), 0);
+call(IN, 'fixUris(I)V', leaveIntent, [3]);
+assert.equal(leaveIntent.$fixMode, 3);
+call(IN, 'prepareToLeaveProcess(Z)V', leaveIntent, [true]);
+assert.equal(leaveIntent.$leavingProcess, true);
+call(IN, 'prepareToEnterProcess(ZLandroid/content/AttributionSource;)V', leaveIntent, [false, null]);
+assert.equal(leaveIntent.$leavingProcess, false);
+
+const historyIntent = {};
+defOf(IN).methods.get('<init>()V')(historyIntent, [], vm);
+historyIntent.extras.set('unsafe', { $descriptor: 'Landroid/os/IBinder;' });
+assert.equal(call(IN, 'canStripForHistory()Z', historyIntent), 1);
+const strippedIntent = call(IN, 'maybeStripForHistory()Landroid/content/Intent;', historyIntent);
+assert.equal(strippedIntent.$peer.extras.has('unsafe'), false);
+historyIntent.extras.set('android.intent.extra.ORIGINATING_URI', 'x');
+assert.equal(call(IN, 'canStripForHistory()Z', historyIntent), 0);
+assert.ok(call(IN, 'maybeStripForHistory()Landroid/content/Intent;', historyIntent) === historyIntent);
+
+const captureIntent = {};
+defOf(IN).methods.get('<init>()V')(captureIntent, [], vm);
+call(IN, 'setAction(Ljava/lang/String;)Landroid/content/Intent;', captureIntent, ['android.media.action.IMAGE_CAPTURE']);
+assert.equal(call(IN, 'isImplicitImageCaptureIntent()Z', captureIntent), 1);
+captureIntent.packageName = 'com.camera';
+assert.equal(call(IN, 'isImplicitImageCaptureIntent()Z', captureIntent), 0);
+call(IN, 'setAction(Ljava/lang/String;)Landroid/content/Intent;', captureIntent, ['android.intent.action.OPEN_DOCUMENT']);
+assert.equal(call(IN, 'isDocument()Z', captureIntent), 1);
+
+const intentServiceTarget = {};
+defOf(IN).methods.get('<init>()V')(intentServiceTarget, [], vm);
+intentServiceTarget.className = 'com.demo.Service';
+intentServiceTarget.packageName = 'com.demo';
+const serviceComponent = call(IN,
+  'resolveSystemService(Landroid/content/pm/PackageManager;I)Landroid/content/ComponentName;',
+  intentServiceTarget, [null, 0]);
+assert.equal(serviceComponent.className, 'com.demo.Service');
+assert.equal(serviceComponent.packageName, 'com.demo');
+
 console.log('framework state OK');

@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最近的功能提交是第二十八轮 `315e723`，其后为工作区快照 `23ea1a1` 与本次交接文档提交。后续每轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：本次交接文档提交（HEAD）→ `23ea1a1` 工作区快照 → `315e723` StrictMode/Process → `ec3fdc5` View 隐藏 API → `a4f6f41` PackageManager → `85779a9` Context/ContextWrapper → `f1600af` ActivityManager → `eb6ea93` StorageManager → `4bb9fe9` UserManager → `5d38ce5` pre-termination backup（分叉起点）。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 10988 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/sdk-android-31.jar` 显示 10559/12733，缺失 2174（`--json=/tmp/sdk/n8.json` 可导出明细）。SDK 31 的 jar 缓存在 `/tmp/sdk/sdk-android-31.jar`，不确定时先 `ls /tmp/sdk`。
-- **下一轮切入点**：`IntentFilter`（缺失 39）+ `Intent`（缺失 38）共 77 个方法，定义分别在 `src/framework/registry.js` 的 IntentFilter 段（约 15130 行）与 Intent 段（约 6343 行）；现成辅助有 `snapshotIterator`、`patternMatcherObject`、`intentPeerOf`、`filterPeerOf`、`cloneIntent`、`makeIntentObject`。之后按缺口排名继续 `Activity`（43）、`LocationManager`（41）、`AccessibilityManager`（34）、`AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第二十九轮 IntentFilter/Intent 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager；本轮 IntentFilter/Intent 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11065 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10636/12733，缺失 2097（`--json=/tmp/sdk/n9.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：按缺口排名继续 `Activity`（43）、`LocationManager`（41）、`AccessibilityManager`（34）、`AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent 已 0 缺失，无需再补。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=800` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,21 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-04 第二十九轮：IntentFilter 与 Intent 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.content.IntentFilter`（39）与 `android.content.Intent`（38），两类均 0 缺失：
+
+1. **IntentFilter 校验状态**：`set/getOrder`、`set/getAutoVerify`、`set/isVerified`、`set/getVisibilityToInstantApp` 与 `isVisibleToInstantApp/isExplicitlyVisibleToInstantApp/isImplicitlyVisibleToInstantApp` 全部读写真实字段；`handlesWebUris`、`handleAllWebDataURI`、`needsVerification` 依据 action=VIEW、CATEGORY_BROWSABLE 与 http/https/file/content scheme 判定。
+2. **IntentFilter 数据类型**：`addDynamicDataType/clearDynamicDataTypes` 维护动态类型；`countStaticDataTypes`、`hasExactDataType/hasExactDynamicDataType/hasExactStaticDataType` 做精确匹配；`dataTypes()` 返回真实 `ArrayList` 副本；`addMimeGroup/hasMimeGroup/getMimeGroup/countMimeGroups/mimeGroupsIterator` 维护 MIME 组。
+3. **IntentFilter 匹配对象**：`PatternMatcher` 与 `AuthorityEntry` 重载直接读写 `ssps/authorities/paths`；`matchDataAuthority(Uri,Z)` 与 8 参 `match` 复用 scheme/authority/type 判定并把 mismatch reason 写入 `Collection`；`getHostsList/getHosts` 从 authority host 去重派生。
+4. **IntentFilter 序列化**：`writeToParcel` + `<init>(Parcel)` 往返全部字段；`writeToXml/readFromXml` 对接真实 XmlSerializer/XmlPullParser 宿主；`dumpDebug(ProtoOutputStream,J)` 写入结构化快照；`debugCheck` 校验列表类型与 visibility 范围。
+5. **Intent 附加状态**：新增 `contentUserHint/launchToken/allowFds/defusable` 字段与 `getContentUserHint/get-setLaunchToken/setAllowFds/setDefusable`；`getExtra` 两种重载、`getIBinderExtra`、`putExtra(IBinder)`、`removeUnsafeExtras`、`canStripForHistory/maybeStripForHistory`、`isExcludingStopped` 均落在 extras/flags 上。
+6. **Intent 迁移与进程边界**：`migrateExtraStreamToClipData()` 与 `(Context)` 真正把 `EXTRA_STREAM` 转成 `ClipData`；`fixUris` 同步修复 ClipData 内 URI；`prepareToLeaveProcess(Context|Z)`、`prepareToEnterProcess(Z,AttributionSource)`、`prepareToLeaveUser` 维护授权、归属来源与用户提示；`resolveSystemService` 复用真实 Intent 解析。
+7. **Intent 序列化与描述**：`writeToParcel/readFromParcel` 与 `<init>(Parcel)` 往返 action/data/type/extras/flags 等全字段；`saveToXml/restoreFromXml` 往返 XML 属性；三种 `dumpDebug` 写 ProtoOutputStream；`toShortString(ZZZZ)`、`toShortString(StringBuilder,ZZZZ)`、`toInsecureString` 按 secure/comp/extras/clip 组合输出。
+8. **Intent 静态工具**：`isAccessUriMode` 按 URI 授权位判断；`dockStateToString` 映射 0..4；`parseCommandArgs` 支持 `-a/-d/-t/-p/-n/-f/-c/-e/--es/--ei/--ez/--el/--ef/--ed` 并回调 `CommandOptionHandler`；`printIntentArgsHelp` 写入 PrintWriter；`hasWebURI/isWebIntent/isImplicitImageCaptureIntent/isDocument` 按动作与 data scheme 判定。
+9. **回归**：`tests/framework-state.mjs` 新增第 30 段，覆盖验证状态、动态类型/MIME 组、Pattern/Authority、Parcel/XML/Proto 往返、命令解析、EXTRA_STREAM 迁移与 history 剥离；`docs:coverage`（483 类 / 11065 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000` 确保懒加载内容完整）。
+10. **覆盖率**：`check-sdk` 缺失 2174 → 2097（IntentFilter/Intent 均 0 缺失），方法覆盖 10559/12733 → 10636/12733。
 
 ### 本轮已完成（2026-11-29 第二十八轮：StrictMode 策略状态与 Process 进程模型）
 
