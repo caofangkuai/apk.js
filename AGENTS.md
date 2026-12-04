@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十三轮 AssetManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager；本轮 AssetManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11217 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10788/12733，缺失 1945（`--json=/tmp/sdk7.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：按缺口排名继续 `MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent/Activity/LocationManager/AccessibilityManager/AssetManager 均已 0 缺失，无需再补。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十四轮 MotionEvent 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager；本轮 MotionEvent 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11250 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10821/12733，缺失 1912（`--json=/tmp/sdk8.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：按缺口排名继续 `Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent/Activity/LocationManager/AccessibilityManager/AssetManager/MotionEvent 均已 0 缺失，无需再补。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=800` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,21 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-04 第三十四轮：MotionEvent 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.view.MotionEvent`（33），已 0 缺失：
+
+1. **惰性状态**：新增 `motionEventState`，为 `createMotionEventObject` 生成的精简 peer 补齐 pointerIds/pointerXs/pointerYs/pressure/size/toolType、history、displayId、buttonState、actionButton、classification、flags、metaState、deviceId；`createMotionEventObject` 增加 `peer.object` 回引，实例方法返回自身时可正确回传 Java 对象。
+2. **拷贝与变换**：`copy` 深拷贝全部指针/历史/标志；`scale(F)` 缩放位置与 raw 坐标；`applyTransform(Matrix)` 用 3x2 仿射矩阵同时变换 x/y、raw 与所有指针坐标；`createRotateMatrix(III)` 生成带 pivot 的旋转矩阵。
+3. **身份与显示**：`getId`、`getDisplayId`/`setDisplayId`、`getXCursorPosition`/`getYCursorPosition`、`getPointerIdBits`（按 pointer id 组位图）、`split(I)`（按位图裁剪指针，空集返回 null）。
+4. **标志位**：`isTainted`/`setTainted`、`isTargetAccessibilityFocus`/`setTargetAccessibilityFocus`、`isHoverExitPending`/`setHoverExitPending`、`isTouchEvent`（按 source 的 pointer/touchscreen 位与 action 判定）。
+5. **时间与按键**：`setDownTime`、`getEventTimeNano`、`getHistoricalEventTimeNano`（ms→ns 的 BigInt）、`setButtonState`、`setActionButton`（同时把旧的 `getActionButton` 改为读真实状态）、`cancel()` 置 ACTION_CANCEL。
+6. **批量与边界**：`addBatch(MotionEvent)` 合并指针；`isWithinBoundsNoHistory(FFFF)` 判定点是否在界内；`clampNoHistory(FFFF)` 越界时返回裁剪后的副本、界内原样返回。
+7. **Parcel 往返**：`writeToParcel` 把完整事件 peer 存进 Parcel，`createFromParcelBody` 还原成新事件。
+8. **静态接口**：`buttonStateToString`、`classificationToString`、`toolTypeToString` 输出 AOSP 常量名；两个新增 `obtain` 重载分别处理 PointerProperties/PointerCoords 数组与带 source/flags 的扁平参数。
+9. **回归**：`tests/framework-state.mjs` 新增第 35 段，覆盖拷贝、缩放、矩阵变换、标志位、时间、光标、批量、边界、split、Parcel 往返与两个 obtain 重载；`docs:coverage`（483 类 / 11250 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+10. **覆盖率**：`check-sdk` 缺失 1945 → 1912（MotionEvent 0 缺失），方法覆盖 10788/12733 → 10821/12733。
 
 ### 本轮已完成（2026-12-04 第三十三轮：AssetManager 隐藏 API）
 

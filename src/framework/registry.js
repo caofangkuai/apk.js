@@ -1741,6 +1741,112 @@ function sparseArrayObject(vm, entries) {
   return object;
 }
 
+/** MotionEvent 的惰性状态：createMotionEventObject 建的 peer 结构较简，按需补齐。 */
+function motionEventState(event) {
+  if (!event || typeof event !== 'object') return event;
+  if (!Array.isArray(event.pointerIds)) event.pointerIds = [0];
+  if (!Array.isArray(event.pointerXs)) event.pointerXs = [Number(event.x) || 0];
+  if (!Array.isArray(event.pointerYs)) event.pointerYs = [Number(event.y) || 0];
+  if (!Array.isArray(event.pointerPressure)) event.pointerPressure = [Number(event.pressure ?? 1) || 1];
+  if (!Array.isArray(event.pointerSize)) event.pointerSize = [Number(event.size ?? 1) || 1];
+  if (!Array.isArray(event.pointerToolType)) event.pointerToolType = [1];
+  if (!Array.isArray(event.history)) event.history = [];
+  if (typeof event.displayId !== 'number') event.displayId = 0;
+  if (typeof event.buttonState !== 'number') event.buttonState = 0;
+  if (typeof event.actionButton !== 'number') event.actionButton = 0;
+  if (typeof event.classification !== 'number') event.classification = 0;
+  if (typeof event.flags !== 'number') event.flags = 0;
+  if (typeof event.metaState !== 'number') event.metaState = 0;
+  if (typeof event.deviceId !== 'number') event.deviceId = 0;
+  return event;
+}
+
+/** 按比例缩放 MotionEvent 的位置（对应 AOSP MotionEvent.scale）。 */
+function scaleMotionEvent(state, scale) {
+  state.x = (Number(state.x) || 0) * scale;
+  state.y = (Number(state.y) || 0) * scale;
+  state.rawX = (Number(state.rawX) || 0) * scale;
+  state.rawY = (Number(state.rawY) || 0) * scale;
+  state.pointerXs = state.pointerXs.map((value) => (Number(value) || 0) * scale);
+  state.pointerYs = state.pointerYs.map((value) => (Number(value) || 0) * scale);
+}
+
+/** 复制一个 MotionEvent peer 的全部可变状态。 */
+function copyMotionEventObject(vm, source) {
+  const state = motionEventState(source);
+  const object = createMotionEventObject(vm, {
+    downTime: state.downTime,
+    eventTime: state.eventTime,
+    action: state.action,
+    x: state.x,
+    y: state.y,
+    rawX: state.rawX,
+    rawY: state.rawY,
+    edgeFlags: state.edgeFlags,
+    source: state.source,
+    pointerCount: state.pointerCount,
+    axisValues: state.axisValues,
+  });
+  const peer = motionEventState(object.$peer);
+  peer.pointerIds = [...state.pointerIds];
+  peer.pointerXs = [...state.pointerXs];
+  peer.pointerYs = [...state.pointerYs];
+  peer.pointerPressure = [...state.pointerPressure];
+  peer.pointerSize = [...state.pointerSize];
+  peer.pointerToolType = [...state.pointerToolType];
+  peer.history = state.history.map((entry) => ({ ...entry }));
+  peer.metaState = state.metaState;
+  peer.buttonState = state.buttonState;
+  peer.actionButton = state.actionButton;
+  peer.displayId = state.displayId;
+  peer.flags = state.flags;
+  peer.classification = state.classification;
+  peer.deviceId = state.deviceId;
+  peer.tainted = state.tainted;
+  peer.targetAccessibilityFocus = state.targetAccessibilityFocus;
+  peer.hoverExitPending = state.hoverExitPending;
+  return object;
+}
+
+/** Matrix 宿主对象：3x2 仿射矩阵 [a,b,c,d,e,f]。 */
+function matrixObject(vm, values) {
+  const object = vm.allocateRawObject('Landroid/graphics/Matrix;');
+  object.$peer = { vm, matrix: (values && values.length === 6 ? values : [1, 0, 0, 1, 0, 0]).map(Number) };
+  return object;
+}
+
+function matrixValuesOf(matrix) {
+  const values = matrix?.$peer?.matrix ?? matrix?.matrix;
+  return Array.isArray(values) && values.length === 6 ? values.map(Number) : [1, 0, 0, 1, 0, 0];
+}
+
+const MOTION_BUTTON_NAMES = [
+  [1, 'BUTTON_PRIMARY'],
+  [2, 'BUTTON_SECONDARY'],
+  [4, 'BUTTON_TERTIARY'],
+  [8, 'BUTTON_BACK'],
+  [16, 'BUTTON_FORWARD'],
+  [32, 'BUTTON_STYLUS_PRIMARY'],
+  [64, 'BUTTON_STYLUS_SECONDARY'],
+];
+
+const MOTION_CLASSIFICATION_NAMES = {
+  0: 'NONE',
+  1: 'AMBIGUOUS',
+  2: 'BUTTON',
+  3: 'ROTARY',
+  4: 'SCROLLBAR',
+};
+
+const MOTION_TOOL_TYPE_NAMES = {
+  0: 'UNKNOWN',
+  1: 'FINGER',
+  2: 'STYLUS',
+  3: 'MOUSE',
+  4: 'ERASER',
+  5: 'BLUETOOTH_STYLUS',
+};
+
 /** 记录 GNSS 类回调，返回是否首次注册。 */
 function trackGnssCallback(manager, callback, key) {
   if (!callback) return 0;
@@ -15302,8 +15408,7 @@ function vmShowChild(self, index) {
   defs.push(
     nativeDef('Landroid/view/MotionEvent;', {
       super: 'Ljava/lang/Object;',
-      ctor: class MotionEventPeer {
-        constructor(vm, object) {
+      ctor: class MotionEventPeer {        constructor(vm, object) {
           this.vm = vm;
           this.object = object;
           this.action = 0;
@@ -15394,7 +15499,7 @@ function vmShowChild(self, index) {
         'getOrientation(I)F': () => 0,
         'getMetaState()I': (self) => toInt(self.metaState ?? 0),
         'getButtonState()I': (self) => toInt(self.buttonState ?? 0),
-        'getActionButton()I': () => 0,
+        'getActionButton()I': (self) => toInt(motionEventState(self).actionButton),
         'getClassification()I': () => 0,
         'getFlags()I': (self) => toInt(self.flags ?? 0),
         'getRawY(I)F': (self, [index]) => Number(self.pointerYs?.[toInt(index)] ?? self.rawY ?? self.y) || 0,
@@ -15452,10 +15557,134 @@ function vmShowChild(self, index) {
         'addBatch(JFFIJI)V': () => undefined,
         'addBatch(JFFFFI)V': () => undefined,
         'addBatch(J[Landroid/view/MotionEvent$PointerCoords;I)V': () => undefined,
-        'writeToParcel(Landroid/os/Parcel;I)V': () => undefined,
+        'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+          const peer = parcel?.$peer ?? parcel;
+          if (peer && typeof peer === 'object') peer.$motionEvent = motionEventState(self);
+        },
 
         // —— 描述 ——
         'toString()Ljava/lang/String;': (self) => `MotionEvent { action=${toInt(self.action)} x=${Number(self.x) || 0} y=${Number(self.y) || 0} }`,
+
+        // —— 隐藏 MotionEvent API：拷贝 / 变换 / 分割 / 批量 / 显示 ——
+        'copy()Landroid/view/MotionEvent;': (self, _args, vm) => copyMotionEventObject(vm, motionEventState(self)),
+        'scale(F)V': (self, [factor]) => {
+          const state = motionEventState(self);
+          scaleMotionEvent(state, Number(factor) || 0);
+        },
+        'getId()I': (self) => toInt(motionEventState(self).pointerIds[0] ?? 0),
+        'getDisplayId()I': (self) => toInt(motionEventState(self).displayId),
+        'setDisplayId(I)V': (self, [displayId]) => { motionEventState(self).displayId = toInt(displayId); },
+        'isTouchEvent()Z': (self) => {
+          const state = motionEventState(self);
+          const masked = toInt(state.action) & 0xff;
+          if (!state.source) return ![7, 8, 9, 10].includes(masked);
+          return ((state.source & 0x00000004) !== 0)
+            || ((state.source & 0x00001000) !== 0)
+            || ((state.source & 0x00100000) !== 0);
+        },
+        'isTainted()Z': (self) => !!motionEventState(self).tainted,
+        'setTainted(Z)V': (self, [tainted]) => { motionEventState(self).tainted = !!tainted; },
+        'isTargetAccessibilityFocus()Z': (self) => !!motionEventState(self).targetAccessibilityFocus,
+        'setTargetAccessibilityFocus(Z)V': (self, [focus]) => {
+          motionEventState(self).targetAccessibilityFocus = !!focus;
+        },
+        'isHoverExitPending()Z': (self) => !!motionEventState(self).hoverExitPending,
+        'setHoverExitPending(Z)V': (self, [pending]) => { motionEventState(self).hoverExitPending = !!pending; },
+        'setDownTime(J)V': (self, [downTime]) => { motionEventState(self).downTime = Number(downTime) || 0; },
+        'getEventTimeNano()J': (self) => {
+          const state = motionEventState(self);
+          return BigInt(Math.trunc(Number(state.eventTime) || 0)) * 1000000n;
+        },
+        'setButtonState(I)V': (self, [buttonState]) => { motionEventState(self).buttonState = toInt(buttonState); },
+        'setActionButton(I)V': (self, [actionButton]) => {
+          motionEventState(self).actionButton = toInt(actionButton);
+        },
+        'getXCursorPosition()F': (self) => Number(motionEventState(self).x) || 0,
+        'getYCursorPosition()F': (self) => Number(motionEventState(self).y) || 0,
+        'getHistoricalEventTimeNano(I)J': (self, [index]) => {
+          const state = motionEventState(self);
+          const entry = state.history?.[toInt(index)];
+          return BigInt(Math.trunc(Number(entry?.eventTime ?? state.eventTime) || 0)) * 1000000n;
+        },
+        'applyTransform(Landroid/graphics/Matrix;)V': (self, [matrix]) => {
+          const state = motionEventState(self);
+          const [a, b, c, d, e, f] = matrixValuesOf(matrix);
+          const apply = (x, y) => [a * x + c * y + e, b * x + d * y + f];
+          [state.x, state.y] = apply(Number(state.x) || 0, Number(state.y) || 0);
+          [state.rawX, state.rawY] = apply(Number(state.rawX) || 0, Number(state.rawY) || 0);
+          const xs = [];
+          const ys = [];
+          for (let i = 0; i < state.pointerIds.length; i += 1) {
+            const [x, y] = apply(Number(state.pointerXs[i]) || 0, Number(state.pointerYs[i]) || 0);
+            xs.push(x);
+            ys.push(y);
+          }
+          state.pointerXs = xs;
+          state.pointerYs = ys;
+        },
+        'addBatch(Landroid/view/MotionEvent;)Z': (self, [event]) => {
+          if (!event) return false;
+          const target = motionEventState(self);
+          const source = motionEventState(event.$peer ?? event);
+          for (let i = 0; i < source.pointerIds.length; i += 1) {
+            target.pointerIds.push(toInt(source.pointerIds[i]));
+            target.pointerXs.push(Number(source.pointerXs[i]) || 0);
+            target.pointerYs.push(Number(source.pointerYs[i]) || 0);
+            target.pointerPressure.push(Number(source.pointerPressure[i] ?? 1) || 1);
+            target.pointerSize.push(Number(source.pointerSize[i] ?? 1) || 1);
+            target.pointerToolType.push(toInt(source.pointerToolType[i] ?? 1));
+          }
+          target.pointerCount = target.pointerIds.length;
+          return true;
+        },
+        'isWithinBoundsNoHistory(FFFF)Z': (self, [left, top, right, bottom]) => {
+          const state = motionEventState(self);
+          const x = Number(state.x) || 0;
+          const y = Number(state.y) || 0;
+          return x >= Number(left) && x <= Number(right) && y >= Number(top) && y <= Number(bottom);
+        },
+        'clampNoHistory(FFFF)Landroid/view/MotionEvent;': (self, [left, top, right, bottom], vm) => {
+          const state = motionEventState(self);
+          const x = Math.min(Math.max(Number(state.x) || 0, Number(left)), Number(right));
+          const y = Math.min(Math.max(Number(state.y) || 0, Number(top)), Number(bottom));
+          if (x === (Number(state.x) || 0) && y === (Number(state.y) || 0)) return self.object ?? self;
+          const object = copyMotionEventObject(vm, state);
+          const peer = motionEventState(object.$peer);
+          peer.x = x;
+          peer.y = y;
+          peer.pointerXs[0] = x;
+          peer.pointerYs[0] = y;
+          return object;
+        },
+        'getPointerIdBits()I': (self) => {
+          const state = motionEventState(self);
+          let bits = 0;
+          for (const id of state.pointerIds) bits |= 1 << (toInt(id) & 31);
+          return bits >>> 0;
+        },
+        'split(I)Landroid/view/MotionEvent;': (self, [mask], vm) => {
+          const state = motionEventState(self);
+          const bits = toInt(mask);
+          const indexes = state.pointerIds
+            .map((id, index) => [toInt(id), index])
+            .filter(([id]) => (bits & (1 << (id & 31))) !== 0);
+          if (!indexes.length) return null;
+          const object = copyMotionEventObject(vm, state);
+          const peer = motionEventState(object.$peer);
+          peer.pointerIds = indexes.map(([id]) => id);
+          peer.pointerXs = indexes.map(([, index]) => Number(state.pointerXs[index]) || 0);
+          peer.pointerYs = indexes.map(([, index]) => Number(state.pointerYs[index]) || 0);
+          peer.pointerPressure = indexes.map(([, index]) => Number(state.pointerPressure[index] ?? 1) || 1);
+          peer.pointerSize = indexes.map(([, index]) => Number(state.pointerSize[index] ?? 1) || 1);
+          peer.pointerToolType = indexes.map(([, index]) => toInt(state.pointerToolType[index] ?? 1));
+          peer.pointerCount = indexes.length;
+          peer.x = peer.pointerXs[0];
+          peer.y = peer.pointerYs[0];
+          peer.rawX = peer.x;
+          peer.rawY = peer.y;
+          return object;
+        },
+        'cancel()V': (self) => { motionEventState(self).action = 3; },
         'finalize()V': () => undefined,
       },
       staticMethods: {
@@ -15563,6 +15792,111 @@ function vmShowChild(self, index) {
             }
           }
           return event;
+        },
+        'obtain(JJII[Landroid/view/MotionEvent$PointerProperties;[Landroid/view/MotionEvent$PointerCoords;IIFFIIIII)Landroid/view/MotionEvent;': (_self, [
+          downTime, eventTime, action, pointerCount, properties, coords, metaState, buttonState,
+          xPrecision, yPrecision, deviceId, edgeFlags, source, flags, classification,
+        ], vm) => {
+          const count = Math.max(1, toInt(pointerCount));
+          const object = createMotionEventObject(vm, {
+            downTime: Number(downTime),
+            eventTime: Number(eventTime),
+            action: Number(action),
+            pointerCount: count,
+          });
+          const peer = motionEventState(object.$peer);
+          const props = properties?.$data ?? [];
+          const coordsList = coords?.$data ?? [];
+          const ids = [];
+          const xs = [];
+          const ys = [];
+          const pressures = [];
+          const sizes = [];
+          const tools = [];
+          for (let i = 0; i < count; i += 1) {
+            const prop = props[i]?.$peer ?? props[i] ?? {};
+            const coord = coordsList[i]?.$peer ?? coordsList[i] ?? {};
+            ids.push(toInt(prop.id ?? i));
+            xs.push(Number(coord.x) || 0);
+            ys.push(Number(coord.y) || 0);
+            pressures.push(Number(coord.pressure ?? 1) || 1);
+            sizes.push(Number(coord.size ?? 1) || 1);
+            tools.push(toInt(prop.toolType ?? coord.toolType ?? 1));
+          }
+          peer.pointerIds = ids;
+          peer.pointerXs = xs;
+          peer.pointerYs = ys;
+          peer.pointerPressure = pressures;
+          peer.pointerSize = sizes;
+          peer.pointerToolType = tools;
+          peer.pointerCount = count;
+          peer.x = xs[0];
+          peer.y = ys[0];
+          peer.rawX = xs[0];
+          peer.rawY = ys[0];
+          peer.metaState = toInt(metaState);
+          peer.buttonState = toInt(buttonState);
+          peer.xPrecision = Number(xPrecision) || 1;
+          peer.yPrecision = Number(yPrecision) || 1;
+          peer.deviceId = toInt(deviceId);
+          peer.edgeFlags = toInt(edgeFlags);
+          peer.source = toInt(source);
+          peer.flags = toInt(flags);
+          peer.classification = toInt(classification);
+          return object;
+        },
+        'obtain(JJIFFFFIFFIIII)Landroid/view/MotionEvent;': (_self, [
+          downTime, eventTime, action, x, y, pressure, size, metaState, xPrecision, yPrecision,
+          deviceId, edgeFlags, source, flags,
+        ], vm) => {
+          const object = createMotionEventObject(vm, {
+            downTime: Number(downTime),
+            eventTime: Number(eventTime),
+            action: Number(action),
+            x: Number(x),
+            y: Number(y),
+            edgeFlags: Number(edgeFlags),
+            source: Number(source),
+          });
+          const peer = motionEventState(object.$peer);
+          peer.pressure = Number(pressure) || 0;
+          peer.pointerPressure = [Number(pressure) || 0];
+          peer.size = Number(size) || 0;
+          peer.pointerSize = [Number(size) || 0];
+          peer.metaState = toInt(metaState);
+          peer.xPrecision = Number(xPrecision) || 1;
+          peer.yPrecision = Number(yPrecision) || 1;
+          peer.deviceId = toInt(deviceId);
+          peer.flags = toInt(flags);
+          return object;
+        },
+        'buttonStateToString(I)Ljava/lang/String;': (_self, [buttonState]) => {
+          const value = toInt(buttonState);
+          if (!value) return '0x0';
+          const names = MOTION_BUTTON_NAMES.filter(([bit]) => (value & bit) !== 0).map(([, name]) => name);
+          return names.length ? names.join('|') : `0x${(value >>> 0).toString(16)}`;
+        },
+        'classificationToString(I)Ljava/lang/String;': (_self, [classification]) =>
+          MOTION_CLASSIFICATION_NAMES[toInt(classification)] ?? 'UNKNOWN',
+        'toolTypeToString(I)Ljava/lang/String;': (_self, [toolType]) =>
+          MOTION_TOOL_TYPE_NAMES[toInt(toolType)] ?? 'UNKNOWN',
+        'createRotateMatrix(III)Landroid/graphics/Matrix;': (_self, [degrees, pivotX, pivotY], vm) => {
+          const angle = (Number(degrees) || 0) * Math.PI / 180;
+          const cos = Math.cos(angle);
+          const sin = Math.sin(angle);
+          const px = Number(pivotX) || 0;
+          const py = Number(pivotY) || 0;
+          return matrixObject(vm, [
+            cos, sin, -sin, cos,
+            px - cos * px + sin * py,
+            py - sin * px - cos * py,
+          ]);
+        },
+        'createFromParcelBody(Landroid/os/Parcel;)Landroid/view/MotionEvent;': (_self, [parcel], vm) => {
+          const peer = parcel?.$peer ?? parcel;
+          const stored = peer?.$motionEvent;
+          if (!stored) return createMotionEventObject(vm, {});
+          return copyMotionEventObject(vm, motionEventState({ ...stored }));
         },
         'actionToString(I)Ljava/lang/String;': (_self, [action]) => {
           const names = ['ACTION_DOWN', 'ACTION_UP', 'ACTION_MOVE', 'ACTION_CANCEL', 'ACTION_OUTSIDE', 'ACTION_POINTER_DOWN', 'ACTION_POINTER_UP', 'ACTION_HOVER_MOVE', 'ACTION_SCROLL'];

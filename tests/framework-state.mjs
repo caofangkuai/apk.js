@@ -2080,4 +2080,135 @@ stat(AMgr, 'createSystemAssetsInZygoteLocked(ZLjava/lang/String;)V', [true, '/sy
 assert.equal(vm.$systemAssetsCreated.path, '/system/framework/framework-res.apk');
 }
 
+/* 35. MotionEvent：拷贝 / 变换 / 分割 / 批量与 Parcel 往返 */
+{
+const ME = 'Landroid/view/MotionEvent;';
+const makeEvent = (downTime, eventTime, action, x, y, edgeFlags = 0) =>
+  stat(ME, 'obtain(JJIFFI)Landroid/view/MotionEvent;', [downTime, eventTime, action, x, y, edgeFlags]);
+const event = makeEvent(100, 200, 0, 10, 20, 3);
+const eventPeer = event.$peer;
+assert.equal(call(ME, 'getId()I', eventPeer), 0);
+
+// copy 独立于原事件
+const copiedEvent = call(ME, 'copy()Landroid/view/MotionEvent;', eventPeer);
+assert.ok(copiedEvent !== event && copiedEvent.$peer !== eventPeer);
+call(ME, 'setLocation(FF)V', copiedEvent.$peer, [1, 2]);
+assert.equal(eventPeer.x, 10);
+
+// scale / display / touch 判定 / 标志位
+call(ME, 'scale(F)V', eventPeer, [2]);
+assert.equal(eventPeer.x, 20);
+assert.equal(eventPeer.rawX, 20);
+assert.equal(eventPeer.pointerXs[0], 20);
+call(ME, 'setDisplayId(I)V', eventPeer, [3]);
+assert.equal(call(ME, 'getDisplayId()I', eventPeer), 3);
+assert.equal(call(ME, 'isTouchEvent()Z', eventPeer), true);
+const hoverEvent = makeEvent(0, 0, 7, 0, 0);
+assert.equal(call(ME, 'isTouchEvent()Z', hoverEvent.$peer), false);
+hoverEvent.$peer.source = 0x1000;
+assert.equal(call(ME, 'isTouchEvent()Z', hoverEvent.$peer), true);
+call(ME, 'setTainted(Z)V', eventPeer, [true]);
+assert.equal(call(ME, 'isTainted()Z', eventPeer), true);
+call(ME, 'setTargetAccessibilityFocus(Z)V', eventPeer, [true]);
+assert.equal(call(ME, 'isTargetAccessibilityFocus()Z', eventPeer), true);
+call(ME, 'setHoverExitPending(Z)V', eventPeer, [true]);
+assert.equal(call(ME, 'isHoverExitPending()Z', eventPeer), true);
+
+// 时间 / 按键 / 光标 / 历史
+call(ME, 'setDownTime(J)V', eventPeer, [500]);
+assert.equal(call(ME, 'getDownTime()J', eventPeer), 500n);
+assert.equal(call(ME, 'getEventTimeNano()J', eventPeer), 200000000n);
+call(ME, 'setButtonState(I)V', eventPeer, [1]);
+assert.equal(call(ME, 'getButtonState()I', eventPeer), 1);
+call(ME, 'setActionButton(I)V', eventPeer, [2]);
+assert.equal(call(ME, 'getActionButton()I', eventPeer), 2);
+assert.equal(call(ME, 'getXCursorPosition()F', eventPeer), 20);
+assert.equal(call(ME, 'getYCursorPosition()F', eventPeer), 40);
+eventPeer.history.push({ eventTime: 150 });
+assert.equal(call(ME, 'getHistoricalEventTimeNano(I)J', eventPeer, [0]), 150000000n);
+
+// Matrix 变换
+const rotateMatrix = stat(ME, 'createRotateMatrix(III)Landroid/graphics/Matrix;', [90, 0, 0]);
+const unitEvent = makeEvent(0, 0, 0, 10, 0);
+call(ME, 'applyTransform(Landroid/graphics/Matrix;)V', unitEvent.$peer, [rotateMatrix]);
+assert.ok(Math.abs(unitEvent.$peer.x) < 1e-9);
+assert.ok(Math.abs(unitEvent.$peer.y - 10) < 1e-9);
+assert.ok(Math.abs(unitEvent.$peer.rawY - 10) < 1e-9);
+
+// addBatch 合并指针
+const baseEvent = makeEvent(0, 0, 0, 1, 1);
+const extraEvent = makeEvent(0, 0, 0, 2, 2);
+extraEvent.$peer.pointerIds = [5];
+extraEvent.$peer.pointerXs = [7];
+extraEvent.$peer.pointerYs = [8];
+extraEvent.$peer.pointerCount = 1;
+assert.equal(call(ME, 'addBatch(Landroid/view/MotionEvent;)Z', baseEvent.$peer, [extraEvent]), true);
+assert.equal(call(ME, 'getPointerCount()I', baseEvent.$peer), 2);
+assert.equal(baseEvent.$peer.pointerIds[1], 5);
+
+// 边界判断与无历史裁剪
+const insideEvent = makeEvent(0, 0, 0, 50, 50);
+assert.equal(call(ME, 'isWithinBoundsNoHistory(FFFF)Z', insideEvent.$peer, [0, 0, 100, 100]), true);
+const outsideEvent = makeEvent(0, 0, 0, 150, 150);
+assert.equal(call(ME, 'isWithinBoundsNoHistory(FFFF)Z', outsideEvent.$peer, [0, 0, 100, 100]), false);
+const clampedEvent = call(ME, 'clampNoHistory(FFFF)Landroid/view/MotionEvent;', outsideEvent.$peer, [0, 0, 100, 100]);
+assert.equal(clampedEvent.$peer.x, 100);
+assert.equal(clampedEvent.$peer.y, 100);
+assert.ok(call(ME, 'clampNoHistory(FFFF)Landroid/view/MotionEvent;', insideEvent.$peer, [0, 0, 100, 100])
+  === insideEvent);
+
+// pointer id 位图与 split / cancel
+const multiEvent = makeEvent(0, 0, 0, 1, 1);
+multiEvent.$peer.pointerIds = [2, 7];
+multiEvent.$peer.pointerXs = [3, 4];
+multiEvent.$peer.pointerYs = [5, 6];
+multiEvent.$peer.pointerCount = 2;
+assert.equal(call(ME, 'getPointerIdBits()I', multiEvent.$peer), (1 << 2) | (1 << 7));
+const splitEvent = call(ME, 'split(I)Landroid/view/MotionEvent;', multiEvent.$peer, [1 << 7]);
+assert.equal(splitEvent.$peer.pointerIds.length, 1);
+assert.equal(splitEvent.$peer.pointerIds[0], 7);
+assert.equal(splitEvent.$peer.x, 4);
+assert.equal(call(ME, 'split(I)Landroid/view/MotionEvent;', multiEvent.$peer, [1 << 3]), null);
+call(ME, 'cancel()V', multiEvent.$peer);
+assert.equal(call(ME, 'getAction()I', multiEvent.$peer), 3);
+
+// 静态字符串
+assert.equal(stat(ME, 'buttonStateToString(I)Ljava/lang/String;', [1]), 'BUTTON_PRIMARY');
+assert.equal(stat(ME, 'buttonStateToString(I)Ljava/lang/String;', [0]), '0x0');
+assert.equal(stat(ME, 'classificationToString(I)Ljava/lang/String;', [2]), 'BUTTON');
+assert.equal(stat(ME, 'classificationToString(I)Ljava/lang/String;', [9]), 'UNKNOWN');
+assert.equal(stat(ME, 'toolTypeToString(I)Ljava/lang/String;', [2]), 'STYLUS');
+assert.equal(stat(ME, 'toolTypeToString(I)Ljava/lang/String;', [99]), 'UNKNOWN');
+
+// Parcel 往返
+const motionParcel = vm.allocateRawObject('Landroid/os/Parcel;');
+motionParcel.$peer = { vm };
+call(ME, 'writeToParcel(Landroid/os/Parcel;I)V', eventPeer, [motionParcel]);
+const restoredEvent = stat(ME, 'createFromParcelBody(Landroid/os/Parcel;)Landroid/view/MotionEvent;', [motionParcel]);
+assert.equal(restoredEvent.$peer.x, 20);
+assert.equal(restoredEvent.$peer.downTime, 500);
+
+// 两个隐藏 obtain 重载
+const coords = vm.newArray('[Landroid/view/MotionEvent$PointerCoords;', 2, [
+  { $peer: { x: 10, y: 20, pressure: 0.5, size: 0.25 } },
+  { $peer: { x: 30, y: 40 } },
+]);
+const properties = vm.newArray('[Landroid/view/MotionEvent$PointerProperties;', 2, [
+  { $peer: { id: 3, toolType: 2 } },
+  { $peer: { id: 4 } },
+]);
+const multiObtained = stat(ME,
+  'obtain(JJII[Landroid/view/MotionEvent$PointerProperties;[Landroid/view/MotionEvent$PointerCoords;IIFFIIIII)Landroid/view/MotionEvent;',
+  [0, 0, 0, 2, properties, coords, 0, 0, 1, 1, 0, 0, 0x1000, 0, 0]);
+assert.equal(multiObtained.$peer.pointerCount, 2);
+assert.equal(multiObtained.$peer.pointerIds[0], 3);
+assert.equal(multiObtained.$peer.x, 10);
+assert.equal(multiObtained.$peer.source, 0x1000);
+const flatObtained = stat(ME, 'obtain(JJIFFFFIFFIIII)Landroid/view/MotionEvent;',
+  [0, 0, 0, 5, 6, 0.5, 0.25, 0, 1, 1, 0, 0, 0x1000, 0]);
+assert.equal(flatObtained.$peer.x, 5);
+assert.equal(flatObtained.$peer.pressure, 0.5);
+assert.equal(flatObtained.$peer.flags, 0);
+}
+
 console.log('framework state OK');

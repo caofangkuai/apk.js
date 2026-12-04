@@ -164,6 +164,7 @@ export function createMotionEventObject(vm, init = {}) {
     pointerCount: Number(init.pointerCount) || 1,
     axisValues: init.axisValues && typeof init.axisValues === 'object' ? init.axisValues : null,
   };
+  object.$peer.object = object;
   return object;
 }
 
