@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十二轮 AccessibilityManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager；本轮 AccessibilityManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11183 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10754/12733，缺失 1979（`--json=/tmp/sdk6.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：按缺口排名继续 `AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent/Activity/LocationManager/AccessibilityManager 均已 0 缺失，无需再补。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十三轮 AssetManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager；本轮 AssetManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11217 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10788/12733，缺失 1945（`--json=/tmp/sdk7.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：按缺口排名继续 `MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent/Activity/LocationManager/AccessibilityManager/AssetManager 均已 0 缺失，无需再补。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=800` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,21 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-04 第三十三轮：AssetManager 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.content.res.AssetManager`（34），已 0 缺失：
+
+1. **惰性状态**：新增 `assetManagerState`，维护路径 cookie（`$apkPaths`）、ApkAssets、Loaders、Locale、Overlayable 映射、包 id 映射、资源解析日志与新鲜度；`resolveAssetManager` 在宿主 manager 上懒加载这些字段。
+2. **流与非资产流**：`open(String,I)`、`openNonAsset(String)`、`openNonAsset(String,I)`、`openNonAsset(I,String)`、`openNonAsset(I,String,I)` 共用 `assetBytes` 读取真实字节；不存在时按 AOSP 抛 `FileNotFoundException`；`openFd`、`openNonAssetFd` 两个重载返回携带 path/length/bytes 的 `AssetFileDescriptor`。
+3. **XML 解析**：`openXmlResourceParser(String)` 与 `(I,String)` 用 `parseBinaryXml` 解析资产中的二进制 XML，再包装成 `XmlPullParser`；解析失败回退为空根节点而不是抛错。
+4. **路径 cookie**：`addAssetPath`、`addAssetPathAsSharedLibrary`、`addOverlayPath` 去重回填 cookie；`getApkPaths`、`findCookieForPath` 读同一数组；`setApkAssets`/`getApkAssets` 维护 ApkAssets 数组；`getLoaders` 返回真实 Loader 列表。
+5. **Locale/配置**：`getLocales`、`getNonSystemLocales` 优先返回 `setConfiguration` 写入的 locale，否则回退到宿主 `Resources._config.locale`；`setConfiguration(IIString;…15I)` 保存 mcc/mnc/locale 与全部整数位。
+6. **包与 Overlayable**：`getAssignedPackageIdentifiers()` 与 `(ZZ)` 返回带 `0x7f→包名` 的 `SparseArray`；`getOverlayableMap` 返回真实 `HashMap`，`getOverlayablesToString` 输出 `name=policy` 串。
+7. **日志/状态**：`setResourceResolutionLoggingEnabled`、`getLastResourceResolution`、`containsAllocatedTable`（回退到 `mgr.apk.resourceTable`）、`finalize`、`isUpToDate`、`close` 全部落真实字段。
+8. **静态接口**：`getGlobalAssetCount` 统计宿主 assets 数量，`getAssetAllocations` 汇总字节数，`getGlobalAssetManagerCount`、`getSystem`（VM 级单例 AssetManager）、`createSystemAssetsInZygoteLocked` 记录挂载状态。
+9. **回归**：`tests/framework-state.mjs` 新增第 34 段，用带 `readBytes/list` 的宿主 manager 驱动全部流、FD、XML、cookie、配置、SparseArray、Overlayable 与静态接口；`docs:coverage`（483 类 / 11217 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+10. **覆盖率**：`check-sdk` 缺失 1979 → 1945（AssetManager 0 缺失），方法覆盖 10754/12733 → 10788/12733。
 
 ### 本轮已完成（2026-12-04 第三十二轮：AccessibilityManager 隐藏 API）
 

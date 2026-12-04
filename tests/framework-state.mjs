@@ -1967,4 +1967,117 @@ call(AM, '<init>(Landroid/content/Context;Landroid/os/Handler;Landroid/view/acce
 assert.equal(amCtor2.automatic, true);
 }
 
+/* 34. AssetManager：路径 cookie、ApkAssets、资源日志与 XML / FD 流 */
+{
+const AMgr = 'Landroid/content/res/AssetManager;';
+const assetHost = {
+  assets: new Map([
+    ['hello.txt', { bytes: new Uint8Array([104, 105]) }],
+    ['res/xml/config.xml', { bytes: new Uint8Array([3, 0, 8, 0]) }],
+  ]),
+  readBytes(path) {
+    const entry = this.assets.get(path);
+    if (!entry) throw new Error('missing');
+    return entry.bytes;
+  },
+  list(path = '') {
+    const prefix = String(path).replace(/^\/+|\/+$/g, '');
+    return [...this.assets.keys()]
+      .filter((key) => key.startsWith(prefix))
+      .map((key) => key.slice(prefix.length).replace(/^\//, ''));
+  },
+};
+
+// 普通 / non-asset 流都读取真实字节
+const assetStream = call(AMgr, 'open(Ljava/lang/String;I)Ljava/io/InputStream;', assetHost, ['hello.txt', 1]);
+assert.equal(assetStream.data[0], 104);
+assert.equal(call(AMgr, 'open(Ljava/lang/String;)Ljava/io/InputStream;', assetHost, ['hello.txt']).data[1], 105);
+for (const key of [
+  'openNonAsset(Ljava/lang/String;)Ljava/io/InputStream;',
+  'openNonAsset(Ljava/lang/String;I)Ljava/io/InputStream;',
+  'openNonAsset(ILjava/lang/String;)Ljava/io/InputStream;',
+  'openNonAsset(ILjava/lang/String;I)Ljava/io/InputStream;',
+]) {
+  const stream = call(AMgr, key, assetHost, key.includes('ILjava') ? [0, 'hello.txt', 1] : key.includes('Ljava/lang/String;I')
+    ? ['hello.txt', 1] : ['hello.txt']);
+  assert.equal(stream.data[0], 104);
+}
+assert.deepEqual(Array.from(call(AMgr, 'list(Ljava/lang/String;)[Ljava/lang/String;', assetHost, [''])),
+  ['hello.txt', 'res/xml/config.xml']);
+
+// AssetFileDescriptor 带真实长度；XML 解析失败时回退空根
+const assetFd = call(AMgr, 'openNonAssetFd(Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;',
+  assetHost, ['hello.txt']);
+assert.equal(assetFd.$peer.length, 2);
+assert.equal(assetFd.$peer.path, 'hello.txt');
+assert.equal(call(AMgr, 'openNonAssetFd(ILjava/lang/String;)Landroid/content/res/AssetFileDescriptor;',
+  assetHost, [0, 'hello.txt']).$peer.length, 2);
+assert.equal(call(AMgr, 'openFd(Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;',
+  assetHost, ['hello.txt']).$peer.length, 2);
+const xmlParser = call(AMgr, 'openXmlResourceParser(Ljava/lang/String;)Landroid/content/res/XmlResourceParser;',
+  assetHost, ['res/xml/config.xml']);
+assert.ok(xmlParser.$parserState);
+assert.ok(call(AMgr, 'openXmlResourceParser(ILjava/lang/String;)Landroid/content/res/XmlResourceParser;',
+  assetHost, [0, 'res/xml/config.xml']).$parserState);
+assert.throws(() => call(AMgr, 'openNonAsset(Ljava/lang/String;)Ljava/io/InputStream;', assetHost, ['nope.txt']),
+  /missing/);
+
+// 路径 cookie 与 ApkAssets
+assert.equal(call(AMgr, 'addAssetPath(Ljava/lang/String;)I', assetHost, ['/data/app/base.apk']), 0);
+assert.equal(call(AMgr, 'addAssetPath(Ljava/lang/String;)I', assetHost, ['/data/app/base.apk']), 0);
+assert.equal(call(AMgr, 'addAssetPathAsSharedLibrary(Ljava/lang/String;)I', assetHost, ['/data/app/lib.apk']), 1);
+assert.equal(call(AMgr, 'addOverlayPath(Ljava/lang/String;)I', assetHost, ['/data/app/overlay.apk']), 2);
+assert.deepEqual(Array.from(call(AMgr, 'getApkPaths()[Ljava/lang/String;', assetHost).$data),
+  ['/data/app/base.apk', '/data/app/lib.apk', '/data/app/overlay.apk']);
+assert.equal(call(AMgr, 'findCookieForPath(Ljava/lang/String;)I', assetHost, ['/data/app/lib.apk']), 1);
+assert.equal(call(AMgr, 'findCookieForPath(Ljava/lang/String;)I', assetHost, ['/nope.apk']), -1);
+const apkAssets = [{ $peer: { name: 'base' } }];
+call(AMgr, 'setApkAssets([Landroid/content/res/ApkAssets;Z)V', assetHost,
+  [vm.newArray('[Landroid/content/res/ApkAssets;', 1, apkAssets), true]);
+assert.ok(call(AMgr, 'getApkAssets()[Landroid/content/res/ApkAssets;', assetHost).$data[0] === apkAssets[0]);
+assert.deepEqual(call(AMgr, 'getLoaders()Ljava/util/List;', assetHost).$peer.items, ['assets']);
+
+// Locale / 配置 / 包 id / Overlayable / 解析日志
+call(AMgr, 'setConfiguration(IILjava/lang/String;IIIIIIIIIIIIIII)V', assetHost,
+  [310, 260, 'zh-CN', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+assert.deepEqual(Array.from(call(AMgr, 'getLocales()[Ljava/lang/String;', assetHost).$data), ['zh-CN']);
+assert.deepEqual(Array.from(call(AMgr, 'getNonSystemLocales()[Ljava/lang/String;', assetHost).$data), ['zh-CN']);
+assert.equal(assetHost.$configuration.values.length, 15);
+assetHost.$assignedPackages = new Map([[0x7f, 'com.example']]);
+const assigned = call(AMgr, 'getAssignedPackageIdentifiers()Landroid/util/SparseArray;', assetHost);
+assert.equal(assigned.$peer.entries.get(0x7f), 'com.example');
+assert.equal(call(AMgr, 'getAssignedPackageIdentifiers(ZZ)Landroid/util/SparseArray;', assetHost, [true, false])
+  .$peer.entries.get(0x7f), 'com.example');
+assetHost.$overlayableMap = new Map([['com.example', new Map([['btn', 'public']])]]);
+assert.equal(call(AMgr, 'getOverlayableMap(Ljava/lang/String;)Ljava/util/Map;', assetHost, ['com.example'])
+  .$peer.map.get('btn'), 'public');
+assert.equal(call(AMgr, 'getOverlayablesToString(Ljava/lang/String;)Ljava/lang/String;', assetHost, ['com.example']),
+  'btn=public');
+assert.equal(call(AMgr, 'getOverlayablesToString(Ljava/lang/String;)Ljava/lang/String;', assetHost, ['other']), '');
+call(AMgr, 'setResourceResolutionLoggingEnabled(Z)V', assetHost, [true]);
+assert.equal(assetHost.$resourceResolutionLogging, true);
+assert.equal(call(AMgr, 'getLastResourceResolution()Ljava/lang/String;', assetHost), null);
+assetHost.$lastResourceResolution = '0x7f010001 -> @color/x';
+assert.equal(call(AMgr, 'getLastResourceResolution()Ljava/lang/String;', assetHost), '0x7f010001 -> @color/x');
+
+// 表分配 / finalize / 新鲜度 / 关闭
+assert.equal(call(AMgr, 'containsAllocatedTable()Z', assetHost), false);
+assetHost.$containsAllocatedTable = true;
+assert.equal(call(AMgr, 'containsAllocatedTable()Z', assetHost), true);
+assert.equal(call(AMgr, 'isUpToDate()Z', assetHost), true);
+call(AMgr, 'finalize()V', assetHost);
+assert.equal(assetHost.$finalized, true);
+call(AMgr, 'close()V', assetHost);
+assert.equal(assetHost.$closed, true);
+
+// 静态接口
+assert.equal(typeof stat(AMgr, 'getGlobalAssetCount()I'), 'number');
+assert.equal(typeof stat(AMgr, 'getAssetAllocations()Ljava/lang/String;'), 'string');
+assert.equal(typeof stat(AMgr, 'getGlobalAssetManagerCount()I'), 'number');
+const systemAssets = stat(AMgr, 'getSystem()Landroid/content/res/AssetManager;');
+assert.ok(systemAssets === stat(AMgr, 'getSystem()Landroid/content/res/AssetManager;'));
+stat(AMgr, 'createSystemAssetsInZygoteLocked(ZLjava/lang/String;)V', [true, '/system/framework/framework-res.apk']);
+assert.equal(vm.$systemAssetsCreated.path, '/system/framework/framework-res.apk');
+}
+
 console.log('framework state OK');

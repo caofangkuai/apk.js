@@ -10,7 +10,7 @@ import {
   layoutParamsDescriptorFor,
 } from './layout-inflater.js';
 import { Resources, convertDimension, parseColorString } from './resources.js';
-import { ATTR_IDS } from '../res/axml.js';
+import { ATTR_IDS, parseBinaryXml } from '../res/axml.js';
 import { Handler, Looper, Message, MessageQueue } from './os.js';
 import { Toast } from './toast.js';
 import { installSensorSources, readSensorValues } from './sensors.js';
@@ -1684,6 +1684,61 @@ function accessibilityManagerState(manager) {
   if (typeof manager.$accessibilityButtonVisible !== 'boolean') manager.$accessibilityButtonVisible = false;
   if (typeof manager.$nextInteractionConnectionId !== 'number') manager.$nextInteractionConnectionId = 0;
   return manager;
+}
+
+/** AssetManager 宿主状态：路径 cookie、ApkAssets、资源解析日志与包 id 映射。 */
+function assetManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return manager;
+  if (!Array.isArray(manager.$apkPaths)) manager.$apkPaths = [];
+  if (!Array.isArray(manager.$apkAssets)) manager.$apkAssets = [];
+  if (!Array.isArray(manager.$loaders)) manager.$loaders = ['assets'];
+  if (!Array.isArray(manager.$locales)) manager.$locales = [];
+  if (!(manager.$overlayableMap instanceof Map)) manager.$overlayableMap = new Map();
+  if (!(manager.$assignedPackages instanceof Map)) manager.$assignedPackages = new Map();
+  if (typeof manager.$resourceResolutionLogging !== 'boolean') manager.$resourceResolutionLogging = false;
+  if (typeof manager.$lastResourceResolution !== 'string') manager.$lastResourceResolution = '';
+  if (typeof manager.$upToDate !== 'boolean') manager.$upToDate = true;
+  return manager;
+}
+
+/** 读取 AssetManager 中的原始字节；失败时抛 Java FileNotFoundException 并返回 null。 */
+function assetBytes(vm, manager, path) {
+  const name = jsString(path);
+  try {
+    return manager.readBytes(name);
+  } catch (e) {
+    vm.throwException('Ljava/io/FileNotFoundException;', `${name}: ${e?.message || e}`);
+    return null;
+  }
+}
+
+/** 构造 AssetFileDescriptor（startOffset=0，length=实际字节数）。 */
+function assetFileDescriptorObject(vm, path, bytes) {
+  const object = vm.allocateRawObject('Landroid/content/res/AssetFileDescriptor;');
+  object.$peer = {
+    vm,
+    path: String(jsString(path) ?? ''),
+    startOffset: 0,
+    length: bytes?.length ?? 0,
+    bytes: bytes ?? null,
+  };
+  return object;
+}
+
+/** 把 asset 中的二进制 XML 解成 XmlResourceParser；解析失败时回退为空根节点。 */
+function assetXmlParserObject(vm, bytes) {
+  try {
+    return makeXmlParserPeer(vm, { root: parseBinaryXml(bytes) });
+  } catch (_) {
+    return makeXmlParserPeer(vm, { root: { type: 'element', name: 'xml', attrs: {}, children: [] } });
+  }
+}
+
+/** 构造 Android SparseArray（peer.entries 为 int→value 的 Map）。 */
+function sparseArrayObject(vm, entries) {
+  const object = vm.allocateRawObject('Landroid/util/SparseArray;');
+  object.$peer = { vm, entries: new Map(entries ?? []) };
+  return object;
 }
 
 /** 记录 GNSS 类回调，返回是否首次注册。 */
@@ -23787,23 +23842,196 @@ function vmShowChild(self, index) {
       super: 'Ljava/lang/Object;',
       methods: {
         'open(Ljava/lang/String;)Ljava/io/InputStream;': (self, [path], vm) => {
-          const mgr = resolveAssetManager(self, vm);
-          const name = jsString(path);
-          let bytes;
-          try {
-            bytes = mgr.readBytes(name);
-          } catch (e) {
-            vm.throwException('Ljava/io/FileNotFoundException;', `${name}: ${e?.message || e}`);
-            return null;
-          }
-          return makeAssetStream(vm, bytes);
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? makeAssetStream(vm, bytes) : null;
+        },
+        'open(Ljava/lang/String;I)Ljava/io/InputStream;': (self, [path], vm) => {
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? makeAssetStream(vm, bytes) : null;
+        },
+        'openNonAsset(Ljava/lang/String;)Ljava/io/InputStream;': (self, [path], vm) => {
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? makeAssetStream(vm, bytes) : null;
+        },
+        'openNonAsset(Ljava/lang/String;I)Ljava/io/InputStream;': (self, [path], vm) => {
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? makeAssetStream(vm, bytes) : null;
+        },
+        'openNonAsset(ILjava/lang/String;)Ljava/io/InputStream;': (self, [, path], vm) => {
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? makeAssetStream(vm, bytes) : null;
+        },
+        'openNonAsset(ILjava/lang/String;I)Ljava/io/InputStream;': (self, [, path], vm) => {
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? makeAssetStream(vm, bytes) : null;
+        },
+        'openNonAssetFd(Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;': (self, [path], vm) => {
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? assetFileDescriptorObject(vm, path, bytes) : null;
+        },
+        'openNonAssetFd(ILjava/lang/String;)Landroid/content/res/AssetFileDescriptor;': (self, [, path], vm) => {
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? assetFileDescriptorObject(vm, path, bytes) : null;
+        },
+        'openXmlResourceParser(Ljava/lang/String;)Landroid/content/res/XmlResourceParser;': (self, [path], vm) => {
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? assetXmlParserObject(vm, bytes) : null;
+        },
+        'openXmlResourceParser(ILjava/lang/String;)Landroid/content/res/XmlResourceParser;': (self, [, path], vm) => {
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? assetXmlParserObject(vm, bytes) : null;
         },
         'list(Ljava/lang/String;)[Ljava/lang/String;': (self, [path], vm) => {
           const mgr = resolveAssetManager(self, vm);
           return mgr ? mgr.list(jsString(path)) : [];
         },
-        'openFd(Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;': () => null,
-        'close()V': () => undefined,
+        'openFd(Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;': (self, [path], vm) => {
+          const bytes = assetBytes(vm, resolveAssetManager(self, vm), path);
+          return bytes ? assetFileDescriptorObject(vm, path, bytes) : null;
+        },
+        'close()V': (self, _args, vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          state.$closed = true;
+        },
+        'addAssetPath(Ljava/lang/String;)I': (self, [path], vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const value = jsString(path) ?? '';
+          const cookie = state.$apkPaths.indexOf(value);
+          if (cookie >= 0) return cookie;
+          state.$apkPaths.push(value);
+          return state.$apkPaths.length - 1;
+        },
+        'addAssetPathAsSharedLibrary(Ljava/lang/String;)I': (self, [path], vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const value = jsString(path) ?? '';
+          const cookie = state.$apkPaths.indexOf(value);
+          if (cookie >= 0) return cookie;
+          state.$apkPaths.push(value);
+          return state.$apkPaths.length - 1;
+        },
+        'addOverlayPath(Ljava/lang/String;)I': (self, [path], vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const value = jsString(path) ?? '';
+          const cookie = state.$apkPaths.indexOf(value);
+          if (cookie >= 0) return cookie;
+          state.$apkPaths.push(value);
+          return state.$apkPaths.length - 1;
+        },
+        'getApkPaths()[Ljava/lang/String;': (self, _args, vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          return vm.newArray('[Ljava/lang/String;', state.$apkPaths.length, [...state.$apkPaths]);
+        },
+        'getApkAssets()[Landroid/content/res/ApkAssets;': (self, _args, vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          return vm.newArray('[Landroid/content/res/ApkAssets;', state.$apkAssets.length, [...state.$apkAssets]);
+        },
+        'setApkAssets([Landroid/content/res/ApkAssets;Z)V': (self, [assets], vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          state.$apkAssets = Array.isArray(assets?.$data) ? [...assets.$data] : [];
+        },
+        'getLoaders()Ljava/util/List;': (self, _args, vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          return listOfStrings(vm, [...state.$loaders]);
+        },
+        'getLocales()[Ljava/lang/String;': (self, _args, vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const locales = state.$locales.length
+            ? state.$locales
+            : (vm.resources?._config?.locale ? [vm.resources._config.locale] : []);
+          return vm.newArray('[Ljava/lang/String;', locales.length, locales.map((item) => String(item)));
+        },
+        'getNonSystemLocales()[Ljava/lang/String;': (self, _args, vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const locales = state.$locales.length
+            ? state.$locales
+            : (vm.resources?._config?.locale ? [vm.resources._config.locale] : []);
+          return vm.newArray('[Ljava/lang/String;', locales.length, locales.map((item) => String(item)));
+        },
+        'setConfiguration(IILjava/lang/String;IIIIIIIIIIIIIII)V': (self, [mcc, mnc, locale, ...rest], vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const language = jsString(locale);
+          state.$configuration = {
+            mcc: mcc | 0,
+            mnc: mnc | 0,
+            locale: language ?? null,
+            values: rest.map((value) => Number(value) || 0),
+          };
+          if (language) state.$locales = [language];
+        },
+        'getAssignedPackageIdentifiers()Landroid/util/SparseArray;': (self, _args, vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const entries = new Map(state.$assignedPackages);
+          if (!entries.size && vm.packageName) entries.set(0x7f, vm.packageName);
+          return sparseArrayObject(vm, entries);
+        },
+        'getAssignedPackageIdentifiers(ZZ)Landroid/util/SparseArray;': (self, [_includeOverlays, _includeLoaders], vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const entries = new Map(state.$assignedPackages);
+          if (!entries.size && vm.packageName) entries.set(0x7f, vm.packageName);
+          return sparseArrayObject(vm, entries);
+        },
+        'getOverlayableMap(Ljava/lang/String;)Ljava/util/Map;': (self, [packageName], vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const entries = state.$overlayableMap.get(jsString(packageName)) ?? new Map();
+          const object = vm.allocateRawObject('Ljava/util/HashMap;');
+          object.$peer = { vm, map: new Map(entries) };
+          return object;
+        },
+        'getOverlayablesToString(Ljava/lang/String;)Ljava/lang/String;': (self, [packageName], vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const entries = state.$overlayableMap.get(jsString(packageName));
+          if (!entries) return '';
+          return [...entries].map(([name, policy]) => `${name}=${policy}`).join(',');
+        },
+        'setResourceResolutionLoggingEnabled(Z)V': (self, [enabled], vm) => {
+          assetManagerState(resolveAssetManager(self, vm) ?? self).$resourceResolutionLogging = !!enabled;
+        },
+        'getLastResourceResolution()Ljava/lang/String;': (self, _args, vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          return state.$lastResourceResolution || null;
+        },
+        'containsAllocatedTable()Z': (self, _args, vm) => {
+          const mgr = resolveAssetManager(self, vm);
+          const state = assetManagerState(mgr ?? self);
+          return !!(state.$containsAllocatedTable ?? mgr?.apk?.resourceTable);
+        },
+        'finalize()V': (self, _args, vm) => {
+          assetManagerState(resolveAssetManager(self, vm) ?? self).$finalized = true;
+        },
+        'isUpToDate()Z': (self, _args, vm) => {
+          return !!assetManagerState(resolveAssetManager(self, vm) ?? self).$upToDate;
+        },
+        'findCookieForPath(Ljava/lang/String;)I': (self, [path], vm) => {
+          const state = assetManagerState(resolveAssetManager(self, vm) ?? self);
+          const index = state.$apkPaths.indexOf(jsString(path) ?? '');
+          return index < 0 ? -1 : index;
+        },
+      },
+      staticMethods: {
+        'getGlobalAssetCount()I': (_self, _args, vm) => {
+          const mgr = vm.resources?.getAssets?.();
+          return mgr?.assets instanceof Map ? mgr.assets.size : 0;
+        },
+        'getAssetAllocations()Ljava/lang/String;': (_self, _args, vm) => {
+          const mgr = vm.resources?.getAssets?.();
+          if (!(mgr?.assets instanceof Map)) return '';
+          let bytes = 0;
+          for (const entry of mgr.assets.values()) bytes += entry?.bytes?.length ?? 0;
+          return `assets: ${mgr.assets.size}, bytes: ${bytes}`;
+        },
+        'getGlobalAssetManagerCount()I': (_self, _args, vm) => (vm.resources?.getAssets ? 1 : 0),
+        'getSystem()Landroid/content/res/AssetManager;': (_self, _args, vm) => {
+          if (!vm.$systemAssetManager) {
+            const host = vm.resources?.getAssets?.() ?? null;
+            const object = vm.allocateRawObject('Landroid/content/res/AssetManager;');
+            object.$peer = host ?? { vm };
+            vm.$systemAssetManager = object;
+          }
+          return vm.$systemAssetManager;
+        },
+        'createSystemAssetsInZygoteLocked(ZLjava/lang/String;)V': (_self, [mountSystem, path], vm) => {
+          vm.$systemAssetsCreated = { mountSystem: !!mountSystem, path: jsString(path) ?? null };
+        },
       },
     })
   );
