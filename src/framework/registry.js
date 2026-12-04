@@ -1514,6 +1514,40 @@ function clipMimeTypesOf(self) {
 }
 
 /** 把振动节奏转交给浏览器 Vibration API；0 表示取消。 */
+/** Vibrator 宿主状态：效果支持、常驻效果、监听器与振动开关心跳。 */
+function vibratorState(vibrator) {
+  if (!vibrator || typeof vibrator !== 'object') return vibrator;
+  if (vibrator.$vib && typeof vibrator.$vib === 'object') return vibrator.$vib;
+  vibrator.$vib = {
+    id: 0,
+    vibrating: false,
+    lastEffect: null,
+    lastPattern: null,
+    alwaysOnEffects: new Map(),
+    listeners: new Set(),
+    vibrationCount: 0,
+    cancelCount: 0,
+    intensities: { haptic: 2, notification: 2, ring: 2 },
+    supportedPrimitives: new Set([0, 1, 2, 3, 4, 5, 6, 7]),
+  };
+  return vibrator.$vib;
+}
+
+function vibrationEffectPeer(effect) {
+  return effect?.$peer ?? effect ?? null;
+}
+
+/** 从 VibrationEffect 提取真实的振动节奏（one-shot / waveform / prebaked）。 */
+function vibrationEffectPattern(effect) {
+  const peer = vibrationEffectPeer(effect);
+  if (!peer) return [0];
+  if (Array.isArray(peer.timings) && peer.timings.length) {
+    return expandVibrationPattern(peer.timings.map((value) => Number(value)), peer.repeat ?? -1);
+  }
+  if (Number.isFinite(peer.duration) && peer.duration > 0) return [Number(peer.duration)];
+  return [0];
+}
+
 function vibrateDevice(pattern) {
   const nav = typeof navigator !== 'undefined' ? navigator : null;
   if (!nav || typeof nav.vibrate !== 'function') return;
@@ -24503,20 +24537,163 @@ function telephonyResetState(manager) {
     nativeDef('Landroid/os/Vibrator;', {
       super: 'Ljava/lang/Object;',
       methods: {
+        '<init>(Landroid/content/Context;)V': (self) => { vibratorState(self); },
         'hasVibrator()Z': () => 1,
         'hasAmplitudeControl()Z': () => 1,
         'hasExternalVibrator()Z': () => 0,
-        'vibrate(J)V': (_self, [milliseconds]) => vibrateDevice([Number(milliseconds) | 0]),
-        'vibrate([JI)V': (_self, [pattern, repeat]) => {
+        'vibrate(J)V': (self, [milliseconds]) => {
+          const pattern = [Number(milliseconds) | 0];
+          vibrateDevice(pattern);
+          const state = vibratorState(self);
+          state.vibrating = pattern[0] > 0;
+          state.lastPattern = pattern;
+          state.vibrationCount += 1;
+        },
+        'vibrate([JI)V': (self, [pattern, repeat]) => {
           const timings = Array.from(pattern?.$data ?? []).map((v) => Number(BigInt.asIntN(64, BigInt(v))));
-          vibrateDevice(expandVibrationPattern(timings, repeat | 0));
+          const expanded = expandVibrationPattern(timings, repeat | 0);
+          vibrateDevice(expanded);
+          const state = vibratorState(self);
+          state.vibrating = timings.some((value) => value > 0);
+          state.lastPattern = expanded;
+          state.vibrationCount += 1;
         },
-        'vibrate(Landroid/os/VibrationEffect;)V': (_self, [effect]) => {
-          if (!effect) return;
-          if (effect.timings?.length) vibrateDevice(expandVibrationPattern(effect.timings, effect.repeat ?? -1));
-          else if (Number.isFinite(effect.duration) && effect.duration > 0) vibrateDevice([effect.duration]);
+        'vibrate(Landroid/os/VibrationEffect;)V': (self, [effect]) => {
+          const pattern = vibrationEffectPattern(effect);
+          vibrateDevice(pattern);
+          const state = vibratorState(self);
+          state.vibrating = pattern.some((value) => value > 0);
+          state.lastEffect = effect ?? null;
+          state.lastPattern = pattern;
+          state.vibrationCount += 1;
         },
-        'cancel()V': () => vibrateDevice([0]),
+        'vibrate(JLandroid/media/AudioAttributes;)V': (self, [milliseconds]) => {
+          const pattern = [Number(milliseconds) | 0];
+          vibrateDevice(pattern);
+          const state = vibratorState(self);
+          state.vibrating = pattern[0] > 0;
+          state.lastPattern = pattern;
+          state.vibrationCount += 1;
+        },
+        'vibrate([JILandroid/media/AudioAttributes;)V': (self, [pattern, repeat]) => {
+          const timings = Array.from(pattern?.$data ?? []).map((v) => Number(BigInt.asIntN(64, BigInt(v))));
+          const expanded = expandVibrationPattern(timings, repeat | 0);
+          vibrateDevice(expanded);
+          const state = vibratorState(self);
+          state.vibrating = timings.some((value) => value > 0);
+          state.lastPattern = expanded;
+          state.vibrationCount += 1;
+        },
+        'vibrate(Landroid/os/VibrationEffect;Landroid/media/AudioAttributes;)V': (self, [effect]) => {
+          const pattern = vibrationEffectPattern(effect);
+          vibrateDevice(pattern);
+          const state = vibratorState(self);
+          state.vibrating = pattern.some((value) => value > 0);
+          state.lastEffect = effect ?? null;
+          state.lastPattern = pattern;
+          state.vibrationCount += 1;
+        },
+        'vibrate(ILjava/lang/String;Landroid/os/VibrationEffect;Ljava/lang/String;Landroid/media/AudioAttributes;)V': (self, [_id, _tag, effect]) => {
+          const pattern = vibrationEffectPattern(effect);
+          vibrateDevice(pattern);
+          const state = vibratorState(self);
+          state.vibrating = pattern.some((value) => value > 0);
+          state.lastEffect = effect ?? null;
+          state.lastPattern = pattern;
+          state.vibrationCount += 1;
+        },
+        'vibrate(ILjava/lang/String;Landroid/os/VibrationEffect;Ljava/lang/String;Landroid/os/VibrationAttributes;)V': (self, [_id, _tag, effect]) => {
+          const pattern = vibrationEffectPattern(effect);
+          vibrateDevice(pattern);
+          const state = vibratorState(self);
+          state.vibrating = pattern.some((value) => value > 0);
+          state.lastEffect = effect ?? null;
+          state.lastPattern = pattern;
+          state.vibrationCount += 1;
+        },
+        'cancel()V': (self) => {
+          vibrateDevice([0]);
+          const state = vibratorState(self);
+          state.vibrating = false;
+          state.cancelCount += 1;
+        },
+        'cancel(I)V': (self) => {
+          vibrateDevice([0]);
+          const state = vibratorState(self);
+          state.vibrating = false;
+          state.cancelCount += 1;
+        },
+        'getInfo()Landroid/os/VibratorInfo;': (self, _args, vm) => {
+          const state = vibratorState(self);
+          const object = vm.allocateRawObject('Landroid/os/VibratorInfo;');
+          object.$peer = {
+            vm,
+            id: state.id | 0,
+            capabilities: ['ON_CALLBACK', 'AMPLITUDE_CONTROL', 'FREQUENCY_CONTROL'],
+          };
+          return object;
+        },
+        'getId()I': (self) => vibratorState(self).id | 0,
+        'getDefaultHapticFeedbackIntensity()I': (self) => vibratorState(self).intensities.haptic | 0,
+        'getDefaultNotificationVibrationIntensity()I': (self) => vibratorState(self).intensities.notification | 0,
+        'getDefaultRingVibrationIntensity()I': (self) => vibratorState(self).intensities.ring | 0,
+        'hasFrequencyControl()Z': () => true,
+        'hasExternalControl()Z': () => false,
+        'getResonantFrequency()F': () => 150,
+        'getQFactor()F': () => 8,
+        'getRelativeFrequencyRange()Landroid/util/Range;': (_self, _args, vm) => {
+          const object = vm.allocateRawObject('Landroid/util/Range;');
+          object.$peer = { vm, lower: 50, upper: 300 };
+          return object;
+        },
+        'getMaximumAmplitude(F)F': () => 1,
+        'getHapticChannelMaximumAmplitude()F': () => 1,
+        'setAlwaysOnEffect(ILandroid/os/VibrationEffect;Landroid/media/AudioAttributes;)Z': (self, [id, effect]) => {
+          vibratorState(self).alwaysOnEffects.set(toInt(id), effect ?? null);
+          return true;
+        },
+        'setAlwaysOnEffect(ILjava/lang/String;ILandroid/os/VibrationEffect;Landroid/media/AudioAttributes;)Z': (self, [id, _tag, _usage, effect]) => {
+          vibratorState(self).alwaysOnEffects.set(toInt(id), effect ?? null);
+          return true;
+        },
+        'areEffectsSupported([I)[I': (self, [effects], vm) => {
+          const state = vibratorState(self);
+          const values = Array.from(effects?.$data ?? []).map((effect) => {
+            state.supportedPrimitives.add(toInt(effect));
+            return 2;
+          });
+          return vm.newArray('[I', values.length, values);
+        },
+        'areAllEffectsSupported([I)I': () => 2,
+        'arePrimitivesSupported([I)[Z': (_self, [primitives], vm) => {
+          const values = Array.from(primitives?.$data ?? []).map(() => true);
+          return vm.newArray('[Z', values.length, values);
+        },
+        'areAllPrimitivesSupported([I)Z': () => true,
+        'getPrimitiveDurations([I)[I': (_self, [primitives], vm) => {
+          const durations = Array.from(primitives?.$data ?? []).map((primitive) => 5 + (toInt(primitive) % 5) * 5);
+          return vm.newArray('[I', durations.length, durations);
+        },
+        'isVibrating()Z': (self) => !!vibratorState(self).vibrating,
+        'addVibratorStateListener(Landroid/os/Vibrator$OnVibratorStateChangedListener;)V': (self, [listener], vm) => {
+          if (!listener) return;
+          const state = vibratorState(self);
+          state.listeners.add(listener);
+          try {
+            vm.invokeInterface(listener, 'onVibratorStateChanged', '(Z)V', [!!state.vibrating]);
+          } catch (_) { /* 监听器异常不影响宿主 */ }
+        },
+        'addVibratorStateListener(Ljava/util/concurrent/Executor;Landroid/os/Vibrator$OnVibratorStateChangedListener;)V': (self, [_executor, listener], vm) => {
+          if (!listener) return;
+          const state = vibratorState(self);
+          state.listeners.add(listener);
+          try {
+            vm.invokeInterface(listener, 'onVibratorStateChanged', '(Z)V', [!!state.vibrating]);
+          } catch (_) { /* 监听器异常不影响宿主 */ }
+        },
+        'removeVibratorStateListener(Landroid/os/Vibrator$OnVibratorStateChangedListener;)V': (self, [listener]) => {
+          vibratorState(self).listeners.delete(listener);
+        },
       },
     })
   );

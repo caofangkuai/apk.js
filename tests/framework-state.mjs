@@ -2701,4 +2701,81 @@ assert.ok(stat(NM, 'getService()Landroid/app/INotificationManager;')?.$peer);
 assert.ok(stat(NM, 'from(Landroid/content/Context;)Landroid/app/NotificationManager;', [null])?.$peer);
 }
 
+/* 40. Vibrator：效果/节奏投递、能力查询、常驻效果与状态监听器 */
+{
+const VB = 'Landroid/os/Vibrator;';
+const vibrator = vm.getSystemService('vibrator').$peer;
+
+assert.equal(call(VB, 'hasVibrator()Z', vibrator), 1);
+assert.equal(call(VB, 'hasAmplitudeControl()Z', vibrator), 1);
+assert.equal(call(VB, 'getId()I', vibrator), 0);
+assert.equal(call(VB, 'hasFrequencyControl()Z', vibrator), true);
+assert.equal(call(VB, 'hasExternalControl()Z', vibrator), false);
+assert.equal(call(VB, 'getResonantFrequency()F', vibrator), 150);
+assert.equal(call(VB, 'getQFactor()F', vibrator), 8);
+assert.equal(call(VB, 'getMaximumAmplitude(F)F', vibrator, [150]), 1);
+assert.equal(call(VB, 'getHapticChannelMaximumAmplitude()F', vibrator), 1);
+assert.equal(call(VB, 'getDefaultHapticFeedbackIntensity()I', vibrator), 2);
+assert.equal(call(VB, 'getDefaultNotificationVibrationIntensity()I', vibrator), 2);
+assert.equal(call(VB, 'getDefaultRingVibrationIntensity()I', vibrator), 2);
+assert.deepEqual(call(VB, 'getInfo()Landroid/os/VibratorInfo;', vibrator).$peer.capabilities,
+  ['ON_CALLBACK', 'AMPLITUDE_CONTROL', 'FREQUENCY_CONTROL']);
+const freqRange = call(VB, 'getRelativeFrequencyRange()Landroid/util/Range;', vibrator);
+assert.equal(freqRange.$peer.lower, 50);
+assert.equal(freqRange.$peer.upper, 300);
+
+call(VB, 'vibrate(J)V', vibrator, [1000]);
+assert.equal(call(VB, 'isVibrating()Z', vibrator), true);
+assert.deepEqual(vibrator.$vib.lastPattern, [1000]);
+assert.equal(vibrator.$vib.vibrationCount, 1);
+
+call(VB, 'vibrate([JI)V', vibrator, [vm.newArray('[J', 2, [100n, 50n]), -1]);
+assert.equal(call(VB, 'isVibrating()Z', vibrator), true);
+assert.equal(vibrator.$vib.lastPattern.length, 2);
+
+const effect = { $peer: { duration: 200 } };
+call(VB, 'vibrate(Landroid/os/VibrationEffect;)V', vibrator, [effect]);
+assert.ok(vibrator.$vib.lastEffect === effect);
+call(VB, 'vibrate(JLandroid/media/AudioAttributes;)V', vibrator, [50, null]);
+assert.deepEqual(vibrator.$vib.lastPattern, [50]);
+call(VB, 'vibrate([JILandroid/media/AudioAttributes;)V', vibrator, [vm.newArray('[J', 1, [30n]), -1, null]);
+assert.equal(vibrator.$vib.lastPattern.length, 1);
+call(VB, 'vibrate(Landroid/os/VibrationEffect;Landroid/media/AudioAttributes;)V', vibrator, [effect, null]);
+call(VB, 'vibrate(ILjava/lang/String;Landroid/os/VibrationEffect;Ljava/lang/String;Landroid/media/AudioAttributes;)V',
+  vibrator, [1, 'tag', effect, 'pkg', null]);
+assert.ok(vibrator.$vib.lastEffect === effect);
+call(VB, 'vibrate(ILjava/lang/String;Landroid/os/VibrationEffect;Ljava/lang/String;Landroid/os/VibrationAttributes;)V',
+  vibrator, [1, 'tag', effect, 'pkg', null]);
+
+call(VB, 'cancel()V', vibrator);
+assert.equal(call(VB, 'isVibrating()Z', vibrator), false);
+assert.equal(vibrator.$vib.cancelCount, 1);
+call(VB, 'cancel(I)V', vibrator, [1]);
+assert.equal(vibrator.$vib.cancelCount, 2);
+
+assert.equal(call(VB, 'setAlwaysOnEffect(ILandroid/os/VibrationEffect;Landroid/media/AudioAttributes;)Z',
+  vibrator, [1, effect, null]), true);
+assert.ok(vibrator.$vib.alwaysOnEffects.get(1) === effect);
+assert.equal(call(VB, 'setAlwaysOnEffect(ILjava/lang/String;ILandroid/os/VibrationEffect;Landroid/media/AudioAttributes;)Z',
+  vibrator, [2, 'tag', 1, effect, null]), true);
+assert.equal(vibrator.$vib.alwaysOnEffects.size, 2);
+
+assert.deepEqual(call(VB, 'areEffectsSupported([I)[I', vibrator, [intArray([1, 2])]).$data, [2, 2]);
+assert.equal(call(VB, 'areAllEffectsSupported([I)I', vibrator, [intArray([1, 2])]), 2);
+assert.deepEqual(call(VB, 'arePrimitivesSupported([I)[Z', vibrator, [intArray([0, 1])]).$data, [true, true]);
+assert.equal(call(VB, 'areAllPrimitivesSupported([I)Z', vibrator, [intArray([0, 1])]), true);
+assert.equal(call(VB, 'getPrimitiveDurations([I)[I', vibrator, [intArray([0, 1, 2])]).$data.length, 3);
+
+const states = [];
+const listener = { onVibratorStateChanged(value) { states.push(value); } };
+call(VB, 'addVibratorStateListener(Ljava/util/concurrent/Executor;Landroid/os/Vibrator$OnVibratorStateChangedListener;)V',
+  vibrator, [null, listener]);
+assert.deepEqual(states, [false]);
+call(VB, 'vibrate(J)V', vibrator, [20]);
+call(VB, 'addVibratorStateListener(Landroid/os/Vibrator$OnVibratorStateChangedListener;)V', vibrator, [listener]);
+assert.deepEqual(states, [false, true]);
+call(VB, 'removeVibratorStateListener(Landroid/os/Vibrator$OnVibratorStateChangedListener;)V', vibrator, [listener]);
+assert.equal(vibrator.$vib.listeners.size, 0);
+}
+
 console.log('framework state OK');
