@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十七轮 TelephonyManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView；本轮 TelephonyManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11642 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11214/12733，缺失 1519（`--json=/tmp/sdk11.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：`TelephonyManager` 已 0 缺失。按 `/tmp/sdk11.json` 重新排序剩余缺口，优先单类缺口最大的宿主类；`IntentFilter/Intent/Activity/LocationManager/AccessibilityManager/AssetManager/MotionEvent/Window/TextView/TelephonyManager` 均已 0 缺失，无需再补。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十八轮 NotificationManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager；本轮 NotificationManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11674 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11246/12733，缺失 1487（`--json=/tmp/sdk12.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：`NotificationManager` 已 0 缺失。按 `/tmp/sdk12.json` 重新排序，下一批最大缺口是 `android.system.Os`（31）、`InputMethodManager`（30）、`Display`（30）、`ActivityInfo`（30）、`Vibrator`（30）。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=3000` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,21 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-05 第三十八轮：NotificationManager 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.app.NotificationManager`（32），已 0 缺失：
+
+1. **状态容器**：新增 `notificationManagerState(peer)`（`peer.$nm`），保存 Zen 模式、条件提供者、抑制器、自动规则、助理/监听器/策略授权、Toast 限流等真实状态。
+2. **通知投递**：`notifyAsUser` 复用 `postBrowserNotification` 并累计 `notificationsAsUser`；`cancelAsUser` 关闭并移除对应通知；`updateNotificationChannel` 写回 `self.channels` 并累计更新次数。
+3. **Zen / 中断过滤**：`setZenMode` 同步 `interruptionFilter`，`getZenMode`/`getZenModeConfig` 读同一状态；`getCurrentInterruptionFilter` 由 Zen 模式推导；静态 `zenModeToInterruptionFilter` / `zenModeFromInterruptionFilter` 实现完整映射。
+4. **条件与抑制**：`isSystemConditionProviderEnabled` 查询条件提供者集合；`getEffectsSuppressor` 返回保存的 `ComponentName`；`silenceNotificationSound` 累计静音次数。
+5. **自动规则**：`add/update/remove/getAutomaticZenRule(s)` 与 `setAutomaticZenRuleState` 真正写入 `zenRules`；`getRuleInstanceCount` 按 ComponentName 计数，`removeAutomaticZenRules` 按包名批量删除。
+6. **授权模型**：策略访问按包名、监听器按 ComponentName+userId、助理按 ComponentName 分别落表；`allow/disallowAssistantAdjustment` 维护调整集合；`getEnabledNotificationListeners`/`Packages`、`hasEnabledNotificationListener`、`getAllowedNotificationAssistant` 从同一状态派生。
+7. **静态与限流**：`getService` 缓存真实 IPC 对象，`from(Context)` 返回系统服务；`setToastRateLimitingEnabled` 写入状态。
+8. **回归**：`tests/framework-state.mjs` 新增第 39 段，覆盖 Zen 映射、条件/抑制器、助理与监听器授权、自动规则生命周期、通道更新、异步通知与 Toast 限流。
+9. **全流程**：`docs:coverage`（483 类 / 11674 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+10. **覆盖率**：`check-sdk` 缺失 1519 → 1487（NotificationManager 0 缺失），方法覆盖 11214/12733 → 11246/12733。
 
 ### 本轮已完成（2026-12-05 第三十七轮：TelephonyManager 隐藏 API）
 

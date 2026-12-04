@@ -2620,4 +2620,85 @@ assert.equal(call(TM, 'getSimOperatorNumericForPhone(I)Ljava/lang/String;', tm, 
 assert.equal(call(TM, 'getCallState(I)I', tm, [0]), 0);
 }
 
+/* 39. NotificationManager：Zen 模式、监听器/助理授权、自动规则与通知通道 */
+{
+const NM = 'Landroid/app/NotificationManager;';
+const nm = vm.getSystemService('notification').$peer;
+
+assert.equal(call(NM, 'getZenMode()I', nm), 0);
+assert.equal(call(NM, 'getCurrentInterruptionFilter()I', nm), 1);
+assert.equal(call(NM, 'getEffectsSuppressor()Landroid/content/ComponentName;', nm), null);
+assert.equal(call(NM, 'matchesCallFilter(Landroid/os/Bundle;)Z', nm, [null]), true);
+assert.equal(call(NM, 'isNotificationPolicyAccessGrantedForPackage(Ljava/lang/String;)Z', nm, ['pkg']), true);
+
+call(NM, 'setZenMode(ILandroid/net/Uri;Ljava/lang/String;)V', nm, [2, null, 'cond']);
+assert.equal(call(NM, 'getZenMode()I', nm), 2);
+assert.equal(call(NM, 'getCurrentInterruptionFilter()I', nm), 3);
+assert.equal(call(NM, 'getZenModeConfig()Landroid/service/notification/ZenModeConfig;', nm).$peer.zenMode, 2);
+assert.equal(stat(NM, 'zenModeToInterruptionFilter(I)I', [1]), 2);
+assert.equal(stat(NM, 'zenModeFromInterruptionFilter(II)I', [0, 3]), 2);
+assert.equal(stat(NM, 'zenModeFromInterruptionFilter(II)I', [1, 99]), 1);
+
+assert.equal(call(NM, 'isSystemConditionProviderEnabled(Ljava/lang/String;)Z', nm, ['x']), false);
+nm.$nm.conditionProviders.add('x');
+assert.equal(call(NM, 'isSystemConditionProviderEnabled(Ljava/lang/String;)Z', nm, ['x']), true);
+
+const suppressor = { $peer: { pkg: 'android', cls: 'Suppressor' } };
+nm.$nm.effectsSuppressor = suppressor;
+assert.ok(call(NM, 'getEffectsSuppressor()Landroid/content/ComponentName;', nm) === suppressor);
+
+const assistant = { $peer: { pkg: 'assist', cls: 'Service' } };
+call(NM, 'setNotificationAssistantAccessGranted(Landroid/content/ComponentName;Z)V', nm, [assistant, true]);
+assert.equal(call(NM, 'isNotificationAssistantAccessGranted(Landroid/content/ComponentName;)Z', nm, [assistant]), true);
+assert.ok(call(NM, 'getAllowedNotificationAssistant()Landroid/content/ComponentName;', nm) === assistant);
+call(NM, 'allowAssistantAdjustment(Ljava/lang/String;)V', nm, ['volume']);
+assert.deepEqual(call(NM, 'getAllowedAssistantAdjustments()Ljava/util/List;', nm).$peer.items, ['volume']);
+call(NM, 'disallowAssistantAdjustment(Ljava/lang/String;)V', nm, ['volume']);
+assert.deepEqual(call(NM, 'getAllowedAssistantAdjustments()Ljava/util/List;', nm).$peer.items, []);
+
+call(NM, 'setNotificationPolicyAccessGranted(Ljava/lang/String;Z)V', nm, ['pkg', false]);
+assert.equal(call(NM, 'isNotificationPolicyAccessGrantedForPackage(Ljava/lang/String;)Z', nm, ['pkg']), false);
+
+const listener = { $peer: { pkg: 'listen', cls: 'Service' } };
+call(NM, 'setNotificationListenerAccessGrantedForUser(Landroid/content/ComponentName;IZ)V', nm, [listener, 10, true]);
+assert.equal(call(NM, 'getEnabledNotificationListeners(I)Ljava/util/List;', nm, [10]).$peer.items.length, 1);
+assert.deepEqual(call(NM, 'getEnabledNotificationListenerPackages()Ljava/util/List;', nm).$peer.items, ['listen']);
+assert.equal(call(NM, 'hasEnabledNotificationListener(Ljava/lang/String;Landroid/os/UserHandle;)Z',
+  nm, ['listen', { $peer: { id: 10 } }]), true);
+call(NM, 'setNotificationListenerAccessGrantedForUser(Landroid/content/ComponentName;IZ)V', nm, [listener, 10, false]);
+assert.equal(call(NM, 'getEnabledNotificationListeners(I)Ljava/util/List;', nm, [10]).$peer.items.length, 0);
+
+// 自动 Zen 规则
+const ruleComponent = { $peer: { pkg: 'rulepkg', cls: 'RuleComp' } };
+const rule = { $peer: { packageName: 'rulepkg', component: ruleComponent } };
+const ruleId = call(NM, 'addAutomaticZenRule(Landroid/app/AutomaticZenRule;)Ljava/lang/String;', nm, [rule]);
+assert.equal(ruleId, 'zen-1');
+assert.ok(call(NM, 'getAutomaticZenRule(Ljava/lang/String;)Landroid/app/AutomaticZenRule;', nm, [ruleId]) === rule);
+assert.equal(call(NM, 'getAutomaticZenRules()Ljava/util/Map;', nm).$peer.map.size, 1);
+assert.equal(call(NM, 'getRuleInstanceCount(Landroid/content/ComponentName;)I', nm, [ruleComponent]), 1);
+assert.equal(call(NM, 'updateAutomaticZenRule(Ljava/lang/String;Landroid/app/AutomaticZenRule;)Z', nm, [ruleId, rule]), true);
+assert.equal(call(NM, 'setAutomaticZenRuleState(Ljava/lang/String;Landroid/service/notification/Condition;)V', nm, [ruleId, null]), undefined);
+assert.equal(call(NM, 'removeAutomaticZenRule(Ljava/lang/String;)Z', nm, [ruleId]), true);
+assert.equal(call(NM, 'getAutomaticZenRule(Ljava/lang/String;)Landroid/app/AutomaticZenRule;', nm, [ruleId]), null);
+call(NM, 'addAutomaticZenRule(Landroid/app/AutomaticZenRule;)Ljava/lang/String;', nm, [rule]);
+assert.equal(call(NM, 'removeAutomaticZenRules(Ljava/lang/String;)Z', nm, ['rulepkg']), true);
+assert.equal(call(NM, 'getAutomaticZenRules()Ljava/util/Map;', nm).$peer.map.size, 0);
+
+// 通道更新 / 静音 / 通知投递 / Toast 限流
+const channel = { $peer: { id: 'chat' } };
+call(NM, 'updateNotificationChannel(Ljava/lang/String;ILandroid/app/NotificationChannel;)V', nm, ['pkg', 1, channel]);
+assert.ok(call(NM, 'getNotificationChannel(Ljava/lang/String;)Landroid/app/NotificationChannel;', nm, ['chat']) === channel);
+assert.equal(nm.$nm.channelsUpdated, 1);
+call(NM, 'silenceNotificationSound()V', nm);
+assert.equal(nm.$nm.silencedCount, 1);
+call(NM, 'notifyAsUser(Ljava/lang/String;ILandroid/app/Notification;Landroid/os/UserHandle;)V', nm, ['tag', 1, null, null]);
+assert.equal(nm.$nm.notificationsAsUser, 1);
+call(NM, 'cancelAsUser(Ljava/lang/String;ILandroid/os/UserHandle;)V', nm, ['tag', 1, null]);
+call(NM, 'setToastRateLimitingEnabled(Z)V', nm, [true]);
+assert.equal(nm.$nm.toastRateLimiting, true);
+
+assert.ok(stat(NM, 'getService()Landroid/app/INotificationManager;')?.$peer);
+assert.ok(stat(NM, 'from(Landroid/content/Context;)Landroid/app/NotificationManager;', [null])?.$peer);
+}
+
 console.log('framework state OK');

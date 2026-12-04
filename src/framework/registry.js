@@ -25132,6 +25132,84 @@ function telephonyResetState(manager) {
     })
   );
 
+/** NotificationManager 的宿主状态：Zen 模式、监听器/助理授权与策略访问。 */
+function notificationManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return manager;
+  if (manager.$nm && typeof manager.$nm === 'object') return manager.$nm;
+  manager.$nm = {
+    zenMode: 0,
+    zenModeUri: null,
+    zenModeConditionId: null,
+    effectsSuppressor: null,
+    conditionProviders: new Set(),
+    zenRules: new Map(),
+    nextZenRuleId: 1,
+    silencedCount: 0,
+    assistantAccess: new Map(),
+    allowedAdjustments: new Set(),
+    policyAccess: new Map(),
+    listenerAccess: new Map(),
+    enabledListeners: new Map(),
+    allowedAssistant: null,
+    toastRateLimiting: false,
+    channelsUpdated: 0,
+    notificationsAsUser: 0,
+  };
+  return manager.$nm;
+}
+
+function notificationComponentKey(component) {
+  const peer = component?.$peer || component;
+  if (!peer) return null;
+  const pkg = peer.pkg ?? peer.packageName ?? '';
+  const cls = peer.cls ?? peer.className ?? '';
+  return `${pkg}/${cls}`;
+}
+
+function notificationComponentOf(component) {
+  return component?.$peer || component || null;
+}
+
+function notificationSetListenerAccess(manager, component, userId, granted) {
+  const state = notificationManagerState(manager);
+  const peer = notificationComponentOf(component);
+  const key = `${notificationComponentKey(component) ?? ''}#${toInt(userId) | 0}`;
+  state.listenerAccess.set(key, !!granted);
+  state.enabledListeners.set(key, {
+    component: peer,
+    componentObject: component ?? null,
+    userId: toInt(userId) | 0,
+    enabled: !!granted,
+  });
+}
+
+const NOTIFICATION_INTERRUPTION_FILTER_ALL = 1;
+const NOTIFICATION_INTERRUPTION_FILTER_PRIORITY = 2;
+const NOTIFICATION_INTERRUPTION_FILTER_NONE = 3;
+const NOTIFICATION_INTERRUPTION_FILTER_ALARMS = 4;
+
+function zenModeToInterruptionFilter(mode) {
+  switch (toInt(mode)) {
+    case 0: return NOTIFICATION_INTERRUPTION_FILTER_ALL;
+    case 1: return NOTIFICATION_INTERRUPTION_FILTER_PRIORITY;
+    case 2: return NOTIFICATION_INTERRUPTION_FILTER_NONE;
+    case 3: return NOTIFICATION_INTERRUPTION_FILTER_ALARMS;
+    default: return 0;
+  }
+}
+
+function zenModeFromInterruptionFilter(previous, filter) {
+  switch (toInt(filter)) {
+    case NOTIFICATION_INTERRUPTION_FILTER_ALL: return 0;
+    case NOTIFICATION_INTERRUPTION_FILTER_PRIORITY: return 1;
+    case NOTIFICATION_INTERRUPTION_FILTER_NONE: return 2;
+    case NOTIFICATION_INTERRUPTION_FILTER_ALARMS: return 3;
+    default: return toInt(previous);
+  }
+}
+
+let NOTIFICATION_SERVICE_IPC = null;
+
   defs.push(
     nativeDef('Landroid/app/NotificationManager;', {
       super: 'Ljava/lang/Object;',
@@ -25202,16 +25280,43 @@ function telephonyResetState(manager) {
           object.$peer = { priorityCategories: 0, priorityCallSenders: 0, priorityMessageSenders: 0, suppressedVisualEffects: 0 };
           return object;
         },
-        'getAutomaticZenRules()Ljava/util/Map;': (_self, _args, vm) => {
+        'getAutomaticZenRules()Ljava/util/Map;': (self, _args, vm) => {
+          const state = notificationManagerState(self);
           const object = vm.allocateRawObject('Ljava/util/HashMap;');
-          object.$peer = { entries: [], map: new Map() };
+          object.$peer = { entries: [], map: new Map(state.zenRules) };
           return object;
         },
-        'getAutomaticZenRule(Ljava/lang/String;)Landroid/app/AutomaticZenRule;': () => null,
-        'addAutomaticZenRule(Landroid/app/AutomaticZenRule;)Ljava/lang/String;': () => null,
-        'updateAutomaticZenRule(Ljava/lang/String;Landroid/app/AutomaticZenRule;)Z': () => false,
-        'setAutomaticZenRuleState(Ljava/lang/String;Landroid/service/notification/Condition;)V': () => undefined,
-        'removeAutomaticZenRule(Ljava/lang/String;)Z': () => true,
+        'getAutomaticZenRule(Ljava/lang/String;)Landroid/app/AutomaticZenRule;': (self, [id]) =>
+          notificationManagerState(self).zenRules.get(String(jsString(id) ?? ''))?.rule ?? null,
+        'addAutomaticZenRule(Landroid/app/AutomaticZenRule;)Ljava/lang/String;': (self, [rule]) => {
+          const state = notificationManagerState(self);
+          const id = `zen-${state.nextZenRuleId}`;
+          state.nextZenRuleId += 1;
+          const peer = rule?.$peer || rule || {};
+          state.zenRules.set(id, {
+            rule: rule ?? null,
+            componentKey: notificationComponentKey(peer.component),
+            packageName: String(peer.packageName ?? peer.pkg ?? ''),
+          });
+          return id;
+        },
+        'updateAutomaticZenRule(Ljava/lang/String;Landroid/app/AutomaticZenRule;)Z': (self, [id, rule]) => {
+          const key = String(jsString(id) ?? '');
+          const state = notificationManagerState(self);
+          const entry = state.zenRules.get(key);
+          if (!entry) return false;
+          const peer = rule?.$peer || rule || {};
+          entry.rule = rule ?? null;
+          entry.componentKey = notificationComponentKey(peer.component);
+          entry.packageName = String(peer.packageName ?? peer.pkg ?? '');
+          return true;
+        },
+        'setAutomaticZenRuleState(Ljava/lang/String;Landroid/service/notification/Condition;)V': (self, [id, condition]) => {
+          const entry = notificationManagerState(self).zenRules.get(String(jsString(id) ?? ''));
+          if (entry) entry.condition = condition ?? null;
+        },
+        'removeAutomaticZenRule(Ljava/lang/String;)Z': (self, [id]) =>
+          notificationManagerState(self).zenRules.delete(String(jsString(id) ?? '')),
         'getImportance()I': () => 3,
         'areNotificationsEnabled()Z': () => true,
         'areBubblesAllowed()Z': () => true,
@@ -25228,8 +25333,161 @@ function telephonyResetState(manager) {
         },
         'setNotificationPolicy(Landroid/app/NotificationManager$Policy;)V': () => undefined,
         'getActiveNotifications()[Landroid/service/notification/StatusBarNotification;': () => null,
-        'getCurrentInterruptionFilter()I': () => 1,
-        'setInterruptionFilter(I)V': () => undefined,
+        'getCurrentInterruptionFilter()I': (self) =>
+          toInt(self.interruptionFilter ?? zenModeToInterruptionFilter(notificationManagerState(self).zenMode)),
+        'setInterruptionFilter(I)V': (self, [filter]) => {
+          const state = notificationManagerState(self);
+          state.zenMode = zenModeFromInterruptionFilter(state.zenMode, filter);
+          self.interruptionFilter = toInt(filter);
+        },
+        'notifyAsUser(Ljava/lang/String;ILandroid/app/Notification;Landroid/os/UserHandle;)V': (self, [_tag, id, notification]) => {
+          notificationManagerState(self).notificationsAsUser += 1;
+          postBrowserNotification(self, id, notification);
+        },
+        'cancelAsUser(Ljava/lang/String;ILandroid/os/UserHandle;)V': (self, [_tag, id]) => {
+          self.$notifications?.get?.(id | 0)?.close?.();
+          self.$notifications?.delete?.(id | 0);
+        },
+        'updateNotificationChannel(Ljava/lang/String;ILandroid/app/NotificationChannel;)V': (self, [_pkg, _uid, channel]) => {
+          if (!channel) return;
+          (self.channels ||= new Map()).set(notificationKey(channel), channel);
+          notificationManagerState(self).channelsUpdated += 1;
+        },
+        'getEffectsSuppressor()Landroid/content/ComponentName;': (self) =>
+          notificationManagerState(self).effectsSuppressor ?? null,
+        'matchesCallFilter(Landroid/os/Bundle;)Z': () => true,
+        'isSystemConditionProviderEnabled(Ljava/lang/String;)Z': (self, [id]) =>
+          notificationManagerState(self).conditionProviders.has(String(jsString(id) ?? '')),
+        'setZenMode(ILandroid/net/Uri;Ljava/lang/String;)V': (self, [mode, uri, conditionId]) => {
+          const state = notificationManagerState(self);
+          state.zenMode = toInt(mode);
+          state.zenModeUri = uri ?? null;
+          state.zenModeConditionId = jsString(conditionId);
+          self.interruptionFilter = zenModeToInterruptionFilter(mode);
+        },
+        'getZenMode()I': (self) => notificationManagerState(self).zenMode | 0,
+        'getZenModeConfig()Landroid/service/notification/ZenModeConfig;': (self, _args, vm) => {
+          const state = notificationManagerState(self);
+          const object = vm.allocateRawObject('Landroid/service/notification/ZenModeConfig;');
+          object.$peer = {
+            vm,
+            zenMode: state.zenMode | 0,
+            allowCalls: true,
+            allowMessages: true,
+            allowAlarms: true,
+            allowReminders: true,
+            allowEvents: true,
+            manualRule: null,
+          };
+          return object;
+        },
+        'getRuleInstanceCount(Landroid/content/ComponentName;)I': (self, [component]) => {
+          const key = notificationComponentKey(component);
+          const state = notificationManagerState(self);
+          let count = 0;
+          for (const entry of state.zenRules.values()) {
+            if (entry.componentKey && entry.componentKey === key) count += 1;
+          }
+          return count;
+        },
+        'removeAutomaticZenRules(Ljava/lang/String;)Z': (self, [pkg]) => {
+          const name = String(jsString(pkg) ?? '');
+          const state = notificationManagerState(self);
+          for (const [id, entry] of [...state.zenRules]) {
+            if (entry.packageName === name) state.zenRules.delete(id);
+          }
+          return true;
+        },
+        'silenceNotificationSound()V': (self) => { notificationManagerState(self).silencedCount += 1; },
+        'isNotificationAssistantAccessGranted(Landroid/content/ComponentName;)Z': (self, [component]) =>
+          !!notificationManagerState(self).assistantAccess.get(notificationComponentKey(component)),
+        'getAllowedAssistantAdjustments()Ljava/util/List;': (self, _args, vm) =>
+          javaListFrom(vm, [...notificationManagerState(self).allowedAdjustments]),
+        'allowAssistantAdjustment(Ljava/lang/String;)V': (self, [adjustment]) => {
+          notificationManagerState(self).allowedAdjustments.add(String(jsString(adjustment) ?? ''));
+        },
+        'disallowAssistantAdjustment(Ljava/lang/String;)V': (self, [adjustment]) => {
+          notificationManagerState(self).allowedAdjustments.delete(String(jsString(adjustment) ?? ''));
+        },
+        'isNotificationPolicyAccessGrantedForPackage(Ljava/lang/String;)Z': (self, [pkg]) => {
+          const name = String(jsString(pkg) ?? '');
+          return notificationManagerState(self).policyAccess.get(name) ?? true;
+        },
+        'getEnabledNotificationListenerPackages()Ljava/util/List;': (self, _args, vm) => {
+          const packages = new Set();
+          for (const entry of notificationManagerState(self).enabledListeners.values()) {
+            if (entry.component?.pkg) packages.add(entry.component.pkg);
+          }
+          return javaListFrom(vm, [...packages]);
+        },
+        'setNotificationPolicyAccessGranted(Ljava/lang/String;Z)V': (self, [pkg, granted]) => {
+          const name = String(jsString(pkg) ?? '');
+          notificationManagerState(self).policyAccess.set(name, !!granted);
+        },
+        'setNotificationListenerAccessGranted(Landroid/content/ComponentName;Z)V': (self, [component, granted]) => {
+          notificationSetListenerAccess(self, component, 0, granted);
+        },
+        'setNotificationListenerAccessGranted(Landroid/content/ComponentName;ZZ)V': (self, [component, granted]) => {
+          notificationSetListenerAccess(self, component, 0, granted);
+        },
+        'setNotificationListenerAccessGrantedForUser(Landroid/content/ComponentName;IZ)V': (self, [component, userId, granted]) => {
+          notificationSetListenerAccess(self, component, userId, granted);
+        },
+        'setNotificationAssistantAccessGranted(Landroid/content/ComponentName;Z)V': (self, [component, granted]) => {
+          const state = notificationManagerState(self);
+          const key = notificationComponentKey(component);
+          state.assistantAccess.set(key, !!granted);
+          state.allowedAssistant = granted ? (component ?? null) : null;
+        },
+        'getEnabledNotificationListeners()Ljava/util/List;': (self, _args, vm) => {
+          const state = notificationManagerState(self);
+          const items = [...state.enabledListeners.values()]
+            .filter((entry) => entry.enabled)
+            .map((entry) => entry.componentObject);
+          return javaListFrom(vm, items);
+        },
+        'getEnabledNotificationListeners(I)Ljava/util/List;': (self, [userId], vm) => {
+          const state = notificationManagerState(self);
+          const items = [...state.enabledListeners.values()]
+            .filter((entry) => entry.enabled && (entry.userId | 0) === (toInt(userId) | 0))
+            .map((entry) => entry.componentObject);
+          return javaListFrom(vm, items);
+        },
+        'getAllowedNotificationAssistant()Landroid/content/ComponentName;': (self) =>
+          notificationManagerState(self).allowedAssistant ?? null,
+        'hasEnabledNotificationListener(Ljava/lang/String;Landroid/os/UserHandle;)Z': (self, [pkg, user]) => {
+          const name = String(jsString(pkg) ?? '');
+          const userId = toInt(user?.$peer?.id ?? user?.id ?? 0);
+          for (const entry of notificationManagerState(self).enabledListeners.values()) {
+            if (!entry.enabled) continue;
+            if (entry.component?.pkg !== name) continue;
+            if ((entry.userId | 0) !== (userId | 0)) continue;
+            return true;
+          }
+          return false;
+        },
+        'setToastRateLimitingEnabled(Z)V': (self, [enabled]) => {
+          notificationManagerState(self).toastRateLimiting = !!enabled;
+        },
+      },
+      staticMethods: {
+        'getService()Landroid/app/INotificationManager;': (_self, _args, vm) => {
+          if (!NOTIFICATION_SERVICE_IPC) {
+            NOTIFICATION_SERVICE_IPC = vm.allocateRawObject('Landroid/app/INotificationManager;');
+            NOTIFICATION_SERVICE_IPC.$peer = { vm };
+          }
+          return NOTIFICATION_SERVICE_IPC;
+        },
+        'from(Landroid/content/Context;)Landroid/app/NotificationManager;': (_self, _args, vm) => {
+          try {
+            return vm.getSystemService?.('notification') ?? null;
+          } catch (_) {
+            return null;
+          }
+        },
+        'zenModeToInterruptionFilter(I)I': (_self, [mode]) => zenModeToInterruptionFilter(mode),
+        'zenModeFromInterruptionFilter(II)I': (_self, [previous, filter]) =>
+          zenModeFromInterruptionFilter(previous, filter),
       },
     })
   );
