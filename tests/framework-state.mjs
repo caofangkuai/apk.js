@@ -2468,4 +2468,156 @@ assert.equal(tv.$selectionStart, 3);
 assert.equal(tv.$selectionEnd, 5);
 }
 
+/* 38. TelephonyManager：逐卡状态、网络制式、通话/数据/IMS 与静态工具 */
+{
+const TM = 'Landroid/telephony/TelephonyManager;';
+const tm = vm.getSystemService('telephony').$peer;
+
+// 默认单卡 GSM / LTE / SIM 就绪
+assert.equal(call(TM, 'getMaxNumberOfSimultaneouslyActiveSims()I', tm), 1);
+assert.equal(call(TM, 'isMultiSimEnabled()Z', tm), false);
+assert.equal(call(TM, 'getCurrentPhoneType()I', tm), 1);
+assert.equal(call(TM, 'getMultiSimConfiguration()Landroid/telephony/TelephonyManager$MultiSimVariants;', tm).$peer.name, 'SINGLE');
+assert.equal(call(TM, 'getNetworkType(I)I', tm, [0]), 13);
+assert.equal(call(TM, 'getNetworkTypeName()Ljava/lang/String;', tm), 'LTE');
+assert.equal(call(TM, 'getSimCardState()I', tm), 5);
+assert.equal(call(TM, 'hasIccCard(I)Z', tm, [0]), true);
+assert.equal(call(TM, 'getNetworkCountryIsoForPhone(I)Ljava/lang/String;', tm, [0]).length, 2);
+
+// 逐卡 SIM / 运营商 / 网络写入
+call(TM, 'setSimOperatorNumericForPhone(ILjava/lang/String;)V', tm, [1, '46000']);
+assert.equal(call(TM, 'getSimOperatorNumericForPhone(I)Ljava/lang/String;', tm, [1]), '46000');
+assert.equal(call(TM, 'getSimOperatorNumeric()Ljava/lang/String;', tm), '00101');
+call(TM, 'setSimOperatorNameForPhone(ILjava/lang/String;)V', tm, [1, 'CMCC']);
+assert.equal(call(TM, 'getSimOperatorNameForPhone(I)Ljava/lang/String;', tm, [1]), 'CMCC');
+call(TM, 'setSimCountryIsoForPhone(ILjava/lang/String;)V', tm, [1, 'cn']);
+assert.equal(stat(TM, 'getSimCountryIsoForPhone(I)Ljava/lang/String;', [1]), 'cn');
+call(TM, 'setSimStateForPhone(ILjava/lang/String;)V', tm, [1, 'ABSENT']);
+assert.equal(call(TM, 'getSimCardState(I)I', tm, [1]), 1);
+assert.equal(call(TM, 'hasIccCard(I)Z', tm, [1]), false);
+call(TM, 'setSimStateForPhone(ILjava/lang/String;)V', tm, [1, 'READY']);
+assert.equal(call(TM, 'hasIccCard(I)Z', tm, [1]), true);
+
+call(TM, 'setNetworkOperatorNameForPhone(ILjava/lang/String;)V', tm, [0, 'Carrier']);
+assert.equal(call(TM, 'getNetworkOperatorName(I)Ljava/lang/String;', tm, [0]), 'Carrier');
+call(TM, 'setNetworkOperatorNumericForPhone(ILjava/lang/String;)V', tm, [0, '46001']);
+assert.equal(call(TM, 'getNetworkOperatorForPhone(I)Ljava/lang/String;', tm, [0]), '46001');
+call(TM, 'setNetworkRoamingForPhone(IZ)V', tm, [0, true]);
+assert.equal(call(TM, 'isNetworkRoaming(I)Z', tm, [0]), true);
+call(TM, 'setDataNetworkTypeForPhone(II)V', tm, [0, 20]);
+assert.equal(call(TM, 'getDataNetworkType(I)I', tm, [0]), 20);
+assert.equal(call(TM, 'getNetworkTypeName()Ljava/lang/String;', tm), 'NR');
+call(TM, 'setPhoneType(I)V', tm, [2]);
+assert.equal(call(TM, 'getCurrentPhoneType()I', tm), 2);
+
+call(TM, 'setBasebandVersion(Ljava/lang/String;)V', tm, ['v1']);
+assert.equal(call(TM, 'getBasebandVersion()Ljava/lang/String;', tm), 'v1');
+call(TM, 'setLine1NumberForDisplay(ILjava/lang/String;Ljava/lang/String;)Z', tm, [0, '+8613800000000', 'Me']);
+assert.equal(call(TM, 'getLine1Number(I)Ljava/lang/String;', tm, [0]), '+8613800000000');
+assert.equal(call(TM, 'getLine1AlphaTag()Ljava/lang/String;', tm), 'Me');
+call(TM, 'setVoiceMailNumber(ILjava/lang/String;Ljava/lang/String;)Z', tm, [0, '13800100000', 'VM']);
+assert.equal(call(TM, 'getVoiceMailNumber(I)Ljava/lang/String;', tm, [0]), '13800100000');
+assert.equal(call(TM, 'getVoiceMailAlphaTag(I)Ljava/lang/String;', tm, [0]), 'VM');
+
+// 通话状态
+call(TM, 'dial(Ljava/lang/String;)V', tm, ['10086']);
+assert.equal(tm.$tm.dialedNumber, '10086');
+assert.equal(call(TM, 'isOffhook()Z', tm), true);
+assert.equal(call(TM, 'getCallState(I)I', tm, [0]), 2);
+assert.equal(call(TM, 'endCall()Z', tm), true);
+assert.equal(call(TM, 'isIdle()Z', tm), true);
+
+// 射频与数据连接
+call(TM, 'setRadio(Z)Z', tm, [false]);
+assert.equal(call(TM, 'isRadioOn()Z', tm), false);
+call(TM, 'toggleRadioOnOff()V', tm);
+assert.equal(call(TM, 'isRadioOn()Z', tm), true);
+call(TM, 'shutdownAllRadios()V', tm);
+assert.equal(call(TM, 'isAnyRadioPoweredOn()Z', tm), false);
+call(TM, 'setRadioEnabled(Z)V', tm, [true]);
+assert.equal(call(TM, 'getRadioPowerState()I', tm), 1);
+call(TM, 'setDataEnabled(IZ)V', tm, [0, false]);
+assert.equal(call(TM, 'getDataEnabled()Z', tm), false);
+assert.equal(call(TM, 'isDataConnectivityPossible()Z', tm), false);
+call(TM, 'enableDataConnectivity()Z', tm);
+assert.equal(call(TM, 'getDataEnabled(I)Z', tm, [0]), true);
+call(TM, 'setDataRoamingEnabled(Z)V', tm, [true]);
+assert.equal(tm.$tm.dataRoamingEnabled, true);
+
+// IMS / 视频通话
+call(TM, 'enableIms(I)V', tm, [0]);
+assert.equal(call(TM, 'isImsRegistered()Z', tm), true);
+assert.equal(call(TM, 'isVolteAvailable()Z', tm), true);
+call(TM, 'resetIms(I)V', tm, [0]);
+assert.equal(call(TM, 'isImsRegistered(I)Z', tm, [0]), false);
+call(TM, 'enableVideoCalling(Z)V', tm, [true]);
+assert.equal(call(TM, 'isVideoTelephonyAvailable()Z', tm), true);
+
+// 网络制式策略
+call(TM, 'setPreferredNetworkType(II)Z', tm, [0, 20]);
+assert.equal(call(TM, 'getPreferredNetworkType(I)I', tm, [0]), 20);
+call(TM, 'setAllowedNetworkTypes(J)Z', tm, [0b1000n]);
+assert.equal(call(TM, 'getAllowedNetworkTypes()J', tm), 8n);
+call(TM, 'setAllowedNetworkTypesForReason(IJ)V', tm, [1, 0b100n]);
+assert.equal(call(TM, 'getAllowedNetworkTypesForReason(I)J', tm, [1]), 4n);
+
+// ICC 锁
+assert.equal(call(TM, 'isIccLockEnabled()Z', tm), false);
+assert.equal(call(TM, 'setIccLockEnabled(ZLjava/lang/String;)Landroid/telephony/PinResult;', tm, [true, '1234']).$peer.result, 0);
+assert.equal(call(TM, 'isIccLockEnabled()Z', tm), true);
+assert.equal(call(TM, 'changeIccLockPin(Ljava/lang/String;Ljava/lang/String;)Landroid/telephony/PinResult;',
+  tm, ['0000', '5678']).$peer.result, 1);
+assert.equal(call(TM, 'changeIccLockPin(Ljava/lang/String;Ljava/lang/String;)Landroid/telephony/PinResult;',
+  tm, ['1234', '5678']).$peer.result, 0);
+
+// 语音信箱 / 槽位映射
+const vvm = { $peer: { id: 7 } };
+call(TM, 'setVisualVoicemailEnabled(Landroid/telecom/PhoneAccountHandle;Z)V', tm, [vvm, true]);
+assert.equal(call(TM, 'isVisualVoicemailEnabled(Landroid/telecom/PhoneAccountHandle;)Z', tm, [vvm]), true);
+assert.ok(call(TM, 'getVisualVoicemailSettings()Landroid/os/Bundle;', tm).$peer.map instanceof Map);
+call(TM, 'switchSlots([I)Z', tm, [intArray([0])]);
+assert.deepEqual(tm.$tm.switchedSlots, [0]);
+assert.ok(call(TM, 'getLogicalToPhysicalSlotMapping()Ljava/util/Map;', tm).$peer.map instanceof Map);
+
+// 回调：CellInfo 与 Consumer
+let cellInfoDelivered = -1;
+const cellCb = { onCellInfo(list) { cellInfoDelivered = list?.$peer?.items?.length ?? -1; } };
+call(TM, 'requestCellInfoUpdate(Landroid/os/WorkSource;Ljava/util/concurrent/Executor;Landroid/telephony/TelephonyManager$CellInfoCallback;)V',
+  tm, [null, null, cellCb]);
+assert.equal(cellInfoDelivered, 0);
+const consumed = [];
+call(TM, 'setCallWaitingEnabled(ZLjava/util/concurrent/Executor;Ljava/util/function/Consumer;)V',
+  tm, [true, null, { accept(value) { consumed.push(value); } }]);
+assert.deepEqual(consumed, [0]);
+
+// 静态工具
+assert.equal(stat(TM, 'getMaxNumberVerificationTimeoutMillis()J'), 60000n);
+assert.equal(stat(TM, 'getNetworkTypeName(I)Ljava/lang/String;', [13]), 'LTE');
+assert.equal(stat(TM, 'getPhoneType(I)I', [4]), 2);
+assert.equal(stat(TM, 'getBitMaskForNetworkType(I)J', [13]), 8192n);
+assert.equal(stat(TM, 'isNetworkTypeValid(I)Z', [20]), true);
+assert.equal(stat(TM, 'isNetworkTypeValid(I)Z', [21]), false);
+assert.equal(stat(TM, 'getAllNetworkTypes()[I').$data.length, 20);
+assert.equal(stat(TM, 'convertNetworkTypeBitmaskToString(J)Ljava/lang/String;', [0b1000n]), 'UMTS');
+assert.equal(stat(TM, 'getAllNetworkTypesBitmask()J'), (1n << 21n) - 2n);
+assert.equal(stat(TM, 'isValidAllowedNetworkTypesReason(I)Z', [1]), true);
+assert.equal(stat(TM, 'isValidAllowedNetworkTypesReason(I)Z', [9]), false);
+assert.equal(stat(TM, 'putIntAtIndex(Landroid/content/ContentResolver;Ljava/lang/String;II)Z',
+  [null, 'k', 0, 42]), true);
+assert.equal(stat(TM, 'getIntAtIndex(Landroid/content/ContentResolver;Ljava/lang/String;I)I',
+  [null, 'k', 0]), 42);
+assert.notEqual(stat(TM, 'getTelephonyProperty(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;',
+  ['ro.product.locale', 'fallback']), 'fallback');
+assert.equal(stat(TM, 'getTelephonyProperty(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;',
+  ['no.such.prop', 'fallback']), 'fallback');
+assert.ok(stat(TM, 'getDefault()Landroid/telephony/TelephonyManager;').$peer);
+assert.equal(call(TM, 'getRadioHalVersion()Landroid/util/Pair;', tm).$peer.first, 1);
+assert.equal(call(TM, 'getServiceStateForSubscriber(I)Landroid/telephony/ServiceState;', tm, [0]).$peer.voiceRegState, 0);
+
+// 重置后回到默认值
+call(TM, 'resetSettings()V', tm);
+assert.equal(call(TM, 'getSimOperatorNumericForPhone(I)Ljava/lang/String;', tm, [1]), '00101');
+assert.equal(call(TM, 'getCallState(I)I', tm, [0]), 0);
+}
+
 console.log('framework state OK');

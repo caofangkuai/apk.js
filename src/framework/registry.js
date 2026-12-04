@@ -22787,6 +22787,284 @@ function vmShowChild(self, index) {
     })
   );
 
+/** TelephonyManager 单卡默认状态：GSM 单卡，SIM 就绪，LTE 入网。 */
+function telephonyPhoneDefaults() {
+  return {
+    phoneType: 1,
+    simStateName: 'READY',
+    simOperatorNumeric: '00101',
+    simOperatorName: 'apk.js',
+    simCountryIso: null,
+    networkCountryIso: null,
+    networkOperatorName: 'apk.js',
+    networkOperatorNumeric: '00101',
+    networkRoaming: false,
+    networkType: 13,
+    voiceNetworkType: 13,
+    dataNetworkType: 13,
+    voiceActivationState: 0,
+    dataActivationState: 0,
+    voiceMessageCount: 0,
+    callState: 0,
+    cdmaEriText: 'apk.js',
+    basebandVersion: 'unknown',
+    line1Number: null,
+    line1AlphaTag: '',
+    voiceMailNumber: null,
+    voiceMailAlphaTag: '',
+    subscriberId: null,
+    simSerialNumber: null,
+    deviceSoftwareVersion: 'unknown',
+    nai: null,
+    groupIdLevel1: null,
+    isimImpi: null,
+    isimDomain: null,
+    esn: null,
+    cdmaPrlVersion: null,
+    cdmaMdn: null,
+    cdmaMin: null,
+    aid: null,
+    smsReceiveCapable: true,
+    smsSendCapable: true,
+    otaSpNumberSchema: null,
+    radioPowerState: 1,
+    dataEnabled: true,
+    simPowerState: 1,
+    imsRegistered: false,
+    imsRegTechnology: 0,
+    preferredNetworkType: 0,
+    cdmaRoamingMode: 0,
+    cdmaSubscriptionMode: 0,
+  };
+}
+
+/** TelephonyManager 的宿主状态容器（挂在 peer.$tm 上），保存逐卡字段与回调集合。 */
+function telephonyManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return manager;
+  if (manager.$tm && typeof manager.$tm === 'object') return manager.$tm;
+  manager.$tm = {
+    phoneStates: new Map(),
+    callbacks: new Set(),
+    cellInfoCallbacks: new Set(),
+    signalRequests: new Set(),
+    preferredNetworkType: new Map(),
+    allowedNetworkTypes: new Map(),
+    allowedNetworkTypesForReason: new Map(),
+    systemSelectionChannels: new Map(),
+    carrierImsiKeys: new Map(),
+    operatorBrandOverrides: new Map(),
+    roamingOverrides: new Map(),
+    visualVoicemail: new Map(),
+    vvmFilterSettings: new Map(),
+    activeVvmFilterSettings: new Map(),
+    dataEnabledByReason: new Map(),
+    mobileDataPolicy: new Map(),
+    simPowerStates: new Map(),
+    allowedCarriers: new Map(),
+    apnOverrides: [],
+    clientRequestStats: new Map(),
+    dialedNumber: null,
+    emergencyCallbackMode: false,
+    nrDualConnectivity: 1,
+    carrierTestOverride: null,
+    carrierRestrictionRules: null,
+    iccLockEnabled: false,
+    iccLockPin: null,
+    videoCallingEnabled: false,
+    dataRoamingEnabled: false,
+    otaEmergencyDbInstalled: false,
+    otaEmergencyDbVersion: 1,
+    otaEmergencyDbPath: null,
+    defaultRespondViaMessage: null,
+    networkStatusReported: null,
+    policyDataEnabled: null,
+    carrierDataEnabled: null,
+    modemActivityRequests: 0,
+    bootstrapRequests: 0,
+    thermalMitigationRequests: 0,
+    lastThermalRequest: null,
+    signalStrengthUpdateRequests: 0,
+    cleanupActions: 0,
+    switchedSlots: null,
+    switchedSimConfig: null,
+    refreshedProfiles: 0,
+    serviceLocationUpdates: 0,
+    userActivityNotifications: 0,
+    uiccSlotMapping: new Map([[0, 0]]),
+    visualVoicemailSmsSent: 0,
+    alwaysReportSignalStrength: false,
+    opportunisticNetworkState: false,
+    multiSimCarrierRestriction: false,
+    radioConfigResets: 0,
+  };
+  return manager.$tm;
+}
+
+/** 读取（必要时创建）某张 SIM 卡的状态。 */
+function telephonyPhoneState(manager, phone) {
+  const tm = telephonyManagerState(manager);
+  const key = toInt(phone) || 0;
+  if (!tm.phoneStates.has(key)) tm.phoneStates.set(key, telephonyPhoneDefaults());
+  return tm.phoneStates.get(key);
+}
+
+const TELEPHONY_NETWORK_TYPE_NAMES = [
+  'UNKNOWN', 'GPRS', 'EDGE', 'UMTS', 'CDMA', 'EVDO_0', 'EVDO_A', '1xRTT', 'HSDPA',
+  'HSUPA', 'HSPA', 'IDEN', 'EVDO_B', 'LTE', 'EHRPD', 'HSPAP', 'GSM', 'TD_SCDMA',
+  'IWLAN', 'LTE_CA', 'NR',
+];
+
+function telephonyNetworkTypeName(type) {
+  return TELEPHONY_NETWORK_TYPE_NAMES[toInt(type)] ?? 'UNKNOWN';
+}
+
+const TELEPHONY_SIM_STATE_CODES = {
+  UNKNOWN: 0, ABSENT: 1, PIN_REQUIRED: 2, PUK_REQUIRED: 3, NETWORK_LOCKED: 4,
+  READY: 5, NOT_READY: 6, PERM_DISABLED: 7, CARD_IO_ERROR: 8, CARD_RESTRICTED: 9, LOADED: 10,
+};
+
+const TELEPHONY_PROPERTIES = new Map();
+const TELEPHONY_SETTINGS_INTS = new Map();
+const TELEPHONY_SIM_COUNTRY_ISO = new Map();
+const TELEPHONY_RADIO_CAPABILITIES = new Set([
+  'CAPABILITY_5G_NR', 'CAPABILITY_5G_NSA', 'CAPABILITY_5G_SA', 'CAPABILITY_5G',
+]);
+
+let TELEPHONY_SERVICE_HANDLE_CACHING = true;
+let TELEPHONY_TEST_IPC = null;
+
+function telephonyEnumObject(vm, descriptor, name, ordinal) {
+  const object = vm.allocateRawObject(descriptor);
+  object.$peer = { vm, name, ordinal };
+  return object;
+}
+
+function telephonyPairObject(vm, first, second) {
+  const object = vm.allocateRawObject('Landroid/util/Pair;');
+  object.$peer = { vm, first, second };
+  return object;
+}
+
+function telephonyPinResult(vm, result) {
+  const object = vm.allocateRawObject('Landroid/telephony/PinResult;');
+  object.$peer = { vm, result: toInt(result) };
+  return object;
+}
+
+function telephonyMapObject(vm, entries) {
+  const object = vm.allocateRawObject('Ljava/util/HashMap;');
+  object.$peer = { map: new Map(entries ?? []) };
+  return object;
+}
+
+function telephonyManagerObject(vm) {
+  if (vm?.getSystemService) {
+    try {
+      const service = vm.getSystemService('telephony');
+      if (service) return service;
+    } catch (_) {
+      // 回退到新建对象。
+    }
+  }
+  const object = vm.allocateRawObject('Landroid/telephony/TelephonyManager;');
+  object.$peer = { vm };
+  return object;
+}
+
+/** 投递 Consumer<Integer> 之类的单参回调，回调异常不影响宿主。 */
+function telephonyInvokeConsume(vm, target, value) {
+  try {
+    vm.invokeInterface(target, 'accept', '(Ljava/lang/Object;)V', [value]);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function telephonyExceptionObject(vm, message) {
+  const object = vm.allocateRawObject('Ljava/lang/RuntimeException;');
+  object.$peer = { vm, message: String(message ?? '') };
+  return object;
+}
+
+function telephonySimStateCode(state) {
+  return TELEPHONY_SIM_STATE_CODES[String(state?.simStateName ?? 'UNKNOWN').toUpperCase()] ?? 0;
+}
+
+function telephonyComponentName(vm, pkg, cls) {
+  return componentNameObject(vm, pkg, cls);
+}
+
+function telephonyEmptyStringArray(vm) {
+  return vm.newArray('[Ljava/lang/String;', 0, null);
+}
+
+function telephonyIntArray(vm, values) {
+  return vm.newArray('[I', values.length, values);
+}
+
+function telephonyLongBitmaskForType(type) {
+  return (1n << BigInt(toInt(type))) & 0xffffffffffn;
+}
+
+function telephonyAllNetworkTypesBitmask() {
+  let mask = 0n;
+  for (let type = 1; type <= 20; type += 1) mask |= 1n << BigInt(type);
+  return mask;
+}
+
+function telephonyBitmaskToString(mask) {
+  let value = 0n;
+  try {
+    value = BigInt(mask);
+  } catch (_) {
+    value = 0n;
+  }
+  const names = [];
+  for (let type = 0; type <= 20; type += 1) {
+    if ((value & (1n << BigInt(type))) !== 0n) names.push(telephonyNetworkTypeName(type));
+  }
+  return names.join(',');
+}
+
+function telephonyResetState(manager) {
+  const tm = telephonyManagerState(manager);
+  tm.phoneStates.clear();
+  tm.callbacks.clear();
+  tm.cellInfoCallbacks.clear();
+  tm.signalRequests.clear();
+  tm.preferredNetworkType.clear();
+  tm.allowedNetworkTypes.clear();
+  tm.allowedNetworkTypesForReason.clear();
+  tm.systemSelectionChannels.clear();
+  tm.carrierImsiKeys.clear();
+  tm.operatorBrandOverrides.clear();
+  tm.roamingOverrides.clear();
+  tm.visualVoicemail.clear();
+  tm.vvmFilterSettings.clear();
+  tm.activeVvmFilterSettings.clear();
+  tm.dataEnabledByReason.clear();
+  tm.mobileDataPolicy.clear();
+  tm.simPowerStates.clear();
+  tm.allowedCarriers.clear();
+  tm.apnOverrides.length = 0;
+  tm.clientRequestStats.clear();
+  tm.carrierRestrictionRules = null;
+  tm.carrierTestOverride = null;
+  tm.iccLockEnabled = false;
+  tm.iccLockPin = null;
+  tm.dataRoamingEnabled = false;
+  tm.videoCallingEnabled = false;
+  tm.emergencyCallbackMode = false;
+  tm.nrDualConnectivity = 1;
+  tm.opportunisticNetworkState = false;
+  tm.multiSimCarrierRestriction = false;
+  tm.otaEmergencyDbInstalled = false;
+  tm.otaEmergencyDbPath = null;
+  TELEPHONY_SIM_COUNTRY_ISO.clear();
+  telephonyManagerState(manager).cleanupActions += 1;
+}
+
   defs.push(
     nativeDef('Landroid/telephony/TelephonyManager;', {
       super: 'Ljava/lang/Object;',
@@ -22936,9 +23214,744 @@ function vmShowChild(self, index) {
         'setPreferredOpportunisticDataSubscription(IZLjava/util/concurrent/Executor;Ljava/util/function/Consumer;)V': () => undefined,
         'getPreferredOpportunisticDataSubscription()I': () => 1,
         'updateAvailableNetworks(Ljava/util/List;Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)V': () => undefined,
+        '<init>(Landroid/content/Context;)V': (self) => { telephonyManagerState(self); },
+        '<init>(Landroid/content/Context;I)V': (self) => { telephonyManagerState(self); },
+        'getMultiSimConfiguration()Landroid/telephony/TelephonyManager$MultiSimVariants;': (_self, _args, vm) =>
+          telephonyEnumObject(vm, 'Landroid/telephony/TelephonyManager$MultiSimVariants;', 'SINGLE', 0),
+        'getMaxNumberOfSimultaneouslyActiveSims()I': () => 1,
+        'isMultiSimEnabled()Z': () => false,
+        'getDeviceSoftwareVersion(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).deviceSoftwareVersion,
+        'getNai(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).nai,
+        'getNeighboringCellInfo()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getCurrentPhoneType()I': (self) => telephonyPhoneState(self, 0).phoneType | 0,
+        'getCurrentPhoneType(I)I': (self, [phone]) => telephonyPhoneState(self, phone).phoneType | 0,
+        'getCurrentPhoneTypeForSlot(I)I': (self, [slot]) => telephonyPhoneState(self, slot).phoneType | 0,
+        'getNetworkOperatorName(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).networkOperatorName,
+        'getNetworkOperator(I)Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).networkOperatorNumeric,
+        'getNetworkOperatorForPhone(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).networkOperatorNumeric,
+        'isNetworkRoaming(I)Z': (self, [phone]) => !!telephonyPhoneState(self, phone).networkRoaming,
+        'getNetworkCountryIsoForPhone(I)Ljava/lang/String;': (self, [phone], vm) =>
+          telephonyPhoneState(self, phone).networkCountryIso ?? localeRegion(vm),
+        'getNetworkType(I)I': (self, [phone]) => telephonyPhoneState(self, phone).networkType | 0,
+        'getDataNetworkType(I)I': (self, [phone]) => telephonyPhoneState(self, phone).dataNetworkType | 0,
+        'getVoiceNetworkType(I)I': (self, [phone]) => telephonyPhoneState(self, phone).voiceNetworkType | 0,
+        'getNetworkTypeName()Ljava/lang/String;': (self) => telephonyNetworkTypeName(telephonyPhoneState(self, 0).networkType),
+        'hasIccCard(I)Z': (self, [phone]) =>
+          String(telephonyPhoneState(self, phone).simStateName).toUpperCase() !== 'ABSENT',
+        'getSimCardState()I': (self) => telephonySimStateCode(telephonyPhoneState(self, 0)),
+        'getSimCardState(I)I': (self, [phone]) => telephonySimStateCode(telephonyPhoneState(self, phone)),
+        'getSimApplicationState()I': (self) => telephonySimStateCode(telephonyPhoneState(self, 0)),
+        'getSimApplicationState(I)I': (self, [phone]) => telephonySimStateCode(telephonyPhoneState(self, phone)),
+        'isApplicationOnUicc(I)Z': (self, [phone]) =>
+          String(telephonyPhoneState(self, phone).simStateName).toUpperCase() !== 'ABSENT',
+        'getSimOperator(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).simOperatorNumeric,
+        'getSimOperatorNumeric()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).simOperatorNumeric,
+        'getSimOperatorNumeric(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).simOperatorNumeric,
+        'getSimOperatorNumericForPhone(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).simOperatorNumeric,
+        'getSimOperatorName(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).simOperatorName,
+        'getSimOperatorNameForPhone(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).simOperatorName,
+        'getSimSerialNumber(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).simSerialNumber,
+        'isLteCdmaEvdoGsmWcdmaEnabled()Z': () => true,
+        'getLteOnCdmaMode(I)I': () => -1,
+        'getUiccSlotsInfo()[Landroid/telephony/UiccSlotInfo;': (_self, _args, vm) =>
+          vm.newArray('[Landroid/telephony/UiccSlotInfo;', 0, null),
+        'refreshUiccProfile()V': (self) => { telephonyManagerState(self).refreshedProfiles += 1; },
+        'switchSlots([I)Z': (self, [slots]) => {
+          const tm = telephonyManagerState(self);
+          tm.switchedSlots = slots?.$data ? [...slots.$data] : [];
+          return true;
+        },
+        'getLogicalToPhysicalSlotMapping()Ljava/util/Map;': (self, _args, vm) => {
+          const tm = telephonyManagerState(self);
+          return telephonyMapObject(vm, [...tm.uiccSlotMapping]);
+        },
+        'getSubscriberId(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).subscriberId,
+        'getCarrierInfoForImsiEncryption(I)Landroid/telephony/ImsiEncryptionInfo;': (self, [phone]) =>
+          telephonyManagerState(self).carrierImsiKeys.get(toInt(phone)) ?? null,
+        'resetCarrierKeysForImsiEncryption()V': (self) => { telephonyManagerState(self).carrierImsiKeys.clear(); },
+        'setCarrierInfoForImsiEncryption(Landroid/telephony/ImsiEncryptionInfo;)V': (self, [info]) => {
+          telephonyManagerState(self).carrierImsiKeys.set(0, info ?? null);
+        },
+        'getGroupIdLevel1(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).groupIdLevel1,
+        'getLine1Number(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).line1Number,
+        'setLine1NumberForDisplay(ILjava/lang/String;Ljava/lang/String;)Z': (self, [phone, number, alphaTag]) => {
+          const state = telephonyPhoneState(self, phone);
+          state.line1Number = jsString(number);
+          state.line1AlphaTag = jsString(alphaTag) ?? '';
+          return true;
+        },
+        'getLine1AlphaTag()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).line1AlphaTag,
+        'getLine1AlphaTag(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).line1AlphaTag,
+        'getMergedSubscriberIds()[Ljava/lang/String;': (self, _args, vm) => {
+          const id = telephonyPhoneState(self, 0).subscriberId;
+          return id ? vm.newArray('[Ljava/lang/String;', 1, [id]) : telephonyEmptyStringArray(vm);
+        },
+        'getMergedImsisFromGroup()[Ljava/lang/String;': (_self, _args, vm) => telephonyEmptyStringArray(vm),
+        'getMsisdn()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).voiceMailNumber,
+        'getMsisdn(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).voiceMailNumber,
+        'getVoiceMailNumber(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).voiceMailNumber,
+        'setVoiceMailNumber(ILjava/lang/String;Ljava/lang/String;)Z': (self, [phone, number, alphaTag]) => {
+          const state = telephonyPhoneState(self, phone);
+          state.voiceMailNumber = jsString(number);
+          state.voiceMailAlphaTag = jsString(alphaTag) ?? '';
+          return true;
+        },
+        'setVisualVoicemailEnabled(Landroid/telecom/PhoneAccountHandle;Z)V': (self, [handle, enabled]) => {
+          telephonyManagerState(self).visualVoicemail.set(String(handle?.$peer?.id ?? 'default'), !!enabled);
+        },
+        'isVisualVoicemailEnabled(Landroid/telecom/PhoneAccountHandle;)Z': (self, [handle]) =>
+          !!telephonyManagerState(self).visualVoicemail.get(String(handle?.$peer?.id ?? 'default')),
+        'getVisualVoicemailSettings()Landroid/os/Bundle;': (_self, _args, vm) => {
+          const object = vm.allocateRawObject('Landroid/os/Bundle;');
+          object.$peer = { map: new Map() };
+          return object;
+        },
+        'enableVisualVoicemailSmsFilter(ILandroid/telephony/VisualVoicemailSmsFilterSettings;)V': (self, [subId, settings]) => {
+          const tm = telephonyManagerState(self);
+          tm.vvmFilterSettings.set(toInt(subId), settings ?? null);
+          tm.activeVvmFilterSettings.set(toInt(subId), settings ?? null);
+        },
+        'disableVisualVoicemailSmsFilter(I)V': (self, [subId]) => {
+          telephonyManagerState(self).activeVvmFilterSettings.delete(toInt(subId));
+        },
+        'getVisualVoicemailSmsFilterSettings(I)Landroid/telephony/VisualVoicemailSmsFilterSettings;': (self, [subId]) =>
+          telephonyManagerState(self).vvmFilterSettings.get(toInt(subId)) ?? null,
+        'getActiveVisualVoicemailSmsFilterSettings(I)Landroid/telephony/VisualVoicemailSmsFilterSettings;': (self, [subId]) =>
+          telephonyManagerState(self).activeVvmFilterSettings.get(toInt(subId)) ?? null,
+        'sendVisualVoicemailSmsForSubscriber(ILjava/lang/String;ILjava/lang/String;Landroid/app/PendingIntent;)V': (self) => {
+          telephonyManagerState(self).visualVoicemailSmsSent += 1;
+        },
+        'setVoiceActivationState(I)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).voiceActivationState = toInt(value);
+        },
+        'setVoiceActivationState(II)V': (self, [phone, value]) => {
+          telephonyPhoneState(self, phone).voiceActivationState = toInt(value);
+        },
+        'setDataActivationState(I)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).dataActivationState = toInt(value);
+        },
+        'setDataActivationState(II)V': (self, [phone, value]) => {
+          telephonyPhoneState(self, phone).dataActivationState = toInt(value);
+        },
+        'getVoiceActivationState()I': (self) => telephonyPhoneState(self, 0).voiceActivationState | 0,
+        'getVoiceActivationState(I)I': (self, [phone]) => telephonyPhoneState(self, phone).voiceActivationState | 0,
+        'getDataActivationState()I': (self) => telephonyPhoneState(self, 0).dataActivationState | 0,
+        'getDataActivationState(I)I': (self, [phone]) => telephonyPhoneState(self, phone).dataActivationState | 0,
+        'getVoiceMessageCount()I': (self) => telephonyPhoneState(self, 0).voiceMessageCount | 0,
+        'getVoiceMessageCount(I)I': (self, [phone]) => telephonyPhoneState(self, phone).voiceMessageCount | 0,
+        'getVoiceMailAlphaTag(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).voiceMailAlphaTag,
+        'getIsimImpi()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).isimImpi,
+        'getIsimDomain()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).isimDomain,
+        'getIsimImpu()[Ljava/lang/String;': (_self, _args, vm) => telephonyEmptyStringArray(vm),
+        'getCallState(I)I': (self, [phone]) => telephonyPhoneState(self, phone).callState | 0,
+        'getCallStateForSlot(I)I': (self, [slot]) => telephonyPhoneState(self, slot).callState | 0,
+        'getCdmaEnhancedRoamingIndicatorDisplayNumber()I': () => 1,
+        'getCdmaEriIconIndex(I)I': () => 1,
+        'getCdmaEriIconMode(I)I': () => 0,
+        'getCdmaEriText()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).cdmaEriText,
+        'getCdmaEriText(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).cdmaEriText,
+        'requestCellInfoUpdate(Landroid/os/WorkSource;Ljava/util/concurrent/Executor;Landroid/telephony/TelephonyManager$CellInfoCallback;)V': (self, [_ws, _executor, callback], vm) => {
+          telephonyManagerState(self).cellInfoCallbacks.add(callback);
+          try {
+            vm.invokeInterface(callback, 'onCellInfo', '(Ljava/util/List;)V', [emptyJavaList(vm)]);
+          } catch (_) { /* 回调可空 */ }
+        },
+        'setCellInfoListRate(I)V': (self, [rate]) => { telephonyManagerState(self).cellInfoListRate = toInt(rate); },
+        'iccOpenLogicalChannelBySlot(ILjava/lang/String;I)Landroid/telephony/IccOpenLogicalChannelResponse;': () => null,
+        'iccOpenLogicalChannel(ILjava/lang/String;I)Landroid/telephony/IccOpenLogicalChannelResponse;': () => null,
+        'iccCloseLogicalChannelBySlot(II)Z': (_self, [channel]) => toInt(channel) >= 0,
+        'iccCloseLogicalChannel(II)Z': (_self, [channel]) => toInt(channel) >= 0,
+        'iccTransmitApduLogicalChannelBySlot(IIIIIIILjava/lang/String;)Ljava/lang/String;': () => null,
+        'iccTransmitApduLogicalChannel(IIIIIIILjava/lang/String;)Ljava/lang/String;': () => null,
+        'iccTransmitApduBasicChannelBySlot(IIIIIILjava/lang/String;)Ljava/lang/String;': () => null,
+        'iccTransmitApduBasicChannel(IIIIIILjava/lang/String;)Ljava/lang/String;': () => null,
+        'iccExchangeSimIO(IIIIIILjava/lang/String;)[B': () => null,
+        'sendEnvelopeWithStatus(ILjava/lang/String;)Ljava/lang/String;': () => null,
+        'nvReadItem(I)Ljava/lang/String;': () => null,
+        'nvWriteItem(ILjava/lang/String;)Z': () => true,
+        'nvWriteCdmaPrl([B)Z': () => true,
+        'nvResetConfig(I)Z': () => true,
+        'resetRadioConfig()Z': (self) => { telephonyManagerState(self).radioConfigResets += 1; return true; },
+        'rebootRadio()Z': () => true,
+        'getSlotIndex()I': () => 0,
+        'requestNumberVerification(Landroid/telephony/PhoneNumberRange;JLjava/util/concurrent/Executor;Landroid/telephony/NumberVerificationCallback;)V': (_self, [_range, _timeout, _executor, callback], vm) => {
+          if (!callback) return;
+          try {
+            vm.invokeInterface(callback, 'onVerificationSuccess', '(Ljava/lang/String;)V', ['']);
+          } catch (_) {
+            try {
+              vm.invokeInterface(callback, 'onVerificationFailed', '(I)V', [1]);
+            } catch (_e) { /* 回调可空 */ }
+          }
+        },
+        'getSimCount()I': () => 1,
+        'getIsimIst()Ljava/lang/String;': () => null,
+        'getIsimPcscf()[Ljava/lang/String;': (_self, _args, vm) => telephonyEmptyStringArray(vm),
+        'getIccAuthentication(IIILjava/lang/String;)Ljava/lang/String;': () => null,
+        'getForbiddenPlmns(II)[Ljava/lang/String;': (_self, _args, vm) => telephonyEmptyStringArray(vm),
+        'getPcscfAddress(Ljava/lang/String;)[Ljava/lang/String;': (_self, _args, vm) => telephonyEmptyStringArray(vm),
+        'resetIms(I)V': (self, [phone]) => { telephonyPhoneState(self, phone).imsRegistered = false; },
+        'enableIms(I)V': (self, [phone]) => { telephonyPhoneState(self, phone).imsRegistered = true; },
+        'disableIms(I)V': (self, [phone]) => { telephonyPhoneState(self, phone).imsRegistered = false; },
+        'getImsRegistration(II)Landroid/telephony/ims/aidl/IImsRegistration;': () => null,
+        'getImsConfig(II)Landroid/telephony/ims/aidl/IImsConfig;': () => null,
+        'setImsRegistrationState(Z)V': (self, [registered]) => {
+          telephonyPhoneState(self, 0).imsRegistered = !!registered;
+        },
+        'getPreferredNetworkType(I)I': (self, [phone]) => {
+          const tm = telephonyManagerState(self);
+          return toInt(tm.preferredNetworkType.get(toInt(phone)) ?? telephonyPhoneState(self, phone).preferredNetworkType);
+        },
+        'getPreferredNetworkTypeBitmask()J': (self) =>
+          telephonyLongBitmaskForType(telephonyPhoneState(self, 0).preferredNetworkType),
+        'getAllowedNetworkTypesBitmask()J': (self) => {
+          const tm = telephonyManagerState(self);
+          return tm.allowedNetworkTypes.get(0) ?? telephonyAllNetworkTypesBitmask();
+        },
+        'getAllowedNetworkTypes()J': (self) => {
+          const tm = telephonyManagerState(self);
+          return tm.allowedNetworkTypes.get(0) ?? telephonyAllNetworkTypesBitmask();
+        },
+        'getAvailableNetworks()Lcom/android/internal/telephony/CellNetworkScanResult;': () => null,
+        'requestNetworkScan(Landroid/telephony/NetworkScanRequest;Landroid/telephony/TelephonyScanManager$NetworkScanCallback;)Landroid/telephony/NetworkScan;': (self, [request]) => {
+          telephonyManagerState(self).lastNetworkScanRequest = request ?? null;
+          return null;
+        },
+        'setNetworkSelectionModeManual(Lcom/android/internal/telephony/OperatorInfo;Z)Z': () => true,
+        'isInEmergencySmsMode()Z': (self) => !!telephonyManagerState(self).emergencyCallbackMode,
+        'setPreferredNetworkType(II)Z': (self, [phone, type]) => {
+          telephonyManagerState(self).preferredNetworkType.set(toInt(phone), toInt(type));
+          telephonyPhoneState(self, phone).preferredNetworkType = toInt(type);
+          return true;
+        },
+        'setPreferredNetworkTypeBitmask(J)Z': () => true,
+        'setAllowedNetworkTypes(J)Z': (self, [mask]) => {
+          telephonyManagerState(self).allowedNetworkTypes.set(0, BigInt(mask));
+          return true;
+        },
+        'setAllowedNetworkTypesForReason(IJ)V': (self, [reason, mask]) => {
+          telephonyManagerState(self).allowedNetworkTypesForReason.set(toInt(reason), BigInt(mask));
+        },
+        'getAllowedNetworkTypesForReason(I)J': (self, [reason]) =>
+          telephonyManagerState(self).allowedNetworkTypesForReason.get(toInt(reason)) ?? telephonyAllNetworkTypesBitmask(),
+        'setPreferredNetworkTypeToGlobal(I)Z': () => true,
+        'isTetheringApnRequired()Z': () => false,
+        'isTetheringApnRequired(I)Z': () => false,
+        'hasCarrierPrivileges(I)Z': () => false,
+        'setOperatorBrandOverride(ILjava/lang/String;)Z': (self, [phone, brand]) => {
+          telephonyManagerState(self).operatorBrandOverrides.set(toInt(phone), jsString(brand));
+          return true;
+        },
+        'setRoamingOverride(Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Z': (self, args) => {
+          telephonyManagerState(self).roamingOverrides.set(0, [...args]);
+          return true;
+        },
+        'setRoamingOverride(ILjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Z': (self, [phone, ...rest]) => {
+          telephonyManagerState(self).roamingOverrides.set(toInt(phone), rest);
+          return true;
+        },
+        'getCdmaMdn()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).cdmaMdn,
+        'getCdmaMdn(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).cdmaMdn,
+        'getCdmaMin()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).cdmaMin,
+        'getCdmaMin(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).cdmaMin,
+        'checkCarrierPrivilegesForPackage(Ljava/lang/String;)I': () => 0,
+        'checkCarrierPrivilegesForPackageAnyPhone(Ljava/lang/String;)I': () => 0,
+        'getCarrierPackageNamesForIntent(Landroid/content/Intent;)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getCarrierPackageNamesForIntentAndPhone(Landroid/content/Intent;I)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getPackagesWithCarrierPrivileges()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getCarrierPrivilegedPackagesForAllActiveSubscriptions()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'dial(Ljava/lang/String;)V': (self, [number]) => {
+          telephonyManagerState(self).dialedNumber = jsString(number);
+          telephonyPhoneState(self, 0).callState = 2;
+        },
+        'call(Ljava/lang/String;Ljava/lang/String;)V': (self, [number, uri]) => {
+          telephonyManagerState(self).dialedNumber = jsString(number ?? uri);
+          telephonyPhoneState(self, 0).callState = 2;
+        },
+        'endCall()Z': (self) => {
+          telephonyPhoneState(self, 0).callState = 0;
+          return true;
+        },
+        'answerRingingCall()V': (self) => { telephonyPhoneState(self, 0).callState = 2; },
+        'silenceRinger()V': () => undefined,
+        'isOffhook()Z': (self) => (telephonyPhoneState(self, 0).callState | 0) === 2,
+        'isRinging()Z': (self) => (telephonyPhoneState(self, 0).callState | 0) === 1,
+        'isIdle()Z': (self) => (telephonyPhoneState(self, 0).callState | 0) === 0,
+        'isRadioOn()Z': (self) => (telephonyPhoneState(self, 0).radioPowerState | 0) === 1,
+        'supplyPin(Ljava/lang/String;)Z': (self, [pin]) => {
+          if (!jsString(pin)) return false;
+          telephonyPhoneState(self, 0).simStateName = 'READY';
+          return true;
+        },
+        'supplyPuk(Ljava/lang/String;Ljava/lang/String;)Z': (self, [puk, pin]) => {
+          if (!jsString(puk) || !jsString(pin)) return false;
+          telephonyPhoneState(self, 0).simStateName = 'READY';
+          return true;
+        },
+        'supplyPinReportResult(Ljava/lang/String;)[I': (self, [pin], vm) => {
+          const ok = !!jsString(pin);
+          if (ok) telephonyPhoneState(self, 0).simStateName = 'READY';
+          return telephonyIntArray(vm, [ok ? 0 : 1, 0]);
+        },
+        'supplyPukReportResult(Ljava/lang/String;Ljava/lang/String;)[I': (self, [puk, pin], vm) => {
+          const ok = !!jsString(puk) && !!jsString(pin);
+          if (ok) telephonyPhoneState(self, 0).simStateName = 'READY';
+          return telephonyIntArray(vm, [ok ? 0 : 1, 0]);
+        },
+        'supplyIccLockPin(Ljava/lang/String;)Landroid/telephony/PinResult;': (self, [pin], vm) => {
+          const ok = !!jsString(pin);
+          if (ok) telephonyPhoneState(self, 0).simStateName = 'READY';
+          return telephonyPinResult(vm, ok ? 0 : 1);
+        },
+        'supplyIccLockPuk(Ljava/lang/String;Ljava/lang/String;)Landroid/telephony/PinResult;': (self, [puk, pin], vm) => {
+          const ok = !!jsString(puk) && !!jsString(pin);
+          if (ok) telephonyPhoneState(self, 0).simStateName = 'READY';
+          return telephonyPinResult(vm, ok ? 0 : 1);
+        },
+        'handlePinMmi(Ljava/lang/String;)Z': (_self, [mmi]) => /^\*\*(04|05|042|052)\*/.test(String(jsString(mmi) ?? '')),
+        'handlePinMmiForSubscriber(ILjava/lang/String;)Z': (_self, [_phone, mmi]) =>
+          /^\*\*(04|05|042|052)\*/.test(String(jsString(mmi) ?? '')),
+        'toggleRadioOnOff()V': (self) => {
+          const state = telephonyPhoneState(self, 0);
+          state.radioPowerState = (state.radioPowerState | 0) === 1 ? 0 : 1;
+        },
+        'setRadio(Z)Z': (self, [enabled]) => {
+          telephonyPhoneState(self, 0).radioPowerState = enabled ? 1 : 0;
+          return true;
+        },
+        'setRadioPower(Z)Z': (self, [enabled]) => {
+          telephonyPhoneState(self, 0).radioPowerState = enabled ? 1 : 0;
+          return true;
+        },
+        'shutdownAllRadios()V': (self) => {
+          const tm = telephonyManagerState(self);
+          telephonyPhoneState(self, 0).radioPowerState = 0;
+          for (const state of tm.phoneStates.values()) state.radioPowerState = 0;
+        },
+        'isAnyRadioPoweredOn()Z': (self) => {
+          const tm = telephonyManagerState(self);
+          for (const state of tm.phoneStates.values()) if ((state.radioPowerState | 0) === 1) return true;
+          return false;
+        },
+        'getRadioPowerState()I': (self) => telephonyPhoneState(self, 0).radioPowerState | 0,
+        'updateServiceLocation()V': (self) => { telephonyManagerState(self).serviceLocationUpdates += 1; },
+        'enableDataConnectivity()Z': (self) => { telephonyPhoneState(self, 0).dataEnabled = true; return true; },
+        'disableDataConnectivity()Z': (self) => { telephonyPhoneState(self, 0).dataEnabled = false; return true; },
+        'isDataConnectivityPossible()Z': (self) => !!telephonyPhoneState(self, 0).dataEnabled,
+        'needsOtaServiceProvisioning()Z': () => false,
+        'getMobileProvisioningUrl()Ljava/lang/String;': () => null,
+        'setDataEnabled(IZ)V': (self, [phone, enabled]) => {
+          telephonyPhoneState(self, phone).dataEnabled = !!enabled;
+        },
+        'getDataEnabled()Z': (self) => !!telephonyPhoneState(self, 0).dataEnabled,
+        'getDataEnabled(I)Z': (self, [phone]) => !!telephonyPhoneState(self, phone).dataEnabled,
+        'getCdmaRoamingMode()I': (self) => telephonyPhoneState(self, 0).cdmaRoamingMode | 0,
+        'setCdmaRoamingMode(I)V': (self, [mode]) => {
+          telephonyPhoneState(self, 0).cdmaRoamingMode = toInt(mode);
+        },
+        'getCdmaSubscriptionMode()I': (self) => telephonyPhoneState(self, 0).cdmaSubscriptionMode | 0,
+        'setCdmaSubscriptionMode(I)V': (self, [mode]) => {
+          telephonyPhoneState(self, 0).cdmaSubscriptionMode = toInt(mode);
+        },
+        'setDataRoamingEnabled(Z)V': (self, [enabled]) => {
+          telephonyManagerState(self).dataRoamingEnabled = !!enabled;
+          telephonyPhoneState(self, 0).dataRoaming = !!enabled;
+        },
+        'invokeOemRilRequestRaw([B[B)I': () => 0,
+        'enableVideoCalling(Z)V': (self, [enabled]) => {
+          telephonyManagerState(self).videoCallingEnabled = !!enabled;
+        },
+        'isVideoCallingEnabled()Z': (self) => !!telephonyManagerState(self).videoCallingEnabled,
+        'isImsRegistered(I)Z': (self, [phone]) => !!telephonyPhoneState(self, phone).imsRegistered,
+        'isImsRegistered()Z': (self) => !!telephonyPhoneState(self, 0).imsRegistered,
+        'isVolteAvailable()Z': (self) => !!telephonyPhoneState(self, 0).imsRegistered,
+        'isVideoTelephonyAvailable()Z': (self) => !!telephonyManagerState(self).videoCallingEnabled,
+        'isWifiCallingAvailable()Z': () => false,
+        'getImsRegTechnologyForMmTel()I': (self) => telephonyPhoneState(self, 0).imsRegTechnology | 0,
+        'setSimOperatorNumeric(Ljava/lang/String;)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).simOperatorNumeric = jsString(value);
+        },
+        'setSimOperatorNumericForPhone(ILjava/lang/String;)V': (self, [phone, value]) => {
+          telephonyPhoneState(self, phone).simOperatorNumeric = jsString(value);
+        },
+        'setSimOperatorName(Ljava/lang/String;)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).simOperatorName = jsString(value);
+        },
+        'setSimOperatorNameForPhone(ILjava/lang/String;)V': (self, [phone, value]) => {
+          telephonyPhoneState(self, phone).simOperatorName = jsString(value);
+        },
+        'setSimCountryIso(Ljava/lang/String;)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).simCountryIso = jsString(value);
+          TELEPHONY_SIM_COUNTRY_ISO.set(0, jsString(value));
+        },
+        'setSimCountryIsoForPhone(ILjava/lang/String;)V': (self, [phone, value]) => {
+          telephonyPhoneState(self, phone).simCountryIso = jsString(value);
+          TELEPHONY_SIM_COUNTRY_ISO.set(toInt(phone), jsString(value));
+        },
+        'setSimState(Ljava/lang/String;)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).simStateName = String(jsString(value) ?? 'UNKNOWN').toUpperCase();
+        },
+        'setSimStateForPhone(ILjava/lang/String;)V': (self, [phone, value]) => {
+          telephonyPhoneState(self, phone).simStateName = String(jsString(value) ?? 'UNKNOWN').toUpperCase();
+        },
+        'setSimPowerState(I)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).simPowerState = toInt(value);
+        },
+        'setSimPowerStateForSlot(II)V': (self, [slot, value]) => {
+          telephonyPhoneState(self, slot).simPowerState = toInt(value);
+        },
+        'setSimPowerState(ILjava/util/concurrent/Executor;Ljava/util/function/Consumer;)V': (self, [value, _executor, consumer], vm) => {
+          telephonyPhoneState(self, 0).simPowerState = toInt(value);
+          telephonyInvokeConsume(vm, consumer, 0);
+        },
+        'setSimPowerStateForSlot(IILjava/util/concurrent/Executor;Ljava/util/function/Consumer;)V': (self, [slot, value, _executor, consumer], vm) => {
+          telephonyPhoneState(self, slot).simPowerState = toInt(value);
+          telephonyInvokeConsume(vm, consumer, 0);
+        },
+        'setBasebandVersion(Ljava/lang/String;)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).basebandVersion = jsString(value);
+        },
+        'setBasebandVersionForPhone(ILjava/lang/String;)V': (self, [phone, value]) => {
+          telephonyPhoneState(self, phone).basebandVersion = jsString(value);
+        },
+        'getBasebandVersion()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).basebandVersion,
+        'getBasebandVersionForPhone(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).basebandVersion,
+        'setPhoneType(I)V': (self, [type]) => { telephonyPhoneState(self, 0).phoneType = toInt(type); },
+        'setPhoneType(II)V': (self, [phone, type]) => { telephonyPhoneState(self, phone).phoneType = toInt(type); },
+        'getOtaSpNumberSchema(Ljava/lang/String;)Ljava/lang/String;': (self) =>
+          telephonyPhoneState(self, 0).otaSpNumberSchema ?? null,
+        'getOtaSpNumberSchemaForPhone(ILjava/lang/String;)Ljava/lang/String;': (self, [phone]) =>
+          telephonyPhoneState(self, phone).otaSpNumberSchema ?? null,
+        'getSmsReceiveCapable(Z)Z': (self) => !!telephonyPhoneState(self, 0).smsReceiveCapable,
+        'getSmsReceiveCapableForPhone(IZ)Z': (self, [phone]) => !!telephonyPhoneState(self, phone).smsReceiveCapable,
+        'getSmsSendCapable(Z)Z': (self) => !!telephonyPhoneState(self, 0).smsSendCapable,
+        'getSmsSendCapableForPhone(IZ)Z': (self, [phone]) => !!telephonyPhoneState(self, phone).smsSendCapable,
+        'getAndUpdateDefaultRespondViaMessageApplication()Landroid/content/ComponentName;': (self, _args, vm) => {
+          const tm = telephonyManagerState(self);
+          if (!tm.defaultRespondViaMessage) {
+            tm.defaultRespondViaMessage = telephonyComponentName(vm, 'com.android.mms', 'com.android.mms.ui.ComposeMessageActivity');
+          }
+          return tm.defaultRespondViaMessage;
+        },
+        'getDefaultRespondViaMessageApplication()Landroid/content/ComponentName;': (self, _args, vm) => {
+          const tm = telephonyManagerState(self);
+          if (!tm.defaultRespondViaMessage) {
+            tm.defaultRespondViaMessage = telephonyComponentName(vm, 'com.android.mms', 'com.android.mms.ui.ComposeMessageActivity');
+          }
+          return tm.defaultRespondViaMessage;
+        },
+        'setNetworkOperatorName(Ljava/lang/String;)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).networkOperatorName = jsString(value);
+        },
+        'setNetworkOperatorNameForPhone(ILjava/lang/String;)V': (self, [phone, value]) => {
+          telephonyPhoneState(self, phone).networkOperatorName = jsString(value);
+        },
+        'setNetworkOperatorNumeric(Ljava/lang/String;)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).networkOperatorNumeric = jsString(value);
+        },
+        'setNetworkOperatorNumericForPhone(ILjava/lang/String;)V': (self, [phone, value]) => {
+          telephonyPhoneState(self, phone).networkOperatorNumeric = jsString(value);
+        },
+        'setNetworkRoaming(Z)V': (self, [value]) => {
+          telephonyPhoneState(self, 0).networkRoaming = !!value;
+        },
+        'setNetworkRoamingForPhone(IZ)V': (self, [phone, value]) => {
+          telephonyPhoneState(self, phone).networkRoaming = !!value;
+        },
+        'setDataNetworkType(I)V': (self, [type]) => {
+          const state = telephonyPhoneState(self, 0);
+          state.dataNetworkType = toInt(type);
+          state.networkType = toInt(type);
+        },
+        'setDataNetworkTypeForPhone(II)V': (self, [phone, type]) => {
+          const state = telephonyPhoneState(self, phone);
+          state.dataNetworkType = toInt(type);
+          state.networkType = toInt(type);
+        },
+        'getSubIdForPhoneAccount(Landroid/telecom/PhoneAccount;)I': () => 1,
+        'getPhoneAccountHandleForSubscriptionId(I)Landroid/telecom/PhoneAccountHandle;': () => null,
+        'factoryReset(I)V': (self) => { telephonyResetState(self); },
+        'resetSettings()V': (self) => { telephonyResetState(self); },
+        'getSimLocale()Ljava/util/Locale;': (_self, _args, vm) => makeDefaultLocaleObject(vm),
+        'getLocaleFromDefaultSim()Ljava/lang/String;': (_self, _args, vm) =>
+          String(vm?.resources?.getConfiguration?.()?.locale || 'en-US'),
+        'requestModemActivityInfo(Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V': (self, [_executor, receiver], vm) => {
+          telephonyManagerState(self).modemActivityRequests += 1;
+          if (!receiver) return;
+          try {
+            vm.invokeInterface(receiver, 'onError', '(Ljava/lang/Throwable;)V',
+              [telephonyExceptionObject(vm, 'Modem activity info unavailable')]);
+          } catch (_) { /* 回调可空 */ }
+        },
+        'getServiceStateForSubscriber(I)Landroid/telephony/ServiceState;': (_self, _args, vm) => buildServiceState(vm),
+        'getCarrierIdFromMccMnc(Ljava/lang/String;)I': () => 0,
+        'getCertsFromCarrierPrivilegeAccessRules()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getAidForAppType(I)Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).aid,
+        'getAidForAppType(II)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).aid,
+        'getEsn()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).esn,
+        'getEsn(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).esn,
+        'getCdmaPrlVersion()Ljava/lang/String;': (self) => telephonyPhoneState(self, 0).cdmaPrlVersion,
+        'getCdmaPrlVersion(I)Ljava/lang/String;': (self, [phone]) => telephonyPhoneState(self, phone).cdmaPrlVersion,
+        'getTelephonyHistograms()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'setAllowedCarriers(ILjava/util/List;)I': (self, [phone, list]) => {
+          telephonyManagerState(self).allowedCarriers.set(toInt(phone), list ?? null);
+          return 0;
+        },
+        'setCarrierRestrictionRules(Landroid/telephony/CarrierRestrictionRules;)I': (self, [rules]) => {
+          telephonyManagerState(self).carrierRestrictionRules = rules ?? null;
+          return 0;
+        },
+        'getAllowedCarriers(I)Ljava/util/List;': (self, [phone], vm) => {
+          const list = telephonyManagerState(self).allowedCarriers.get(toInt(phone));
+          return list ?? emptyJavaList(vm);
+        },
+        'getCarrierRestrictionRules()Landroid/telephony/CarrierRestrictionRules;': (self) =>
+          telephonyManagerState(self).carrierRestrictionRules ?? null,
+        'setCarrierDataEnabled(Z)V': (self, [enabled]) => {
+          telephonyManagerState(self).carrierDataEnabled = !!enabled;
+        },
+        'setRadioEnabled(Z)V': (self, [enabled]) => {
+          telephonyPhoneState(self, 0).radioPowerState = enabled ? 1 : 0;
+        },
+        'reportDefaultNetworkStatus(Z)V': (self, [reported]) => {
+          telephonyManagerState(self).networkStatusReported = !!reported;
+        },
+        'resetAllCarrierActions()V': (self) => {
+          const tm = telephonyManagerState(self);
+          tm.apnOverrides.length = 0;
+          tm.allowedCarriers.clear();
+          tm.carrierRestrictionRules = null;
+          tm.carrierTestOverride = null;
+          tm.cleanupActions += 1;
+        },
+        'setPolicyDataEnabled(Z)V': (self, [enabled]) => {
+          telephonyManagerState(self).policyDataEnabled = !!enabled;
+        },
+        'getClientRequestStats(I)Ljava/util/List;': (self, [subId], vm) => {
+          const list = telephonyManagerState(self).clientRequestStats.get(toInt(subId));
+          return list ?? emptyJavaList(vm);
+        },
+        'getEmergencyCallbackMode()Z': (self) => !!telephonyManagerState(self).emergencyCallbackMode,
+        'getEmergencyCallbackMode(I)Z': (self) => !!telephonyManagerState(self).emergencyCallbackMode,
+        'setAlwaysReportSignalStrength(Z)V': (self, [enabled]) => {
+          telephonyManagerState(self).alwaysReportSignalStrength = !!enabled;
+        },
+        'setCarrierTestOverride(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V': (self, args) => {
+          telephonyManagerState(self).carrierTestOverride = [...args];
+        },
+        'setCarrierTestOverride(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V': (self, args) => {
+          telephonyManagerState(self).carrierTestOverride = [...args];
+        },
+        'getCarrierIdListVersion()I': () => 1,
+        'getNumberOfModemsWithSimultaneousDataConnections()I': () => 1,
+        'setOpportunisticNetworkState(Z)Z': (self, [enabled]) => {
+          telephonyManagerState(self).opportunisticNetworkState = !!enabled;
+          return true;
+        },
+        'isOpportunisticNetworkEnabled()Z': (self) => !!telephonyManagerState(self).opportunisticNetworkState,
+        'getSupportedRadioAccessFamily()J': () => 0x3fffffn,
+        'notifyOtaEmergencyNumberDbInstalled()V': (self) => {
+          telephonyManagerState(self).otaEmergencyDbInstalled = true;
+        },
+        'updateOtaEmergencyNumberDbFilePath(Landroid/os/ParcelFileDescriptor;)V': (self, [fd]) => {
+          const tm = telephonyManagerState(self);
+          tm.otaEmergencyDbPath = fd ?? null;
+          tm.otaEmergencyDbInstalled = true;
+        },
+        'resetOtaEmergencyNumberDbFilePath()V': (self) => { telephonyManagerState(self).otaEmergencyDbPath = null; },
+        'isEmergencyAssistanceEnabled()Z': () => true,
+        'filterEmergencyNumbersByCategories(Ljava/util/Map;I)Ljava/util/Map;': (_self, [source], vm) => {
+          const entries = source?.$peer?.map instanceof Map
+            ? source.$peer.map
+            : (source?.map instanceof Map ? source.map : new Map());
+          return telephonyMapObject(vm, [...entries]);
+        },
+        'isPotentialEmergencyNumber(Ljava/lang/String;)Z': (_self, [number]) =>
+          /^(112|110|119|120|122|911|999)$/.test(String(jsString(number) ?? '')),
+        'getEmergencyNumberDbVersion()I': (self) => telephonyManagerState(self).otaEmergencyDbVersion | 0,
+        'enableModemForSlot(IZ)Z': (self, [slot, enabled]) => {
+          telephonyManagerState(self).simPowerStates.set(toInt(slot), !!enabled);
+          return true;
+        },
+        'setMultiSimCarrierRestriction(Z)V': (self, [restricted]) => {
+          telephonyManagerState(self).multiSimCarrierRestriction = !!restricted;
+        },
+        'doesSwitchMultiSimConfigTriggerReboot()Z': () => false,
+        'getRadioHalVersion()Landroid/util/Pair;': (_self, _args, vm) => telephonyPairObject(vm, 1, 6),
+        'getCarrierPrivilegeStatus(I)I': () => 0,
+        'getDevicePolicyOverrideApns(Landroid/content/Context;)Ljava/util/List;': (self, _args, vm) =>
+          javaListFrom(vm, telephonyManagerState(self).apnOverrides),
+        'addDevicePolicyOverrideApn(Landroid/content/Context;Landroid/telephony/data/ApnSetting;)I': (self, [_context, apn]) => {
+          const list = telephonyManagerState(self).apnOverrides;
+          list.push(apn ?? null);
+          return list.length - 1;
+        },
+        'modifyDevicePolicyOverrideApn(Landroid/content/Context;ILandroid/telephony/data/ApnSetting;)Z': (self, [_context, index, apn]) => {
+          const list = telephonyManagerState(self).apnOverrides;
+          const i = toInt(index);
+          if (i < 0 || i >= list.length) return false;
+          list[i] = apn ?? null;
+          return true;
+        },
+        'isDataEnabledForApn(I)Z': (self) => !!telephonyPhoneState(self, 0).dataEnabled,
+        'isApnMetered(I)Z': () => true,
+        'setSystemSelectionChannels(Ljava/util/List;Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)V': (self, [list, _executor, consumer], vm) => {
+          telephonyManagerState(self).systemSelectionChannels.set(0, list ?? null);
+          telephonyInvokeConsume(vm, consumer, 0);
+        },
+        'setSystemSelectionChannels(Ljava/util/List;)V': (self, [list]) => {
+          telephonyManagerState(self).systemSelectionChannels.set(0, list ?? null);
+        },
+        'getSystemSelectionChannels()Ljava/util/List;': (self, _args, vm) => {
+          const list = telephonyManagerState(self).systemSelectionChannels.get(0);
+          return list ?? emptyJavaList(vm);
+        },
+        'matchesCurrentSimOperator(Ljava/lang/String;ILjava/lang/String;)Z': (self, [mccMnc, phone]) => {
+          const numeric = telephonyPhoneState(self, phone).simOperatorNumeric;
+          return !!numeric && String(jsString(mccMnc) ?? '') === String(numeric);
+        },
+        'getCallForwarding(ILjava/util/concurrent/Executor;Landroid/telephony/TelephonyManager$CallForwardingInfoCallback;)V': (_self, [_subId, _executor, callback], vm) => {
+          if (!callback) return;
+          try {
+            vm.invokeInterface(callback, 'onError', '(I)V', [1]);
+          } catch (_) { /* 回调可空 */ }
+        },
+        'setCallForwarding(Landroid/telephony/CallForwardingInfo;Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)V': (_self, [_info, _executor, consumer], vm) => {
+          telephonyInvokeConsume(vm, consumer, 0);
+        },
+        'getCallWaitingStatus(Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)V': (_self, [_executor, consumer], vm) => {
+          telephonyInvokeConsume(vm, consumer, 0);
+        },
+        'setCallWaitingEnabled(ZLjava/util/concurrent/Executor;Ljava/util/function/Consumer;)V': (_self, [_enabled, _executor, consumer], vm) => {
+          telephonyInvokeConsume(vm, consumer, 0);
+        },
+        'setMobileDataPolicyEnabled(IZ)V': (self, [policy, enabled]) => {
+          telephonyManagerState(self).mobileDataPolicy.set(toInt(policy), !!enabled);
+        },
+        'isMobileDataPolicyEnabled(I)Z': (self, [policy]) =>
+          !!telephonyManagerState(self).mobileDataPolicy.get(toInt(policy)),
+        'isIccLockEnabled()Z': (self) => !!telephonyManagerState(self).iccLockEnabled,
+        'setIccLockEnabled(ZLjava/lang/String;)Landroid/telephony/PinResult;': (self, [enabled, pin], vm) => {
+          const tm = telephonyManagerState(self);
+          tm.iccLockEnabled = !!enabled;
+          tm.iccLockPin = jsString(pin);
+          return telephonyPinResult(vm, 0);
+        },
+        'changeIccLockPin(Ljava/lang/String;Ljava/lang/String;)Landroid/telephony/PinResult;': (self, [oldPin, newPin], vm) => {
+          const tm = telephonyManagerState(self);
+          const expected = tm.iccLockPin;
+          if (expected != null && jsString(oldPin) !== expected) return telephonyPinResult(vm, 1);
+          tm.iccLockPin = jsString(newPin) ?? tm.iccLockPin;
+          return telephonyPinResult(vm, 0);
+        },
+        'notifyUserActivity()V': (self) => { telephonyManagerState(self).userActivityNotifications += 1; },
+        'setNrDualConnectivityState(I)I': (self, [state]) => {
+          telephonyManagerState(self).nrDualConnectivity = toInt(state);
+          return 1;
+        },
+        'isNrDualConnectivityEnabled()Z': (self) => (telephonyManagerState(self).nrDualConnectivity | 0) !== 0,
+        'canConnectTo5GInDsdsMode()Z': () => true,
+        'getEquivalentHomePlmns()Ljava/util/List;': (self, _args, vm) => {
+          const numeric = telephonyPhoneState(self, 0).simOperatorNumeric;
+          return javaListFrom(vm, numeric ? [numeric] : []);
+        },
+        'isRadioInterfaceCapabilitySupported(Ljava/lang/String;)Z': (_self, [capability]) =>
+          TELEPHONY_RADIO_CAPABILITIES.has(String(jsString(capability) ?? '')),
+        'sendThermalMitigationRequest(Landroid/telephony/ThermalMitigationRequest;)I': (self, [request]) => {
+          const tm = telephonyManagerState(self);
+          tm.thermalMitigationRequests += 1;
+          tm.lastThermalRequest = request ?? null;
+          return 0;
+        },
+        'registerTelephonyCallback(Ljava/util/concurrent/Executor;Landroid/telephony/TelephonyCallback;)V': (self, [_executor, callback]) => {
+          if (callback) telephonyManagerState(self).callbacks.add(callback);
+        },
+        'unregisterTelephonyCallback(Landroid/telephony/TelephonyCallback;)V': (self, [callback]) => {
+          telephonyManagerState(self).callbacks.delete(callback);
+        },
+        'bootstrapAuthenticationRequest(ILandroid/net/Uri;Landroid/telephony/gba/UaSecurityProtocolIdentifier;ZLjava/util/concurrent/Executor;Landroid/telephony/TelephonyManager$BootstrapAuthenticationCallback;)V': (self, [_appType, _uri, _protocol, _force, _executor, callback], vm) => {
+          telephonyManagerState(self).bootstrapRequests += 1;
+          if (!callback) return;
+          try {
+            vm.invokeInterface(callback, 'onAuthenticationRequestFailed', '(Ljava/lang/Throwable;)V',
+              [telephonyExceptionObject(vm, 'Bootstrap authentication unsupported')]);
+          } catch (_) { /* 回调可空 */ }
+        },
+        'setSignalStrengthUpdateRequest(Landroid/telephony/SignalStrengthUpdateRequest;)V': (self, [request]) => {
+          const tm = telephonyManagerState(self);
+          if (request) tm.signalRequests.add(request);
+          tm.signalStrengthUpdateRequests += 1;
+        },
+        'clearSignalStrengthUpdateRequest(Landroid/telephony/SignalStrengthUpdateRequest;)V': (self, [request]) => {
+          telephonyManagerState(self).signalRequests.delete(request);
+        },
+        'getPhoneCapability()Landroid/telephony/PhoneCapability;': (_self, _args, vm) => {
+          const object = vm.allocateRawObject('Landroid/telephony/PhoneCapability;');
+          object.$peer = { vm, logicalModemsCount: 1, maxActiveModems: 1, modemCount: 1 };
+          return object;
+        },
+        'prepareForUnattendedReboot()I': () => 1,
+        'getNetworkSlicingConfiguration(Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V': (_self, [_executor, receiver], vm) => {
+          if (!receiver) return;
+          try {
+            vm.invokeInterface(receiver, 'onError', '(Ljava/lang/Throwable;)V',
+              [telephonyExceptionObject(vm, 'Network slicing unsupported')]);
+          } catch (_) { /* 回调可空 */ }
+        },
       },
       staticMethods: {
         'getMaximumCallComposerPictureSize()J': () => 0,
+        'getDefault()Landroid/telephony/TelephonyManager;': (_self, _args, vm) => telephonyManagerObject(vm),
+        'from(Landroid/content/Context;)Landroid/telephony/TelephonyManager;': (_self, _args, vm) => telephonyManagerObject(vm),
+        'getPhoneType(I)I': (_self, [networkType]) => (CDMA_NETWORK_TYPES.has(toInt(networkType)) ? 2 : 1),
+        'getMaxNumberVerificationTimeoutMillis()J': () => 60000n,
+        'getAllNetworkTypes()[I': (_self, _args, vm) =>
+          telephonyIntArray(vm, Array.from({ length: 20 }, (_, i) => i + 1)),
+        'getNetworkTypeName(I)Ljava/lang/String;': (_self, [type]) => telephonyNetworkTypeName(type),
+        'getBitMaskForNetworkType(I)J': (_self, [type]) => telephonyLongBitmaskForType(type),
+        'getSimCountryIso(I)Ljava/lang/String;': (_self, [phone], vm) =>
+          TELEPHONY_SIM_COUNTRY_ISO.get(toInt(phone)) ?? localeRegion(vm),
+        'getSimCountryIsoForPhone(I)Ljava/lang/String;': (_self, [phone], vm) =>
+          TELEPHONY_SIM_COUNTRY_ISO.get(toInt(phone)) ?? localeRegion(vm),
+        'getIntAtIndex(Landroid/content/ContentResolver;Ljava/lang/String;I)I': (_self, [_resolver, key, index]) => {
+          const id = `${jsString(key) ?? ''}#${toInt(index)}`;
+          return toInt(TELEPHONY_SETTINGS_INTS.get(id) ?? 0);
+        },
+        'putIntAtIndex(Landroid/content/ContentResolver;Ljava/lang/String;II)Z': (_self, [_resolver, key, index, value]) => {
+          TELEPHONY_SETTINGS_INTS.set(`${jsString(key) ?? ''}#${toInt(index)}`, toInt(value));
+          return true;
+        },
+        'getTelephonyProperty(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;': (_self, [phone, key, defValue]) => {
+          const id = `${toInt(phone)}:${jsString(key) ?? ''}`;
+          if (TELEPHONY_PROPERTIES.has(id)) return TELEPHONY_PROPERTIES.get(id);
+          const props = systemProperties();
+          const name = jsString(key) ?? '';
+          if (Object.prototype.hasOwnProperty.call(props, name)) return props[name];
+          return jsString(defValue) ?? null;
+        },
+        'getTelephonyProperty(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;': (_self, [key, defValue]) => {
+          const id = `:${jsString(key) ?? ''}`;
+          if (TELEPHONY_PROPERTIES.has(id)) return TELEPHONY_PROPERTIES.get(id);
+          const props = systemProperties();
+          const name = jsString(key) ?? '';
+          if (Object.prototype.hasOwnProperty.call(props, name)) return props[name];
+          return jsString(defValue) ?? null;
+        },
+        'isValidAllowedNetworkTypesReason(I)Z': (_self, [reason]) => {
+          const value = toInt(reason);
+          return value >= 0 && value <= 4;
+        },
+        'getAllNetworkTypesBitmask()J': () => telephonyAllNetworkTypesBitmask(),
+        'convertNetworkTypeBitmaskToString(J)Ljava/lang/String;': (_self, [mask]) => telephonyBitmaskToString(mask),
+        'disableServiceHandleCaching()V': () => { TELEPHONY_SERVICE_HANDLE_CACHING = false; },
+        'enableServiceHandleCaching()V': () => { TELEPHONY_SERVICE_HANDLE_CACHING = true; },
+        'setupITelephonyForTest(Lcom/android/internal/telephony/ITelephony;)V': (_self, [telephony]) => {
+          TELEPHONY_TEST_IPC = telephony ?? null;
+        },
+        'isNetworkTypeValid(I)Z': (_self, [type]) => {
+          const value = toInt(type);
+          return value >= 0 && value <= 20;
+        },
       },
     })
   );

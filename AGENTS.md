@@ -166,11 +166,11 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十六轮 TextView 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window；本轮 TextView 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11315 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10887/12733，缺失 1846（`--json=/tmp/sdk10.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：按缺口排名继续 `TelephonyManager`（327，单类最大，建议单独一轮分 3~4 批补）；补完后按缺口重新排序（用 `/tmp/sdk10.json` 过滤）。IntentFilter/Intent/Activity/LocationManager/AccessibilityManager/AssetManager/MotionEvent/Window/TextView 均已 0 缺失，无需再补。
-- **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=800` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十七轮 TelephonyManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView；本轮 TelephonyManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11642 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11214/12733，缺失 1519（`--json=/tmp/sdk11.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：`TelephonyManager` 已 0 缺失。按 `/tmp/sdk11.json` 重新排序剩余缺口，优先单类缺口最大的宿主类；`IntentFilter/Intent/Activity/LocationManager/AccessibilityManager/AssetManager/MotionEvent/Window/TextView/TelephonyManager` 均已 0 缺失，无需再补。
+- **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=3000` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
 - 入口分层：`apk.js`（核心引擎）/ `android-framework.js`（宿主类 + 模拟器）。
@@ -179,6 +179,20 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-05 第三十七轮：TelephonyManager 隐藏 API）
+
+按 `check-sdk` 缺失清单一次性补全 `android.telephony.TelephonyManager`（327），已 0 缺失：
+
+1. **逐卡状态**：新增 `telephonyManagerState(peer)` / `telephonyPhoneState(peer, phone)` 状态容器（`peer.$tm`），保存每张卡的 SIM 状态、运营商、网络制式、基带、号码、通话/数据/IMS 字段；首次访问即建默认值（GSM 单卡、SIM READY、LTE）。
+2. **静态工具**：`getDefault`/`from` 返回系统服务单例；`getPhoneType(I)` 按 CDMA 制式映射；`getAllNetworkTypes`/`getAllNetworkTypesBitmask`/`getBitMaskForNetworkType`/`convertNetworkTypeBitmaskToString`/`getNetworkTypeName` 走真实制式表；`getTelephonyProperty` 优先读模块属性覆盖再读 `systemProperties()`；`putIntAtIndex`/`getIntAtIndex` 真正落盘到内存表。
+3. **SIM / 运营商**：`setSimState(String)` 映射为 `SIM_STATE_*` 整数，`getSimCardState`/`hasIccCard` 读同一状态；`setSimOperatorNumeric/Name/CountryIso` 与 `ForPhone` 版本写逐卡字段，静态 `getSimCountryIso*` 从覆盖表回读；`setSimPowerState*`、`switchSlots`、`getLogicalToPhysicalSlotMapping` 维护槽位/电源状态。
+4. **网络与通话**：网络制式、运营商名/号、漫游、数据网络制式均支持逐卡读写；`dial/call/endCall/answerRingingCall` 更新 `callState` 并记录 `dialedNumber`，`isOffhook/isRinging/isIdle` 同源；`setRadio/setRadioPower/toggleRadioOnOff/shutdownAllRadios` 维护射频状态。
+5. **数据 / IMS**：`setDataEnabled`、`enable/disableDataConnectivity`、`setDataRoamingEnabled`、reason 级允许制式、NR 双连接、视频通话、IMS 注册与 VoLTE 查询均读写状态；`getServiceStateForSubscriber` 复用 `buildServiceState`。
+6. **回调与静态测试接口**：`requestCellInfoUpdate` 真实调用 `CellInfoCallback.onCellInfo(List)`；Consumer 版本（`setCallWaitingEnabled`、`setSimPowerState`、`setSystemSelectionChannels` 等）通过 `vm.invokeInterface('accept')` 投递结果；`register/unregisterTelephonyCallback` 维护集合；`getRadioHalVersion` 返回 `Pair`，`getPhoneCapability` 返回带 peer 的能力对象。
+7. **回归**：`tests/framework-state.mjs` 新增第 38 段，逐卡写入/读回、网络制式、通话/射频/数据/IMS、ICC 锁、语音信箱、CellInfo/Consumer 回调、静态工具与 `resetSettings` 全覆盖。
+8. **全流程**：`docs:coverage`（483 类 / 11642 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+9. **覆盖率**：`check-sdk` 缺失 1846 → 1519（TelephonyManager 0 缺失），方法覆盖 10887/12733 → 11214/12733。
 
 ### 本轮已完成（2026-12-04 第三十六轮：TextView 隐藏 API）
 
