@@ -6852,6 +6852,69 @@ export function buildFrameworkDefinitions(vm) {
     })
   );
 
+/** android.system.Os 的宿主状态：fd 表、socket 选项、进程组与用户/能力信息。 */
+const OS_HOST_STATE = {
+  fds: new Map(),
+  nextFd: 3,
+  sockopts: new Map(),
+  ioctls: new Map(),
+  ioctlAddresses: new Map(),
+  processGroups: new Map([[1, 1]]),
+  uid: 2000,
+  gid: 2000,
+  caps: null,
+  passwd: [
+    { name: 'root', uid: 0, gid: 0, dir: '/data', shell: '/system/bin/sh' },
+    { name: 'shell', uid: 2000, gid: 2000, dir: '/data', shell: '/system/bin/sh' },
+    { name: 'u0_a0', uid: 10000, gid: 10000, dir: '/data', shell: '/system/bin/sh' },
+  ],
+};
+
+function osFdKey(fd) {
+  const peer = fd?.$peer ?? fd ?? {};
+  return String(peer.fd ?? peer.path ?? '0');
+}
+
+function osAllocateFd(vm, kind, path) {
+  const number = OS_HOST_STATE.nextFd;
+  OS_HOST_STATE.nextFd += 1;
+  const peer = { vm, path: path ?? `$fd:${number}`, fd: number, kind };
+  const object = vm.allocateRawObject('Ljava/io/FileDescriptor;');
+  object.$peer = peer;
+  OS_HOST_STATE.fds.set(number, peer);
+  return object;
+}
+
+function osSockoptKey(fd, level, option) {
+  return `${osFdKey(fd)}:${toInt(level)}:${toInt(option)}`;
+}
+
+function osInetAddress(vm, host) {
+  const address = String(host || '127.0.0.1');
+  const object = vm.allocateRawObject('Ljava/net/InetAddress;');
+  object.$peer = { vm, host: address, address, hostAddress: address, canonicalHostName: address };
+  return object;
+}
+
+function osRefValue(ref) {
+  const peer = ref?.$peer ?? ref ?? null;
+  if (!peer) return null;
+  return peer.value ?? peer.ref ?? null;
+}
+
+function osRefAssign(ref, value) {
+  const peer = ref?.$peer ?? ref ?? null;
+  if (!peer) return;
+  peer.value = value;
+  peer.ref = value;
+}
+
+function osStructObject(vm, descriptor, fields) {
+  const object = vm.allocateRawObject(descriptor);
+  object.$peer = { vm, ...fields };
+  return object;
+}
+
   defs.push(
     nativeDef('Landroid/system/Os;', {
       super: 'Ljava/lang/Object;',
@@ -6978,6 +7041,162 @@ export function buildFrameworkDefinitions(vm) {
         'socketpair(IIILjava/io/FileDescriptor;Ljava/io/FileDescriptor;)V': () => undefined,
         'tcdrain(Ljava/io/FileDescriptor;)V': () => undefined,
         'tcsendbreak(Ljava/io/FileDescriptor;I)V': () => undefined,
+
+        // —— 进程 / 用户 / 资源 ——
+        'getpgid(I)I': (_self, [pid]) => OS_HOST_STATE.processGroups.get(toInt(pid)) ?? toInt(pid),
+        'setpgid(II)V': (_self, [pid, pgid]) => { OS_HOST_STATE.processGroups.set(toInt(pid), toInt(pgid)); },
+        'setreuid(II)V': (_self, [ruid, euid]) => { OS_HOST_STATE.uid = toInt(euid ?? ruid); },
+        'setregid(II)V': (_self, [rgid, egid]) => { OS_HOST_STATE.gid = toInt(egid ?? rgid); },
+        'getpwnam(Ljava/lang/String;)Landroid/system/StructPasswd;': (_self, [name], vm) => {
+          const target = String(jsString(name) ?? '');
+          const entry = OS_HOST_STATE.passwd.find((item) => item.name === target);
+          return entry ? osStructObject(vm, 'Landroid/system/StructPasswd;', entry) : null;
+        },
+        'getpwuid(I)Landroid/system/StructPasswd;': (_self, [uid], vm) => {
+          const target = toInt(uid);
+          const entry = OS_HOST_STATE.passwd.find((item) => item.uid === target);
+          return entry ? osStructObject(vm, 'Landroid/system/StructPasswd;', entry) : null;
+        },
+        'getrlimit(I)Landroid/system/StructRlimit;': (_self, [resource], vm) =>
+          osStructObject(vm, 'Landroid/system/StructRlimit;', {
+            rlimCur: BigInt(toInt(resource) === 7 ? 1024 : 4096),
+            rlimMax: BigInt(toInt(resource) === 7 ? 1048576 : 65536),
+          }),
+        'waitpid(ILandroid/system/Int32Ref;I)I': (_self, [pid, status], vm) => {
+          osRefAssign(status, 0);
+          void vm;
+          return toInt(pid);
+        },
+        'capget(Landroid/system/StructCapUserHeader;)[Landroid/system/StructCapUserData;': (_self, [header], vm) => {
+          const peer = header?.$peer ?? {};
+          const caps = OS_HOST_STATE.caps ?? { effective: 0, permitted: 0, inheritable: 0 };
+          const make = (index) => osStructObject(vm, 'Landroid/system/StructCapUserData;', {
+            effective: caps.effective ?? peer.effective ?? 0,
+            permitted: caps.permitted ?? peer.permitted ?? 0,
+            inheritable: caps.inheritable ?? peer.inheritable ?? 0,
+            index,
+          });
+          return vm.newArray('[Landroid/system/StructCapUserData;', 2, [make(0), make(1)]);
+        },
+        'capset(Landroid/system/StructCapUserHeader;[Landroid/system/StructCapUserData;)V': (_self, [_header, data]) => {
+          const first = data?.$data?.[0]?.$peer ?? {};
+          OS_HOST_STATE.caps = {
+            effective: first.effective ?? 0,
+            permitted: first.permitted ?? 0,
+            inheritable: first.inheritable ?? 0,
+          };
+        },
+
+        // —— 文件系统 / fd ——
+        'realpath(Ljava/lang/String;)Ljava/lang/String;': (_self, [path]) =>
+          VIRTUAL_FS.normalize(String(jsString(path) ?? '/')),
+        'unlink(Ljava/lang/String;)V': (_self, [path]) => {
+          const normalized = VIRTUAL_FS.normalize(String(jsString(path) ?? ''));
+          VIRTUAL_FS.files.delete(normalized);
+          VIRTUAL_FS.dirs.delete(normalized);
+        },
+        'pipe2(I)[Ljava/io/FileDescriptor;': (_self, [_flags], vm) => {
+          const read = osAllocateFd(vm, 'pipe');
+          const write = osAllocateFd(vm, 'pipe');
+          return vm.newArray('[Ljava/io/FileDescriptor;', 2, [read, write]);
+        },
+        'splice(Ljava/io/FileDescriptor;Landroid/system/Int64Ref;Ljava/io/FileDescriptor;Landroid/system/Int64Ref;JI)J': (_self, [fdIn, offIn, _fdOut, offOut, length]) => {
+          const amount = BigInt(length ?? 0);
+          const inOffset = osRefValue(offIn);
+          const outOffset = osRefValue(offOut);
+          if (inOffset != null) osRefAssign(offIn, BigInt(inOffset) + amount);
+          if (outOffset != null) osRefAssign(offOut, BigInt(outOffset) + amount);
+          return amount;
+        },
+
+        // —— socket 选项 / ioctl / 网络 ——
+        'accept(Ljava/io/FileDescriptor;Ljava/net/SocketAddress;)Ljava/io/FileDescriptor;': (_self, [fd, address], vm) => {
+          const peer = fd?.$peer ?? {};
+          const remote = address?.$peer ?? address ?? {};
+          const accepted = osAllocateFd(vm, 'socket', `${peer.path ?? '$socket'}#accept`);
+          accepted.$peer.remoteHost = remote.host ?? remote.address ?? '127.0.0.1';
+          accepted.$peer.remotePort = remote.port ?? 0;
+          return accepted;
+        },
+        'getsockoptByte(Ljava/io/FileDescriptor;II)I': (_self, [fd, level, option]) =>
+          toInt(OS_HOST_STATE.sockopts.get(osSockoptKey(fd, level, option)) ?? 0) & 0xff,
+        'getsockoptInt(Ljava/io/FileDescriptor;II)I': (_self, [fd, level, option]) =>
+          toInt(OS_HOST_STATE.sockopts.get(osSockoptKey(fd, level, option)) ?? 0),
+        'getsockoptInAddr(Ljava/io/FileDescriptor;II)Ljava/net/InetAddress;': (_self, [fd, level, option], vm) => {
+          const value = OS_HOST_STATE.sockopts.get(osSockoptKey(fd, level, option));
+          return value == null ? null : osInetAddress(vm, value);
+        },
+        'getsockoptLinger(Ljava/io/FileDescriptor;II)Landroid/system/StructLinger;': (_self, [fd, level, option], vm) => {
+          const value = OS_HOST_STATE.sockopts.get(osSockoptKey(fd, level, option));
+          if (!value) return null;
+          return osStructObject(vm, 'Landroid/system/StructLinger;', {
+            onoff: value.onoff ?? 0,
+            linger: value.linger ?? 0,
+          });
+        },
+        'getsockoptUcred(Ljava/io/FileDescriptor;II)Landroid/system/StructUcred;': (_self, [_fd, _level, _option], vm) =>
+          osStructObject(vm, 'Landroid/system/StructUcred;', {
+            pid: 1,
+            uid: OS_HOST_STATE.uid,
+            gid: OS_HOST_STATE.gid,
+          }),
+        'setsockoptByte(Ljava/io/FileDescriptor;III)V': (_self, [fd, level, option, value]) => {
+          OS_HOST_STATE.sockopts.set(osSockoptKey(fd, level, option), toInt(value) & 0xff);
+        },
+        'setsockoptIfreq(Ljava/io/FileDescriptor;IILjava/lang/String;)V': (_self, [fd, level, option, value]) => {
+          OS_HOST_STATE.sockopts.set(osSockoptKey(fd, level, option), String(jsString(value) ?? ''));
+        },
+        'setsockoptIpMreqn(Ljava/io/FileDescriptor;III)V': (_self, [fd, level, option, value]) => {
+          OS_HOST_STATE.sockopts.set(osSockoptKey(fd, level, option), toInt(value));
+        },
+        'setsockoptGroupReq(Ljava/io/FileDescriptor;IILandroid/system/StructGroupReq;)V': (_self, [fd, level, option, value]) => {
+          OS_HOST_STATE.sockopts.set(osSockoptKey(fd, level, option), value ?? null);
+        },
+        'setsockoptLinger(Ljava/io/FileDescriptor;IILandroid/system/StructLinger;)V': (_self, [fd, level, option, value]) => {
+          const peer = value?.$peer ?? value ?? {};
+          OS_HOST_STATE.sockopts.set(osSockoptKey(fd, level, option), {
+            onoff: toInt(peer.onoff ?? 0),
+            linger: toInt(peer.linger ?? 0),
+          });
+        },
+        'ioctlInt(Ljava/io/FileDescriptor;I)I': (_self, [fd, request]) =>
+          toInt(OS_HOST_STATE.ioctls.get(`${osFdKey(fd)}:${toInt(request)}`) ?? 0),
+        'ioctlInetAddress(Ljava/io/FileDescriptor;ILjava/lang/String;)Ljava/net/InetAddress;': (_self, [fd, request, ifname], vm) => {
+          const key = `${osFdKey(fd)}:${toInt(request)}:${String(jsString(ifname) ?? '')}`;
+          const host = OS_HOST_STATE.ioctlAddresses.get(key)
+            ?? OS_HOST_STATE.ioctlAddresses.get(toInt(request))
+            ?? '127.0.0.1';
+          return osInetAddress(vm, host);
+        },
+        'getifaddrs()[Landroid/system/StructIfaddrs;': (_self, _args, vm) => {
+          const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+          const entry = osStructObject(vm, 'Landroid/system/StructIfaddrs;', {
+            name: 'wlan0',
+            flags: online ? 0x1103 : 0x1002,
+            addr: '192.168.1.2',
+            netmask: '255.255.255.0',
+          });
+          return vm.newArray('[Landroid/system/StructIfaddrs;', 1, [entry]);
+        },
+        'android_getaddrinfo(Ljava/lang/String;Landroid/system/StructAddrinfo;I)[Ljava/net/InetAddress;': (_self, [host], vm) => {
+          const name = String(jsString(host) ?? '');
+          let address = '127.0.0.1';
+          if (name && name !== 'localhost') {
+            if (/^\d{1,3}(\.\d{1,3}){3}$/.test(name)) address = name;
+            else {
+              let hash = 0;
+              for (let i = 0; i < name.length; i += 1) hash = ((hash << 5) - hash + name.charCodeAt(i)) | 0;
+              address = `10.${(Math.abs(hash) >>> 24) & 0xff}.${(Math.abs(hash) >>> 16) & 0xff}.${(Math.abs(hash) >>> 8) & 0xff}`;
+            }
+          }
+          return vm.newArray('[Ljava/net/InetAddress;', 1, [osInetAddress(vm, address)]);
+        },
+        'getnameinfo(Ljava/net/InetAddress;I)Ljava/lang/String;': (_self, [address]) => {
+          const peer = address?.$peer ?? address ?? {};
+          return String(peer.host ?? peer.address ?? peer.hostAddress ?? '127.0.0.1');
+        },
+        'fcntlVoid(Ljava/io/FileDescriptor;I)I': (_self, [fd, command]) =>
+          toInt(OS_HOST_STATE.ioctls.get(`${osFdKey(fd)}:fcntl:${toInt(command)}`) ?? 0),
       },
     })
   );

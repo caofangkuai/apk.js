@@ -2778,4 +2778,88 @@ call(VB, 'removeVibratorStateListener(Landroid/os/Vibrator$OnVibratorStateChange
 assert.equal(vibrator.$vib.listeners.size, 0);
 }
 
+/* 41. android.system.Os：进程/用户/资源、fd、socket 选项与网络地址 */
+{
+const OS = 'Landroid/system/Os;';
+const os = (key, args = []) => stat(OS, key, args);
+
+assert.equal(os('getpgid(I)I', [1]), 1);
+os('setpgid(II)V', [5, 9]);
+assert.equal(os('getpgid(I)I', [5]), 9);
+os('setreuid(II)V', [1000, 1001]);
+os('setregid(II)V', [1000, 1001]);
+assert.equal(os('getpwnam(Ljava/lang/String;)Landroid/system/StructPasswd;', ['shell']).$peer.uid, 2000);
+assert.equal(os('getpwuid(I)Landroid/system/StructPasswd;', [0]).$peer.name, 'root');
+assert.equal(os('getpwnam(Ljava/lang/String;)Landroid/system/StructPasswd;', ['nobody']), null);
+assert.equal(os('getrlimit(I)Landroid/system/StructRlimit;', [7]).$peer.rlimCur, 1024n);
+const waitStatus = { $peer: { value: 1 } };
+assert.equal(os('waitpid(ILandroid/system/Int32Ref;I)I', [42, waitStatus, 0]), 42);
+assert.equal(waitStatus.$peer.value, 0);
+
+os('capset(Landroid/system/StructCapUserHeader;[Landroid/system/StructCapUserData;)V',
+  [{ $peer: {} }, vm.newArray('[Landroid/system/StructCapUserData;', 1, [{ $peer: { effective: 1, permitted: 2, inheritable: 3 } }])]);
+const caps = os('capget(Landroid/system/StructCapUserHeader;)[Landroid/system/StructCapUserData;', [{ $peer: {} }]);
+assert.equal(caps.$data.length, 2);
+assert.equal(caps.$data[0].$peer.effective, 1);
+assert.equal(caps.$data[0].$peer.permitted, 2);
+
+assert.equal(os('realpath(Ljava/lang/String;)Ljava/lang/String;', ['/data/../data/app/./x']), '/data/app/x');
+VIRTUAL_FS.write('/tmp/os-unlink', new Uint8Array([1, 2, 3]));
+assert.equal(VIRTUAL_FS.exists('/tmp/os-unlink'), true);
+os('unlink(Ljava/lang/String;)V', ['/tmp/os-unlink']);
+assert.equal(VIRTUAL_FS.exists('/tmp/os-unlink'), false);
+
+const pipeFds = os('pipe2(I)[Ljava/io/FileDescriptor;', [0]);
+assert.equal(pipeFds.$data.length, 2);
+assert.equal(pipeFds.$data[0].$peer.kind, 'pipe');
+assert.ok(pipeFds.$data[1].$peer.fd > pipeFds.$data[0].$peer.fd);
+
+const inOffset = { $peer: { value: 5n } };
+const outOffset = { $peer: { value: 10n } };
+assert.equal(os('splice(Ljava/io/FileDescriptor;Landroid/system/Int64Ref;Ljava/io/FileDescriptor;Landroid/system/Int64Ref;JI)J',
+  [pipeFds.$data[0], inOffset, pipeFds.$data[1], outOffset, 3n, 0]), 3n);
+assert.equal(inOffset.$peer.value, 8n);
+assert.equal(outOffset.$peer.value, 13n);
+
+const socketFd = os('accept(Ljava/io/FileDescriptor;Ljava/net/SocketAddress;)Ljava/io/FileDescriptor;',
+  [pipeFds.$data[0], { $peer: { host: '10.0.0.1', port: 8080 } }]);
+assert.equal(socketFd.$peer.remoteHost, '10.0.0.1');
+assert.equal(socketFd.$peer.remotePort, 8080);
+
+const fd = pipeFds.$data[0];
+os('setsockoptByte(Ljava/io/FileDescriptor;III)V', [fd, 1, 2, 200]);
+assert.equal(os('getsockoptByte(Ljava/io/FileDescriptor;II)I', [fd, 1, 2]), 200);
+assert.equal(os('getsockoptInt(Ljava/io/FileDescriptor;II)I', [fd, 1, 2]), 200);
+os('setsockoptIpMreqn(Ljava/io/FileDescriptor;III)V', [fd, 1, 4, 12345]);
+assert.equal(os('getsockoptInt(Ljava/io/FileDescriptor;II)I', [fd, 1, 4]), 12345);
+os('setsockoptIfreq(Ljava/io/FileDescriptor;IILjava/lang/String;)V', [fd, 1, 3, 'wlan0']);
+os('setsockoptGroupReq(Ljava/io/FileDescriptor;IILandroid/system/StructGroupReq;)V', [fd, 1, 6, { $peer: {} }]);
+os('setsockoptLinger(Ljava/io/FileDescriptor;IILandroid/system/StructLinger;)V',
+  [fd, 1, 5, { $peer: { onoff: 1, linger: 30 } }]);
+const linger = os('getsockoptLinger(Ljava/io/FileDescriptor;II)Landroid/system/StructLinger;', [fd, 1, 5]);
+assert.equal(linger.$peer.onoff, 1);
+assert.equal(linger.$peer.linger, 30);
+const ucred = os('getsockoptUcred(Ljava/io/FileDescriptor;II)Landroid/system/StructUcred;', [fd, 1, 7]);
+assert.equal(ucred.$peer.uid, 1001);
+assert.equal(ucred.$peer.gid, 1001);
+assert.equal(os('getsockoptInAddr(Ljava/io/FileDescriptor;II)Ljava/net/InetAddress;', [fd, 1, 2]),
+  null);
+
+assert.equal(os('ioctlInt(Ljava/io/FileDescriptor;I)I', [fd, 1]), 0);
+assert.equal(os('ioctlInetAddress(Ljava/io/FileDescriptor;ILjava/lang/String;)Ljava/net/InetAddress;',
+  [fd, 1, 'wlan0']).$peer.host, '127.0.0.1');
+assert.equal(os('fcntlVoid(Ljava/io/FileDescriptor;I)I', [fd, 3]), 0);
+
+const ifaddrs = os('getifaddrs()[Landroid/system/StructIfaddrs;');
+assert.equal(ifaddrs.$data.length, 1);
+assert.equal(ifaddrs.$data[0].$peer.name, 'wlan0');
+const v4 = os('android_getaddrinfo(Ljava/lang/String;Landroid/system/StructAddrinfo;I)[Ljava/net/InetAddress;',
+  ['8.8.8.8', null, 0]);
+assert.equal(v4.$data[0].$peer.host, '8.8.8.8');
+const local = os('android_getaddrinfo(Ljava/lang/String;Landroid/system/StructAddrinfo;I)[Ljava/net/InetAddress;',
+  ['localhost', null, 0]);
+assert.equal(local.$data[0].$peer.host, '127.0.0.1');
+assert.equal(os('getnameinfo(Ljava/net/InetAddress;I)Ljava/lang/String;', [v4.$data[0], 0]), '8.8.8.8');
+}
+
 console.log('framework state OK');
