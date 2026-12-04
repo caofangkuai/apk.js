@@ -166,8 +166,8 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：本地 HEAD `315e723`（第二十八轮 StrictMode + Process），已推送到 `origin/trae/agent-vx9iLg`，远端同 SHA。后续每轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：`315e723` StrictMode/Process → `ec3fdc5` View 隐藏 API → `a4f6f41` PackageManager → `85779a9` Context/ContextWrapper → `f1600af` ActivityManager → `eb6ea93` StorageManager → `4bb9fe9` UserManager → `5d38ce5` pre-termination backup（分叉起点）。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最近的功能提交是第二十八轮 `315e723`，其后为工作区快照 `23ea1a1` 与本次交接文档提交。后续每轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：本次交接文档提交（HEAD）→ `23ea1a1` 工作区快照 → `315e723` StrictMode/Process → `ec3fdc5` View 隐藏 API → `a4f6f41` PackageManager → `85779a9` Context/ContextWrapper → `f1600af` ActivityManager → `eb6ea93` StorageManager → `4bb9fe9` UserManager → `5d38ce5` pre-termination backup（分叉起点）。
 - **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 10988 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/sdk-android-31.jar` 显示 10559/12733，缺失 2174（`--json=/tmp/sdk/n8.json` 可导出明细）。SDK 31 的 jar 缓存在 `/tmp/sdk/sdk-android-31.jar`，不确定时先 `ls /tmp/sdk`。
 - **下一轮切入点**：`IntentFilter`（缺失 39）+ `Intent`（缺失 38）共 77 个方法，定义分别在 `src/framework/registry.js` 的 IntentFilter 段（约 15130 行）与 Intent 段（约 6343 行）；现成辅助有 `snapshotIterator`、`patternMatcherObject`、`intentPeerOf`、`filterPeerOf`、`cloneIntent`、`makeIntentObject`。之后按缺口排名继续 `Activity`（43）、`LocationManager`（41）、`AccessibilityManager`（34）、`AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=800` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
