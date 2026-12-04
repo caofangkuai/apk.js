@@ -1710,4 +1710,127 @@ call(ACTV, 'onWindowDismissed(ZZ)V', act, [true, true]);
 assert.equal(act.finished, true);
 assert.equal(act.$windowDismissed.finishTask, true);
 
+/* 32. LocationManager：用户维度开关、Controller、位置注入与 GNSS 回调 */
+const LM = 'Landroid/location/LocationManager;';
+const lmPeer = vm.getSystemService('location').$peer;
+const user0 = vm.allocateRawObject('Landroid/os/UserHandle;');
+user0.$peer = { vm, id: 0 };
+const user10 = vm.allocateRawObject('Landroid/os/UserHandle;');
+user10.$peer = { vm, id: 10 };
+
+// 用户维度位置开关
+call(LM, 'setLocationEnabledForUser(ZLandroid/os/UserHandle;)V', lmPeer, [false, user10]);
+assert.equal(call(LM, 'isLocationEnabledForUser(Landroid/os/UserHandle;)Z', lmPeer, [user10]), false);
+call(LM, 'setLocationEnabledForUser(ZLandroid/os/UserHandle;)V', lmPeer, [true, user0]);
+assert.equal(call(LM, 'isLocationEnabledForUser(Landroid/os/UserHandle;)Z', lmPeer, [user0]), true);
+
+// Provider 用户维度开关
+assert.equal(call(LM, 'isProviderEnabledForUser(Ljava/lang/String;Landroid/os/UserHandle;)Z', lmPeer, ['gps', user0]), true);
+assert.equal(call(LM, 'setProviderEnabledForUser(Ljava/lang/String;ZLandroid/os/UserHandle;)Z',
+  lmPeer, ['gps', false, user10]), true);
+assert.equal(call(LM, 'isProviderEnabledForUser(Ljava/lang/String;Landroid/os/UserHandle;)Z', lmPeer, ['gps', user10]), false);
+assert.equal(call(LM, 'isProviderEnabledForUser(Ljava/lang/String;Landroid/os/UserHandle;)Z', lmPeer, ['gps', user0]), true);
+assert.equal(call(LM, 'isProviderEnabledForUser(Ljava/lang/String;Landroid/os/UserHandle;)Z', lmPeer, ['unknown', user0]), false);
+
+// Controller 包与 ADAS GNSS
+call(LM, 'setExtraLocationControllerPackage(Ljava/lang/String;)V', lmPeer, ['com.ctrl']);
+assert.equal(call(LM, 'getExtraLocationControllerPackage()Ljava/lang/String;', lmPeer), 'com.ctrl');
+call(LM, 'setExtraLocationControllerPackageEnabled(Z)V', lmPeer, [true]);
+assert.equal(call(LM, 'isExtraLocationControllerPackageEnabled()Z', lmPeer), true);
+call(LM, 'setLocationControllerExtraPackage(Ljava/lang/String;)V', lmPeer, ['com.ctrl2']);
+assert.equal(lmPeer.$locationControllerExtraPackage, 'com.ctrl2');
+call(LM, 'setLocationControllerExtraPackageEnabled(Z)V', lmPeer, [true]);
+assert.equal(lmPeer.$locationControllerExtraPackageEnabled, true);
+call(LM, 'setAdasGnssLocationEnabled(Z)V', lmPeer, [true]);
+assert.equal(call(LM, 'isAdasGnssLocationEnabled()Z', lmPeer), true);
+
+// 白名单 / allowlist
+vm.$backgroundThrottlingWhitelist = ['com.a'];
+assert.deepEqual(Array.from(call(LM, 'getBackgroundThrottlingWhitelist()[Ljava/lang/String;', lmPeer).$data), ['com.a']);
+vm.$ignoreSettingsWhitelist = ['com.b'];
+assert.deepEqual(Array.from(call(LM, 'getIgnoreSettingsWhitelist()[Ljava/lang/String;', lmPeer).$data), ['com.b']);
+const allowlist = call(LM, 'getIgnoreSettingsAllowlist()Landroid/os/PackageTagsList;', lmPeer);
+assert.deepEqual(allowlist.$peer.packages, ['com.b']);
+
+// Provider 包归属
+assert.equal(call(LM, 'isProviderPackage(Ljava/lang/String;)Z', lmPeer, ['android']), 1);
+assert.equal(call(LM, 'isProviderPackage(Ljava/lang/String;)Z', lmPeer, ['com.example']), 0);
+assert.equal(call(LM, 'isProviderPackage(Ljava/lang/String;Ljava/lang/String;)Z', lmPeer, ['android', 'gps']), 1);
+assert.equal(call(LM, 'isProviderPackage(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z',
+  lmPeer, ['android', 'network', 'com.example']), 1);
+assert.deepEqual(call(LM, 'getProviderPackages(Ljava/lang/String;)Ljava/util/List;', lmPeer, ['gps']).$peer.items,
+  ['android']);
+assert.deepEqual(call(LM, 'getProviderPackages(Ljava/lang/String;)Ljava/util/List;', lmPeer, ['nope']).$peer.items,
+  []);
+
+// injectLocation 分发到真实监听器并成为最后位置
+const receivedLocations = [];
+lmPeer.listeners = new Map([['probe', {
+  listener: { onLocationChanged: (location) => receivedLocations.push(location) },
+}]]);
+const injectedLocation = vm.allocateRawObject('Landroid/location/Location;');
+injectedLocation.$peer = { vm, latitude: 1.5, longitude: 2.5 };
+assert.equal(call(LM, 'injectLocation(Landroid/location/Location;)Z', lmPeer, [injectedLocation]), true);
+assert.ok(receivedLocations[0] === injectedLocation);
+assert.ok(call(LM, 'getLastLocation()Landroid/location/Location;', lmPeer) === injectedLocation);
+assert.ok(call(LM, 'getLastKnownLocation(Ljava/lang/String;Landroid/location/LastLocationRequest;)Landroid/location/Location;',
+  lmPeer, ['gps', null]) === injectedLocation);
+assert.equal(call(LM, 'injectLocation(Landroid/location/Location;)Z', lmPeer, [null]), false);
+call(LM,
+  'getCurrentLocation(Landroid/location/LocationRequest;Landroid/os/CancellationSignal;Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)V',
+  lmPeer, [{ $peer: { provider: 'gps' } }, null, null, { accept: () => {} }]);
+
+// GNSS 回调注册 / 注销
+const gnssCallback = { $peer: {} };
+assert.equal(call(LM, 'addGpsMeasurementListener(Landroid/location/GpsMeasurementsEvent$Listener;)Z',
+  lmPeer, [gnssCallback]), 1);
+assert.equal(call(LM, 'addGpsMeasurementListener(Landroid/location/GpsMeasurementsEvent$Listener;)Z',
+  lmPeer, [gnssCallback]), 0);
+call(LM, 'removeGpsMeasurementListener(Landroid/location/GpsMeasurementsEvent$Listener;)V', lmPeer, [gnssCallback]);
+assert.equal(lmPeer.$gpsMeasurements.size, 0);
+assert.equal(call(LM,
+  'registerGnssMeasurementsCallback(Landroid/location/GnssRequest;Ljava/util/concurrent/Executor;Landroid/location/GnssMeasurementsEvent$Callback;)Z',
+  lmPeer, [null, null, gnssCallback]), 1);
+call(LM, 'injectGnssMeasurementCorrections(Landroid/location/GnssMeasurementCorrections;)V', lmPeer, [{ $peer: {} }]);
+assert.ok(lmPeer.$lastGnssCorrections);
+assert.equal(call(LM, 'addGpsNavigationMessageListener(Landroid/location/GpsNavigationMessageEvent$Listener;)Z',
+  lmPeer, [gnssCallback]), 1);
+call(LM, 'removeGpsNavigationMessageListener(Landroid/location/GpsNavigationMessageEvent$Listener;)V',
+  lmPeer, [gnssCallback]);
+assert.equal(lmPeer.$gpsNavigationMessages.size, 0);
+
+// Provider 请求变化监听器
+const providerRequestListener = { onProviderRequestChanged: () => {} };
+call(LM, 'addProviderRequestChangedListener(Ljava/util/concurrent/Executor;Landroid/location/provider/ProviderRequest$ChangedListener;)V',
+  lmPeer, [null, providerRequestListener]);
+assert.equal(lmPeer.$providerRequestListeners.has(providerRequestListener), true);
+call(LM, 'removeProviderRequestChangedListener(Landroid/location/provider/ProviderRequest$ChangedListener;)V',
+  lmPeer, [providerRequestListener]);
+assert.equal(lmPeer.$providerRequestListeners.has(providerRequestListener), false);
+
+// 批量定位回调
+assert.equal(call(LM, 'getGnssBatchSize()I', lmPeer), 0);
+const batchDeliveries = [];
+const batchCallback = { onLocationBatch: (locations) => batchDeliveries.push(locations) };
+assert.equal(call(LM,
+  'registerGnssBatchedLocationCallback(JZLandroid/location/BatchedLocationCallback;Landroid/os/Handler;)Z',
+  lmPeer, [1000, false, batchCallback, null]), true);
+assert.equal(call(LM,
+  'registerGnssBatchedLocationCallback(JZLandroid/location/BatchedLocationCallback;Landroid/os/Handler;)Z',
+  lmPeer, [1000, false, batchCallback, null]), false);
+call(LM, 'flushGnssBatch()V', lmPeer);
+assert.equal(batchDeliveries.length, 1);
+assert.ok(lmPeer.$lastBatchFlush > 0);
+assert.equal(call(LM, 'unregisterGnssBatchedLocationCallback(Landroid/location/BatchedLocationCallback;)Z',
+  lmPeer, [batchCallback]), true);
+assert.equal(call(LM, 'unregisterGnssBatchedLocationCallback(Landroid/location/BatchedLocationCallback;)Z',
+  lmPeer, [batchCallback]), false);
+
+// 静态缓存失效
+stat(LM, 'invalidateLocalLocationEnabledCaches()V');
+assert.equal(vm.$locationEnabledCacheVersion, 1);
+stat(LM, 'disableLocalLocationEnabledCaches()V');
+assert.equal(vm.$localLocationEnabledCachesDisabled, true);
+assert.equal(call(LM, 'isLocationEnabledForUser(Landroid/os/UserHandle;)Z', lmPeer, [user10]), false);
+
 console.log('framework state OK');

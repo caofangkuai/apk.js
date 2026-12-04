@@ -1614,6 +1614,53 @@ function testProvider(manager, name) {
   manager.$testProviders.set(jsString(name), { enabled: true });
 }
 
+/** LocationManager 的惰性状态：getSystemService 直接建 raw peer，不一定经过 ctor。 */
+function locationManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return manager;
+  if (!(manager.listeners instanceof Map)) manager.listeners = new Map();
+  if (!(manager.$locationEnabledByUser instanceof Map)) manager.$locationEnabledByUser = new Map();
+  if (!(manager.$providerStates instanceof Map)) manager.$providerStates = new Map();
+  if (!(manager.$providerPackages instanceof Map)) {
+    manager.$providerPackages = new Map([['gps', 'android'], ['network', 'android'], ['passive', 'android']]);
+  }
+  if (!(manager.$gnssMeasurementCallbacks instanceof Set)) manager.$gnssMeasurementCallbacks = new Set();
+  if (!(manager.$gnssNavigationCallbacks instanceof Set)) manager.$gnssNavigationCallbacks = new Set();
+  if (!(manager.$providerRequestListeners instanceof Map)) manager.$providerRequestListeners = new Map();
+  if (!(manager.$batchedCallbacks instanceof Map)) manager.$batchedCallbacks = new Map();
+  if (typeof manager.$locationEnabled !== 'boolean') {
+    manager.$locationEnabled = typeof navigator !== 'undefined' && !!navigator.geolocation;
+  }
+  if (typeof manager.$extraControllerEnabled !== 'boolean') manager.$extraControllerEnabled = false;
+  if (typeof manager.$locationControllerExtraPackageEnabled !== 'boolean') manager.$locationControllerExtraPackageEnabled = false;
+  if (typeof manager.$adasGnssEnabled !== 'boolean') manager.$adasGnssEnabled = false;
+  if (typeof manager.$gnssBatchSize !== 'number') manager.$gnssBatchSize = 0;
+  return manager;
+}
+
+function locationUserKey(user) {
+  return String(user?.$peer?.id ?? 0);
+}
+
+function locationProviderKey(provider, user) {
+  return `${jsString(provider) ?? ''}#${locationUserKey(user)}`;
+}
+
+function locationRequestProvider(request) {
+  const peer = request?.$peer ?? request;
+  return jsString(peer?.provider) ?? 'gps';
+}
+
+/** 向全部 LocationListener 分发一次位置（injectLocation 与测试 Provider 共用）。 */
+function deliverLocationToListeners(manager, vm, location) {
+  for (const entry of [...(manager.listeners?.values?.() ?? [])]) {
+    try {
+      vm.invokeInterface(entry.listener, 'onLocationChanged', '(Landroid/location/Location;)V', [location]);
+    } catch (_) {
+      // 单个监听器异常不影响其它监听器。
+    }
+  }
+}
+
 /** 记录 GNSS 类回调，返回是否首次注册。 */
 function trackGnssCallback(manager, callback, key) {
   if (!callback) return 0;
@@ -22662,6 +22709,24 @@ function vmShowChild(self, index) {
           this.watchId = null;
           this.listeners = new Map();
           this.lastLocation = null;
+          this.context = null;
+          this.service = null;
+          this.$locationEnabled = typeof navigator !== 'undefined' && !!navigator.geolocation;
+          this.$locationEnabledByUser = new Map();
+          this.$providerStates = new Map();
+          this.$providerPackages = new Map([['gps', 'android'], ['network', 'android'], ['passive', 'android']]);
+          this.$extraControllerPackage = null;
+          this.$extraControllerEnabled = false;
+          this.$locationControllerExtraPackage = null;
+          this.$locationControllerExtraPackageEnabled = false;
+          this.$adasGnssEnabled = false;
+          this.$gnssMeasurementCallbacks = new Set();
+          this.$gnssNavigationCallbacks = new Set();
+          this.$providerRequestListeners = new Map();
+          this.$batchedCallbacks = new Map();
+          this.$gnssBatchSize = 0;
+          this.$lastGnssCorrections = null;
+          this.$lastBatchFlush = 0;
         }
       },
       methods: {
@@ -22822,6 +22887,169 @@ function vmShowChild(self, index) {
         'addNmeaListener(Landroid/location/GpsStatus$NmeaListener;)Z': () => 1,
         'removeNmeaListener(Landroid/location/GpsStatus$NmeaListener;)V': () => undefined,
         'sendExtraCommand(Ljava/lang/String;Ljava/lang/String;Landroid/os/Bundle;)Z': () => 0,
+
+        // —— 隐藏 LocationManager API：用户维度开关 / Controller / 位置注入 / GNSS ——
+        '<init>(Landroid/content/Context;Landroid/location/ILocationManager;)V': (self, [context, service]) => {
+          locationManagerState(self);
+          self.context = context ?? null;
+          self.service = service ?? null;
+        },
+        'getBackgroundThrottlingWhitelist()[Ljava/lang/String;': (self, _args, vm) => {
+          const list = Array.isArray(vm.$backgroundThrottlingWhitelist) ? vm.$backgroundThrottlingWhitelist : [];
+          return vm.newArray('[Ljava/lang/String;', list.length, list.map((item) => String(item)));
+        },
+        'getIgnoreSettingsWhitelist()[Ljava/lang/String;': (self, _args, vm) => {
+          const list = Array.isArray(vm.$ignoreSettingsWhitelist) ? vm.$ignoreSettingsWhitelist : [];
+          return vm.newArray('[Ljava/lang/String;', list.length, list.map((item) => String(item)));
+        },
+        'getIgnoreSettingsAllowlist()Landroid/os/PackageTagsList;': (self, _args, vm) => {
+          const list = Array.isArray(vm.$ignoreSettingsWhitelist) ? vm.$ignoreSettingsWhitelist : [];
+          const allowlist = vm.allocateRawObject('Landroid/os/PackageTagsList;');
+          allowlist.$peer = { vm, packages: [...list], tags: new Map() };
+          return allowlist;
+        },
+        'getExtraLocationControllerPackage()Ljava/lang/String;': (self) =>
+          locationManagerState(self).$extraControllerPackage ?? null,
+        'setExtraLocationControllerPackage(Ljava/lang/String;)V': (self, [pkg]) => {
+          locationManagerState(self).$extraControllerPackage = jsString(pkg);
+        },
+        'setExtraLocationControllerPackageEnabled(Z)V': (self, [enabled]) => {
+          locationManagerState(self).$extraControllerEnabled = !!enabled;
+        },
+        'isExtraLocationControllerPackageEnabled()Z': (self) => !!locationManagerState(self).$extraControllerEnabled,
+        'setLocationControllerExtraPackage(Ljava/lang/String;)V': (self, [pkg]) => {
+          locationManagerState(self).$locationControllerExtraPackage = jsString(pkg);
+        },
+        'setLocationControllerExtraPackageEnabled(Z)V': (self, [enabled]) => {
+          locationManagerState(self).$locationControllerExtraPackageEnabled = !!enabled;
+        },
+        'isLocationEnabledForUser(Landroid/os/UserHandle;)Z': (self, [user]) => {
+          const state = locationManagerState(self);
+          const key = locationUserKey(user);
+          return state.$locationEnabledByUser.has(key)
+            ? !!state.$locationEnabledByUser.get(key)
+            : !!state.$locationEnabled;
+        },
+        'setLocationEnabledForUser(ZLandroid/os/UserHandle;)V': (self, [enabled, user]) => {
+          locationManagerState(self).$locationEnabledByUser.set(locationUserKey(user), !!enabled);
+        },
+        'isAdasGnssLocationEnabled()Z': (self) => !!locationManagerState(self).$adasGnssEnabled,
+        'setAdasGnssLocationEnabled(Z)V': (self, [enabled]) => {
+          locationManagerState(self).$adasGnssEnabled = !!enabled;
+        },
+        'isProviderEnabledForUser(Ljava/lang/String;Landroid/os/UserHandle;)Z': (self, [provider, user]) => {
+          const state = locationManagerState(self);
+          const key = locationProviderKey(provider, user);
+          if (state.$providerStates.has(key)) return !!state.$providerStates.get(key);
+          return ['gps', 'network', 'passive'].includes(jsString(provider));
+        },
+        'setProviderEnabledForUser(Ljava/lang/String;ZLandroid/os/UserHandle;)Z': (self, [provider, enabled, user]) => {
+          locationManagerState(self).$providerStates.set(locationProviderKey(provider, user), !!enabled);
+          return true;
+        },
+        'getLastLocation()Landroid/location/Location;': (self) => locationManagerState(self).lastLocation ?? null,
+        'getLastKnownLocation(Ljava/lang/String;Landroid/location/LastLocationRequest;)Landroid/location/Location;': (self) =>
+          locationManagerState(self).lastLocation ?? null,
+        'getCurrentLocation(Landroid/location/LocationRequest;Landroid/os/CancellationSignal;Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)V': (self, [_request, _signal, _executor, consumer], vm) => {
+          startGeolocation(locationManagerState(self), vm, true, consumer);
+        },
+        'requestLocationUpdates(Landroid/location/LocationRequest;Landroid/location/LocationListener;Landroid/os/Looper;)V': (self, [request, listener], vm) => {
+          const state = locationManagerState(self);
+          state.listeners.set(String(listener?.$peer?.id ?? listener?.$id ?? state.listeners.size), {
+            listener,
+            provider: locationRequestProvider(request),
+            request: request ?? null,
+          });
+          startGeolocation(state, vm, false);
+        },
+        'requestLocationUpdates(Landroid/location/LocationRequest;Ljava/util/concurrent/Executor;Landroid/location/LocationListener;)V': (self, [request, executor, listener], vm) => {
+          const state = locationManagerState(self);
+          state.listeners.set(String(listener?.$peer?.id ?? listener?.$id ?? state.listeners.size), {
+            listener,
+            executor: executor ?? null,
+            provider: locationRequestProvider(request),
+            request: request ?? null,
+          });
+          startGeolocation(state, vm, false);
+        },
+        'requestLocationUpdates(Landroid/location/LocationRequest;Landroid/app/PendingIntent;)V': (self, [request, pendingIntent], vm) => {
+          const state = locationManagerState(self);
+          state.$lastRequest = request ?? null;
+          startGeolocation(state, vm, false, pendingIntent);
+        },
+        'injectLocation(Landroid/location/Location;)Z': (self, [location], vm) => {
+          const state = locationManagerState(self);
+          if (!location) return false;
+          state.lastLocation = location;
+          deliverLocationToListeners(state, vm, location);
+          return true;
+        },
+        'isProviderPackage(Ljava/lang/String;)Z': (self, [pkg]) => {
+          const state = locationManagerState(self);
+          return [...state.$providerPackages.values()].includes(jsString(pkg)) ? 1 : 0;
+        },
+        'isProviderPackage(Ljava/lang/String;Ljava/lang/String;)Z': (self, [pkg, provider]) => {
+          const state = locationManagerState(self);
+          return state.$providerPackages.get(jsString(provider)) === jsString(pkg) ? 1 : 0;
+        },
+        'isProviderPackage(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z': (self, [pkg, provider]) => {
+          const state = locationManagerState(self);
+          return state.$providerPackages.get(jsString(provider)) === jsString(pkg) ? 1 : 0;
+        },
+        'getProviderPackages(Ljava/lang/String;)Ljava/util/List;': (self, [provider], vm) => {
+          const pkg = locationManagerState(self).$providerPackages.get(jsString(provider));
+          return listOfStrings(vm, pkg ? [pkg] : []);
+        },
+        'addGpsMeasurementListener(Landroid/location/GpsMeasurementsEvent$Listener;)Z': (self, [listener]) =>
+          trackGnssCallback(locationManagerState(self), listener, '$gpsMeasurements'),
+        'removeGpsMeasurementListener(Landroid/location/GpsMeasurementsEvent$Listener;)V': (self, [listener]) =>
+          untrackGnssCallback(locationManagerState(self), listener, '$gpsMeasurements'),
+        'registerGnssMeasurementsCallback(Landroid/location/GnssRequest;Ljava/util/concurrent/Executor;Landroid/location/GnssMeasurementsEvent$Callback;)Z': (self, [_request, _executor, callback]) =>
+          trackGnssCallback(locationManagerState(self), callback, '$gnssMeasurements'),
+        'injectGnssMeasurementCorrections(Landroid/location/GnssMeasurementCorrections;)V': (self, [corrections]) => {
+          locationManagerState(self).$lastGnssCorrections = corrections ?? null;
+        },
+        'addGpsNavigationMessageListener(Landroid/location/GpsNavigationMessageEvent$Listener;)Z': (self, [listener]) =>
+          trackGnssCallback(locationManagerState(self), listener, '$gpsNavigationMessages'),
+        'removeGpsNavigationMessageListener(Landroid/location/GpsNavigationMessageEvent$Listener;)V': (self, [listener]) =>
+          untrackGnssCallback(locationManagerState(self), listener, '$gpsNavigationMessages'),
+        'addProviderRequestChangedListener(Ljava/util/concurrent/Executor;Landroid/location/provider/ProviderRequest$ChangedListener;)V': (self, [executor, listener]) => {
+          if (!listener) return;
+          locationManagerState(self).$providerRequestListeners.set(listener, { executor: executor ?? null });
+        },
+        'removeProviderRequestChangedListener(Landroid/location/provider/ProviderRequest$ChangedListener;)V': (self, [listener]) => {
+          locationManagerState(self).$providerRequestListeners.delete(listener);
+        },
+        'getGnssBatchSize()I': (self) => locationManagerState(self).$gnssBatchSize | 0,
+        'registerGnssBatchedLocationCallback(JZLandroid/location/BatchedLocationCallback;Landroid/os/Handler;)Z': (self, [period, wakeup, callback, handler]) => {
+          if (!callback) return false;
+          const state = locationManagerState(self);
+          const first = !state.$batchedCallbacks.has(callback);
+          state.$batchedCallbacks.set(callback, { period: Number(period) || 0, wakeup: !!wakeup, handler: handler ?? null });
+          return first;
+        },
+        'flushGnssBatch()V': (self, _args, vm) => {
+          const state = locationManagerState(self);
+          state.$lastBatchFlush = Date.now();
+          for (const callback of [...state.$batchedCallbacks.keys()]) {
+            try {
+              vm.invokeInterface(callback, 'onLocationBatch', '(Ljava/util/List;)V', [listOfStrings(vm, [])]);
+            } catch (_) {
+              // 回调未实现时保留刷新时间戳。
+            }
+          }
+        },
+        'unregisterGnssBatchedLocationCallback(Landroid/location/BatchedLocationCallback;)Z': (self, [callback]) =>
+          locationManagerState(self).$batchedCallbacks.delete(callback),
+      },
+      staticMethods: {
+        'invalidateLocalLocationEnabledCaches()V': (_self, _args, vm) => {
+          vm.$cachedLocationEnabled = null;
+          vm.$locationEnabledCacheVersion = (vm.$locationEnabledCacheVersion | 0) + 1;
+        },
+        'disableLocalLocationEnabledCaches()V': (_self, _args, vm) => {
+          vm.$localLocationEnabledCachesDisabled = true;
+        },
       },
     })
   );

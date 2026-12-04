@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十轮 Activity 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent；本轮 Activity 补全是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11108 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10679/12733，缺失 2054（`--json=/tmp/sdk3.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：按缺口排名继续 `LocationManager`（41）、`AccessibilityManager`（34）、`AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent/Activity 均已 0 缺失，无需再补。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十一轮 LocationManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity；本轮 LocationManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11149 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10720/12733，缺失 2013（`--json=/tmp/sdk5.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：按缺口排名继续 `AccessibilityManager`（34）、`AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent/Activity/LocationManager 均已 0 缺失，无需再补。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=800` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,21 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-04 第三十一轮：LocationManager 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.location.LocationManager`（41），已 0 缺失：
+
+1. **构造与状态**：`<init>(Context,ILocationManager)` 记录 context/service；新增 `locationManagerState` 惰性初始化（`getSystemService` 直接建 raw peer，不经过 ctor），统一维护 listeners、用户开关、Provider 包归属、GNSS 回调、批量回调等状态。
+2. **用户维度开关**：`is/setLocationEnabledForUser` 按 `UserHandle.id` 存 `$locationEnabledByUser`；`is/setProviderEnabledForUser` 按 `provider#userId` 存 `$providerStates`，未设置时回退到 Provider 名单；`isAdasGnssLocationEnabled`/`setAdasGnssLocationEnabled` 读写独立字段。
+3. **Controller 包**：`get/setExtraLocationControllerPackage`、`set/isExtraLocationControllerPackageEnabled`、`setLocationControllerExtraPackage`、`setLocationControllerExtraPackageEnabled` 全部落真实字段。
+4. **白名单**：`getBackgroundThrottlingWhitelist`/`getIgnoreSettingsWhitelist` 读取 VM 级白名单数组；`getIgnoreSettingsAllowlist` 生成携带 packages 的 `PackageTagsList` 对象。
+5. **位置读取与注入**：`getLastLocation`、`getLastKnownLocation(String,LastLocationRequest)` 返回真实最后位置；`injectLocation` 写入位置并通过 `invokeInterface` 分发给全部 LocationListener；`getCurrentLocation(LocationRequest,…)` 复用浏览器 Geolocation。
+6. **Provider 归属**：三个 `isProviderPackage` 重载读取 `$providerPackages`（默认 gps/network/passive → android）；`getProviderPackages` 返回对应包名的真实 `ArrayList`。
+7. **GNSS 回调**：`add/removeGpsMeasurementListener`、`add/removeGpsNavigationMessageListener`、`registerGnssMeasurementsCallback(GnssRequest,…)`、`injectGnssMeasurementCorrections`、`add/removeProviderRequestChangedListener` 全部登记到对应 Set/Map；批量定位的 `register/flush/unregisterGnssBatchedLocationCallback` 维护回调表并在 flush 时回调 `onLocationBatch`、记录刷新时间戳。
+8. **静态缓存**：`invalidateLocalLocationEnabledCaches` 递增 VM 级缓存版本并清空缓存值；`disableLocalLocationEnabledCaches` 设置禁用标记。
+9. **回归**：`tests/framework-state.mjs` 新增第 32 段，覆盖用户维度开关、Controller、白名单、Provider 归属、位置注入分发、GNSS/批量回调与静态缓存；`docs:coverage`（483 类 / 11149 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+10. **覆盖率**：`check-sdk` 缺失 2054 → 2013（LocationManager 0 缺失），方法覆盖 10679/12733 → 10720/12733。
 
 ### 本轮已完成（2026-12-04 第三十轮：Activity 隐藏 API）
 
