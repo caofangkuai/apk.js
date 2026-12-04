@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十一轮 LocationManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity；本轮 LocationManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11149 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10720/12733，缺失 2013（`--json=/tmp/sdk5.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：按缺口排名继续 `AccessibilityManager`（34）、`AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent/Activity/LocationManager 均已 0 缺失，无需再补。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十二轮 AccessibilityManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager；本轮 AccessibilityManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11183 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10754/12733，缺失 1979（`--json=/tmp/sdk6.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：按缺口排名继续 `AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent/Activity/LocationManager/AccessibilityManager 均已 0 缺失，无需再补。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=800` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,21 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-04 第三十二轮：AccessibilityManager 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.view.accessibility.AccessibilityManager`（34），已 0 缺失：
+
+1. **惰性状态**：新增 `accessibilityManagerState`，为 `wrapPeer` 创建的裸 peer 补齐 state/touch/services/high-contrast 监听集合、请求准备器索引、窗口 id、嵌入式层级、交互连接、系统 Action、按钮点击等状态；顺带修复原实现直接访问 `$stateListeners` 在裸 peer 下会抛错的缺陷，并把未定义的 `makeList` 换成 `listOfStrings`。
+2. **客户端/回调与构造**：`<init>(Context,IAccessibilityManager,I)`、`<init>(Context,Handler,IAccessibilityManager,IZ)` 写入 context/handler/service/userId/automatic；`getClient` 稳定复用客户端对象、`removeClient` 真实删除；`getCallback` 稳定复用 Handler.Callback。
+3. **状态监听**：`isHighTextContrastEnabled`、`add/removeHighTextContrastStateChangeListener`、`add/removeAccessibilityServicesStateChangeListener`、`isAccessibilityTracingEnabled`、`setAccessibilityPolicy`、`isAccessibilityVolumeStreamActive` 全部读写真实字段/Map。
+4. **请求准备器与动作统计**：`addAccessibilityRequestPreparer` 同时按 `accessibilityViewId` 建索引，`getRequestPreparersForAccessibilityId` 返回真实列表；`notifyPerformingAction` 累加每个 accessibility id 的调用次数。
+5. **窗口/层级/指纹**：`sendFingerprintGesture` 记录手势并按已启用状态返回；`getAccessibilityWindowId` 读取 token→id 映射（默认 -1）；`associate/disassociateEmbeddedHierarchy` 维护子→父映射。
+6. **Service 与交互连接**：`getInstalledServiceInfoWithComponentName` 按 `pkg/class` 在清单服务里查找；`addAccessibilityInteractionConnection` 分配递增 id 并登记 window/token/package/connection，`removeAccessibilityInteractionConnection` 按窗口或 token 清理；静态 `getInstance` 复用 VM 系统服务，`getInstalledAccessibilityShortcutListAsUser` 返回清单服务列表。
+7. **快捷方式/系统 Action/按钮**：`performAccessibilityShortcut()` 与 `(String)` 记录目标；`register/unregisterSystemAction` 维护 id→RemoteAction；两种 `notifyAccessibilityButtonClicked` 记录点击（含 target），`notifyAccessibilityButtonVisibilityChanged` 记录可见性；`getAccessibilityShortcutTargets` 返回真实列表。
+8. **连接对象**：`setPictureInPictureActionReplacingConnection`、`setWindowMagnificationConnection` 保存连接对象。
+9. **回归**：`tests/framework-state.mjs` 新增第 33 段（块级作用域避免与 AudioManager 的 `AM` 冲突），覆盖裸 peer 惰性状态、客户端/回调、监听器、准备器索引、动作统计、窗口与交互连接、快捷方式与构造器；`docs:coverage`（483 类 / 11183 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+10. **覆盖率**：`check-sdk` 缺失 2013 → 1979（AccessibilityManager 0 缺失），方法覆盖 10720/12733 → 10754/12733。
 
 ### 本轮已完成（2026-12-04 第三十一轮：LocationManager 隐藏 API）
 

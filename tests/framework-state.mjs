@@ -1833,4 +1833,138 @@ stat(LM, 'disableLocalLocationEnabledCaches()V');
 assert.equal(vm.$localLocationEnabledCachesDisabled, true);
 assert.equal(call(LM, 'isLocationEnabledForUser(Landroid/os/UserHandle;)Z', lmPeer, [user10]), false);
 
+/* 33. AccessibilityManager：客户端、状态监听、窗口与 Service 连接 */
+{
+const AM = 'Landroid/view/accessibility/AccessibilityManager;';
+const amObject = vm.getSystemService('accessibility');
+const amPeer = amObject.$peer;
+assert.ok(stat(AM, 'getInstance(Landroid/content/Context;)Landroid/view/accessibility/AccessibilityManager;',
+  [vm.contextObject]) === amObject);
+
+// 惰性状态：裸 peer 也能注册监听（回归此前直接访问 $stateListeners 的缺陷）
+const amStateListener = { $peer: {} };
+assert.equal(call(AM, 'addAccessibilityStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;)Z',
+  amPeer, [amStateListener]), 1);
+assert.equal(call(AM, 'removeAccessibilityStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;)Z',
+  amPeer, [amStateListener]), 1);
+assert.equal(call(AM, 'addTouchExplorationStateChangeListener(Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;)Z',
+  amPeer, [amStateListener]), 1);
+call(AM, 'addTouchExplorationStateChangeListener(Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;Landroid/os/Handler;)V',
+  amPeer, [amStateListener, null]);
+assert.equal(amPeer.$touchListeners.size, 1);
+
+// 客户端与 Handler.Callback 稳定复用
+const amClient = call(AM, 'getClient()Landroid/view/accessibility/IAccessibilityManagerClient;', amPeer);
+assert.ok(call(AM, 'getClient()Landroid/view/accessibility/IAccessibilityManagerClient;', amPeer) === amClient);
+assert.equal(call(AM, 'removeClient()Z', amPeer), true);
+assert.equal(call(AM, 'removeClient()Z', amPeer), false);
+assert.ok(call(AM, 'getClient()Landroid/view/accessibility/IAccessibilityManagerClient;', amPeer) !== amClient);
+assert.ok(call(AM, 'getCallback()Landroid/os/Handler$Callback;', amPeer)
+  === call(AM, 'getCallback()Landroid/os/Handler$Callback;', amPeer));
+
+// 高对比度 / 服务状态 / 追踪 / 策略 / 音量流
+assert.equal(call(AM, 'isHighTextContrastEnabled()Z', amPeer), false);
+call(AM, 'addHighTextContrastStateChangeListener(Landroid/view/accessibility/AccessibilityManager$HighTextContrastChangeListener;Landroid/os/Handler;)V',
+  amPeer, [amStateListener, null]);
+assert.equal(amPeer.$highTextContrastListeners.size, 1);
+call(AM, 'removeHighTextContrastStateChangeListener(Landroid/view/accessibility/AccessibilityManager$HighTextContrastChangeListener;)V',
+  amPeer, [amStateListener]);
+assert.equal(amPeer.$highTextContrastListeners.size, 0);
+call(AM, 'addAccessibilityServicesStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityServicesStateChangeListener;Landroid/os/Handler;)V',
+  amPeer, [amStateListener, null]);
+assert.equal(amPeer.$servicesStateListeners.size, 1);
+call(AM, 'removeAccessibilityServicesStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityServicesStateChangeListener;)V',
+  amPeer, [amStateListener]);
+assert.equal(amPeer.$servicesStateListeners.size, 0);
+assert.equal(call(AM, 'isAccessibilityTracingEnabled()Z', amPeer), false);
+call(AM, 'setAccessibilityPolicy(Landroid/view/accessibility/AccessibilityManager$AccessibilityPolicy;)V', amPeer, [{ $peer: {} }]);
+assert.ok(amPeer.$accessibilityPolicy);
+assert.equal(call(AM, 'isAccessibilityVolumeStreamActive()Z', amPeer), false);
+
+// RequestPreparer 按 accessibility id 索引
+const preparer = { $peer: { accessibilityViewId: 9 } };
+call(AM, 'addAccessibilityRequestPreparer(Landroid/view/accessibility/AccessibilityRequestPreparer;)V', amPeer, [preparer]);
+assert.ok(call(AM, 'getRequestPreparersForAccessibilityId(I)Ljava/util/List;', amPeer, [9]).$peer.items[0] === preparer);
+call(AM, 'removeAccessibilityRequestPreparer(Landroid/view/accessibility/AccessibilityRequestPreparer;)V', amPeer, [preparer]);
+assert.equal(call(AM, 'getRequestPreparersForAccessibilityId(I)Ljava/util/List;', amPeer, [9]).$peer.items.length, 0);
+
+// 动作统计 / 指纹手势 / 窗口 id / 嵌入式层级
+call(AM, 'notifyPerformingAction(I)V', amPeer, [5]);
+call(AM, 'notifyPerformingAction(I)V', amPeer, [5]);
+assert.equal(amPeer.$performingActions.get(5), 2);
+assert.equal(call(AM, 'sendFingerprintGesture(I)Z', amPeer, [3]), false);
+assert.equal(amPeer.$lastFingerprintGesture, 3);
+const windowToken = vm.allocateRawObject('Landroid/os/IBinder;');
+windowToken.$peer = { vm, label: 'window' };
+assert.equal(call(AM, 'getAccessibilityWindowId(Landroid/os/IBinder;)I', amPeer, [windowToken]), -1);
+amPeer.$accessibilityWindowIds.set(windowToken, 42);
+assert.equal(call(AM, 'getAccessibilityWindowId(Landroid/os/IBinder;)I', amPeer, [windowToken]), 42);
+const parentToken = vm.allocateRawObject('Landroid/os/IBinder;');
+parentToken.$peer = { vm, label: 'parent' };
+call(AM, 'associateEmbeddedHierarchy(Landroid/os/IBinder;Landroid/os/IBinder;)V', amPeer, [parentToken, windowToken]);
+assert.ok(amPeer.$embeddedAssociations.get(windowToken) === parentToken);
+call(AM, 'disassociateEmbeddedHierarchy(Landroid/os/IBinder;)V', amPeer, [windowToken]);
+assert.equal(amPeer.$embeddedAssociations.has(windowToken), false);
+
+// Service 信息查找（当前 VM 无清单服务）
+const serviceComponent = vm.allocateRawObject('Landroid/content/ComponentName;');
+serviceComponent.$peer = { vm, pkg: 'com.example', cls: 'com.example.A11y' };
+assert.equal(call(AM,
+  'getInstalledServiceInfoWithComponentName(Landroid/content/ComponentName;)Landroid/accessibilityservice/AccessibilityServiceInfo;',
+  amPeer, [serviceComponent]), null);
+assert.equal(stat(AM, 'getInstalledAccessibilityShortcutListAsUser(Landroid/content/Context;I)Ljava/util/List;',
+  [vm.contextObject, 0]).$peer.items.length, 0);
+
+// 交互连接登记与移除
+const iWindow = { $peer: { token: windowToken } };
+const connection = { $peer: {} };
+assert.equal(call(AM,
+  'addAccessibilityInteractionConnection(Landroid/view/IWindow;Landroid/os/IBinder;Ljava/lang/String;Landroid/view/accessibility/IAccessibilityInteractionConnection;)I',
+  amPeer, [iWindow, windowToken, 'com.example', connection]), 1);
+assert.equal(call(AM,
+  'addAccessibilityInteractionConnection(Landroid/view/IWindow;Landroid/os/IBinder;Ljava/lang/String;Landroid/view/accessibility/IAccessibilityInteractionConnection;)I',
+  amPeer, [iWindow, windowToken, 'com.example', connection]), 2);
+assert.equal(amPeer.$interactionConnections.size, 2);
+call(AM, 'removeAccessibilityInteractionConnection(Landroid/view/IWindow;)V', amPeer, [iWindow]);
+assert.equal(amPeer.$interactionConnections.size, 0);
+
+// 快捷方式 / 系统 Action / 无障碍按钮 / 连接对象
+call(AM, 'performAccessibilityShortcut()V', amPeer);
+assert.equal(amPeer.$lastAccessibilityShortcut, null);
+call(AM, 'performAccessibilityShortcut(Ljava/lang/String;)V', amPeer, ['com.example/Shortcut']);
+assert.equal(amPeer.$lastAccessibilityShortcut, 'com.example/Shortcut');
+const remoteAction = { $peer: {} };
+call(AM, 'registerSystemAction(Landroid/app/RemoteAction;I)V', amPeer, [remoteAction, 7]);
+assert.ok(amPeer.$systemActions.get(7) === remoteAction);
+call(AM, 'unregisterSystemAction(I)V', amPeer, [7]);
+assert.equal(amPeer.$systemActions.has(7), false);
+call(AM, 'notifyAccessibilityButtonClicked(I)V', amPeer, [0]);
+call(AM, 'notifyAccessibilityButtonClicked(ILjava/lang/String;)V', amPeer, [0, 'com.example/Button']);
+assert.equal(amPeer.$accessibilityButtonClicks.length, 2);
+assert.equal(amPeer.$accessibilityButtonClicks[1].target, 'com.example/Button');
+call(AM, 'notifyAccessibilityButtonVisibilityChanged(Z)V', amPeer, [true]);
+assert.equal(amPeer.$accessibilityButtonVisible, true);
+const pipConnection = { $peer: {} };
+call(AM, 'setPictureInPictureActionReplacingConnection(Landroid/view/accessibility/IAccessibilityInteractionConnection;)V',
+  amPeer, [pipConnection]);
+assert.ok(amPeer.$pipActionReplacingConnection === pipConnection);
+const magnificationConnection = { $peer: {} };
+call(AM, 'setWindowMagnificationConnection(Landroid/view/accessibility/IWindowMagnificationConnection;)V',
+  amPeer, [magnificationConnection]);
+assert.ok(amPeer.$windowMagnificationConnection === magnificationConnection);
+amPeer.$accessibilityShortcutTargets = ['com.example/Shortcut'];
+assert.deepEqual(call(AM, 'getAccessibilityShortcutTargets(I)Ljava/util/List;', amPeer, [0]).$peer.items,
+  ['com.example/Shortcut']);
+
+// 两个隐藏构造器写入 context/service/handler/userId
+const amCtor = new (defOf(AM).ctor)(vm);
+call(AM, '<init>(Landroid/content/Context;Landroid/view/accessibility/IAccessibilityManager;I)V',
+  amCtor, [{ $peer: {} }, { $peer: {} }, 10]);
+assert.equal(amCtor.userId, 10);
+const amCtor2 = new (defOf(AM).ctor)(vm);
+call(AM, '<init>(Landroid/content/Context;Landroid/os/Handler;Landroid/view/accessibility/IAccessibilityManager;IZ)V',
+  amCtor2, [{ $peer: {} }, { $peer: {} }, { $peer: {} }, 0, true]);
+assert.equal(amCtor2.automatic, true);
+}
+
 console.log('framework state OK');

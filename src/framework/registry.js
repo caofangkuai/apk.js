@@ -1661,6 +1661,31 @@ function deliverLocationToListeners(manager, vm, location) {
   }
 }
 
+/** AccessibilityManager 的惰性状态：wrapPeer 直接建 peer，不一定经过 ctor。 */
+function accessibilityManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return manager;
+  if (!(manager.$stateListeners instanceof Set)) manager.$stateListeners = new Set();
+  if (!(manager.$touchListeners instanceof Set)) manager.$touchListeners = new Set();
+  if (!(manager.$preparers instanceof Set)) manager.$preparers = new Set();
+  if (!(manager.$highTextContrastListeners instanceof Map)) manager.$highTextContrastListeners = new Map();
+  if (!(manager.$servicesStateListeners instanceof Map)) manager.$servicesStateListeners = new Map();
+  if (!(manager.$requestPreparersById instanceof Map)) manager.$requestPreparersById = new Map();
+  if (!(manager.$performingActions instanceof Map)) manager.$performingActions = new Map();
+  if (!(manager.$accessibilityWindowIds instanceof Map)) manager.$accessibilityWindowIds = new Map();
+  if (!(manager.$embeddedAssociations instanceof Map)) manager.$embeddedAssociations = new Map();
+  if (!(manager.$interactionConnections instanceof Map)) manager.$interactionConnections = new Map();
+  if (!(manager.$systemActions instanceof Map)) manager.$systemActions = new Map();
+  if (!Array.isArray(manager.$accessibilityButtonClicks)) manager.$accessibilityButtonClicks = [];
+  if (!Array.isArray(manager.$accessibilityShortcutTargets)) manager.$accessibilityShortcutTargets = [];
+  if (typeof manager.$accessibilityEnabled !== 'boolean') manager.$accessibilityEnabled = false;
+  if (typeof manager.$highTextContrastEnabled !== 'boolean') manager.$highTextContrastEnabled = false;
+  if (typeof manager.$accessibilityTracingEnabled !== 'boolean') manager.$accessibilityTracingEnabled = false;
+  if (typeof manager.$accessibilityVolumeActive !== 'boolean') manager.$accessibilityVolumeActive = false;
+  if (typeof manager.$accessibilityButtonVisible !== 'boolean') manager.$accessibilityButtonVisible = false;
+  if (typeof manager.$nextInteractionConnectionId !== 'number') manager.$nextInteractionConnectionId = 0;
+  return manager;
+}
+
 /** 记录 GNSS 类回调，返回是否首次注册。 */
 function trackGnssCallback(manager, callback, key) {
   if (!callback) return 0;
@@ -11957,15 +11982,14 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/view/accessibility/AccessibilityManager;', {
       super: 'Ljava/lang/Object;',
       ctor: class AccessibilityManagerPeer {
-        constructor() {
-          this.$stateListeners = new Set();
-          this.$touchListeners = new Set();
-          this.$preparers = new Set();
+        constructor(vm) {
+          this.$vm = vm ?? null;
+          accessibilityManagerState(this);
           this.$lastEvent = null;
         }
       },
       methods: {
-        'isEnabled()Z': () => 0,
+        'isEnabled()Z': (self) => !!accessibilityManagerState(self).$accessibilityEnabled,
         'isTouchExplorationEnabled()Z': () => 0,
         'isRequestFromAccessibilityTool()Z': () => 0,
         'getRecommendedTimeoutMillis(I)I': (_self, [original]) => original | 0,
@@ -11976,11 +12000,11 @@ function vmShowChild(self, index) {
         },
         'getEnabledAccessibilityServiceList(I)Ljava/util/List;': (self, [feedbackType], vm) => {
           // 无障碍总开关关闭时 AOSP 也会返回空列表：服务被安装但没有启用。
-          self.$lastAccessibilityFeedbackType = feedbackType | 0;
-          return makeList(vm, []);
+          accessibilityManagerState(self).$lastAccessibilityFeedbackType = feedbackType | 0;
+          return listOfStrings(vm, []);
         },
-        'getAccessibilityServiceList()Ljava/util/List;': (_self, _args, vm) => makeList(vm, accessibilityServiceInfos(vm)),
-        'getInstalledAccessibilityServiceList()Ljava/util/List;': (_self, _args, vm) => makeList(vm, accessibilityServiceInfos(vm)),
+        'getAccessibilityServiceList()Ljava/util/List;': (_self, _args, vm) => listOfStrings(vm, accessibilityServiceInfos(vm)),
+        'getInstalledAccessibilityServiceList()Ljava/util/List;': (_self, _args, vm) => listOfStrings(vm, accessibilityServiceInfos(vm)),
         'interrupt()V': () => {
           // 无障碍总开关关闭，没有任何已启用的服务可以接收中断请求。
         },
@@ -11991,41 +12015,201 @@ function vmShowChild(self, index) {
         },
         'addAccessibilityStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;)Z': (self, [listener]) => {
           if (!listener) return 0;
-          self.$stateListeners.add(listener);
+          accessibilityManagerState(self).$stateListeners.add(listener);
           return 1;
         },
         'removeAccessibilityStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;)Z': (self, [listener]) => (
-          self.$stateListeners.delete(listener) ? 1 : 0
+          accessibilityManagerState(self).$stateListeners.delete(listener) ? 1 : 0
         ),
         'addAccessibilityStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;Landroid/os/Handler;)V': (self, [listener, handler]) => {
           if (!listener) return;
-          self.$stateListeners.add(listener);
-          self.$stateListenerHandler = handler ?? null;
+          const state = accessibilityManagerState(self);
+          state.$stateListeners.add(listener);
+          state.$stateListenerHandler = handler ?? null;
         },
         'addTouchExplorationStateChangeListener(Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;)Z': (self, [listener]) => {
           if (!listener) return 0;
-          self.$touchListeners.add(listener);
+          accessibilityManagerState(self).$touchListeners.add(listener);
           return 1;
         },
         'removeTouchExplorationStateChangeListener(Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;)Z': (self, [listener]) => (
-          self.$touchListeners.delete(listener) ? 1 : 0
+          accessibilityManagerState(self).$touchListeners.delete(listener) ? 1 : 0
         ),
         'addTouchExplorationStateChangeListener(Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;Landroid/os/Handler;)V': (self, [listener, handler]) => {
           if (!listener) return;
-          self.$touchListeners.add(listener);
-          self.$touchHandler = handler ?? null;
+          const state = accessibilityManagerState(self);
+          state.$touchListeners.add(listener);
+          state.$touchHandler = handler ?? null;
         },
         'addAccessibilityRequestPreparer(Landroid/view/accessibility/AccessibilityRequestPreparer;)V': (self, [preparer]) => {
-          if (preparer) self.$preparers.add(preparer);
+          if (!preparer) return;
+          const state = accessibilityManagerState(self);
+          state.$preparers.add(preparer);
+          const id = (preparer?.$peer?.accessibilityViewId ?? preparer?.$peer?.viewId ?? 0) | 0;
+          if (!state.$requestPreparersById.has(id)) state.$requestPreparersById.set(id, new Set());
+          state.$requestPreparersById.get(id).add(preparer);
         },
         'removeAccessibilityRequestPreparer(Landroid/view/accessibility/AccessibilityRequestPreparer;)V': (self, [preparer]) => {
-          self.$preparers.delete(preparer);
+          const state = accessibilityManagerState(self);
+          state.$preparers.delete(preparer);
+          for (const set of state.$requestPreparersById.values()) set.delete(preparer);
         },
         'getAccessibilityFocusStrokeWidth()I': () => 0,
         'getAccessibilityFocusColor()I': () => 0,
+
+        // —— 隐藏 AccessibilityManager API：客户端、状态监听、窗口与 Service 连接 ——
+        '<init>(Landroid/content/Context;Landroid/view/accessibility/IAccessibilityManager;I)V': (self, [context, service, userId]) => {
+          const state = accessibilityManagerState(self);
+          state.context = context ?? null;
+          state.service = service ?? null;
+          state.userId = userId | 0;
+        },
+        '<init>(Landroid/content/Context;Landroid/os/Handler;Landroid/view/accessibility/IAccessibilityManager;IZ)V': (self, [context, handler, service, userId, automatic]) => {
+          const state = accessibilityManagerState(self);
+          state.context = context ?? null;
+          state.handler = handler ?? null;
+          state.service = service ?? null;
+          state.userId = userId | 0;
+          state.automatic = !!automatic;
+        },
+        'getClient()Landroid/view/accessibility/IAccessibilityManagerClient;': (self, _args, vm) => {
+          const state = accessibilityManagerState(self);
+          if (!state.$client) {
+            const client = vm.allocateRawObject('Landroid/view/accessibility/IAccessibilityManagerClient;');
+            client.$peer = { vm, manager: self, getState: () => (state.$accessibilityEnabled ? 0 : 1) };
+            state.$client = client;
+          }
+          return state.$client;
+        },
+        'removeClient()Z': (self) => {
+          const state = accessibilityManagerState(self);
+          if (!state.$client) return false;
+          state.$client = null;
+          return true;
+        },
+        'getCallback()Landroid/os/Handler$Callback;': (self, _args, vm) => {
+          const state = accessibilityManagerState(self);
+          if (!state.$callback) {
+            const callback = vm.allocateRawObject('Landroid/os/Handler$Callback;');
+            callback.$peer = { vm, manager: self };
+            state.$callback = callback;
+          }
+          return state.$callback;
+        },
+        'isHighTextContrastEnabled()Z': (self) => !!accessibilityManagerState(self).$highTextContrastEnabled,
+        'addAccessibilityServicesStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityServicesStateChangeListener;Landroid/os/Handler;)V': (self, [listener, handler]) => {
+          if (!listener) return;
+          accessibilityManagerState(self).$servicesStateListeners.set(listener, { handler: handler ?? null });
+        },
+        'removeAccessibilityServicesStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityServicesStateChangeListener;)V': (self, [listener]) => {
+          accessibilityManagerState(self).$servicesStateListeners.delete(listener);
+        },
+        'isAccessibilityTracingEnabled()Z': (self) => !!accessibilityManagerState(self).$accessibilityTracingEnabled,
+        'getRequestPreparersForAccessibilityId(I)Ljava/util/List;': (self, [accessibilityId], vm) => {
+          const preparers = accessibilityManagerState(self).$requestPreparersById.get(accessibilityId | 0);
+          return listOfStrings(vm, [...(preparers ?? [])]);
+        },
+        'notifyPerformingAction(I)V': (self, [accessibilityId]) => {
+          const state = accessibilityManagerState(self);
+          const id = accessibilityId | 0;
+          state.$performingActions.set(id, (state.$performingActions.get(id) | 0) + 1);
+        },
+        'addHighTextContrastStateChangeListener(Landroid/view/accessibility/AccessibilityManager$HighTextContrastChangeListener;Landroid/os/Handler;)V': (self, [listener, handler]) => {
+          if (!listener) return;
+          accessibilityManagerState(self).$highTextContrastListeners.set(listener, { handler: handler ?? null });
+        },
+        'removeHighTextContrastStateChangeListener(Landroid/view/accessibility/AccessibilityManager$HighTextContrastChangeListener;)V': (self, [listener]) => {
+          accessibilityManagerState(self).$highTextContrastListeners.delete(listener);
+        },
+        'setAccessibilityPolicy(Landroid/view/accessibility/AccessibilityManager$AccessibilityPolicy;)V': (self, [policy]) => {
+          accessibilityManagerState(self).$accessibilityPolicy = policy ?? null;
+        },
+        'isAccessibilityVolumeStreamActive()Z': (self) => !!accessibilityManagerState(self).$accessibilityVolumeActive,
+        'sendFingerprintGesture(I)Z': (self, [gesture]) => {
+          const state = accessibilityManagerState(self);
+          state.$lastFingerprintGesture = gesture | 0;
+          return !!state.$accessibilityEnabled;
+        },
+        'getAccessibilityWindowId(Landroid/os/IBinder;)I': (self, [token]) => {
+          const id = accessibilityManagerState(self).$accessibilityWindowIds.get(token);
+          return id === undefined ? -1 : (id | 0);
+        },
+        'associateEmbeddedHierarchy(Landroid/os/IBinder;Landroid/os/IBinder;)V': (self, [parent, child]) => {
+          if (!child) return;
+          accessibilityManagerState(self).$embeddedAssociations.set(child, parent ?? null);
+        },
+        'disassociateEmbeddedHierarchy(Landroid/os/IBinder;)V': (self, [child]) => {
+          accessibilityManagerState(self).$embeddedAssociations.delete(child);
+        },
+        'getInstalledServiceInfoWithComponentName(Landroid/content/ComponentName;)Landroid/accessibilityservice/AccessibilityServiceInfo;': (self, [component], vm) => {
+          const pkg = component?.$peer?.pkg ?? '';
+          const cls = component?.$peer?.cls ?? '';
+          const id = `${pkg}/${cls}`;
+          return accessibilityServiceInfos(self.$vm ?? vm).find((info) => info.$peer?.id === id) ?? null;
+        },
+        'addAccessibilityInteractionConnection(Landroid/view/IWindow;Landroid/os/IBinder;Ljava/lang/String;Landroid/view/accessibility/IAccessibilityInteractionConnection;)I': (self, [window, token, packageName, connection]) => {
+          const state = accessibilityManagerState(self);
+          const id = (state.$nextInteractionConnectionId | 0) + 1;
+          state.$nextInteractionConnectionId = id;
+          state.$interactionConnections.set(id, {
+            window: window ?? null,
+            token: token ?? null,
+            packageName: jsString(packageName),
+            connection: connection ?? null,
+          });
+          return id;
+        },
+        'removeAccessibilityInteractionConnection(Landroid/view/IWindow;)V': (self, [window]) => {
+          const state = accessibilityManagerState(self);
+          const windowToken = window?.$peer?.token ?? null;
+          for (const [id, entry] of [...state.$interactionConnections]) {
+            if (entry.window === window || (windowToken && entry.token === windowToken)) {
+              state.$interactionConnections.delete(id);
+            }
+          }
+        },
+        'performAccessibilityShortcut()V': (self) => {
+          accessibilityManagerState(self).$lastAccessibilityShortcut = null;
+        },
+        'performAccessibilityShortcut(Ljava/lang/String;)V': (self, [target]) => {
+          accessibilityManagerState(self).$lastAccessibilityShortcut = jsString(target) ?? null;
+        },
+        'registerSystemAction(Landroid/app/RemoteAction;I)V': (self, [action, actionId]) => {
+          accessibilityManagerState(self).$systemActions.set(actionId | 0, action ?? null);
+        },
+        'unregisterSystemAction(I)V': (self, [actionId]) => {
+          accessibilityManagerState(self).$systemActions.delete(actionId | 0);
+        },
+        'notifyAccessibilityButtonClicked(I)V': (self, [displayId]) => {
+          accessibilityManagerState(self).$accessibilityButtonClicks.push({ displayId: displayId | 0 });
+        },
+        'notifyAccessibilityButtonClicked(ILjava/lang/String;)V': (self, [displayId, target]) => {
+          accessibilityManagerState(self).$accessibilityButtonClicks.push({
+            displayId: displayId | 0,
+            target: jsString(target) ?? null,
+          });
+        },
+        'notifyAccessibilityButtonVisibilityChanged(Z)V': (self, [visible]) => {
+          accessibilityManagerState(self).$accessibilityButtonVisible = !!visible;
+        },
+        'setPictureInPictureActionReplacingConnection(Landroid/view/accessibility/IAccessibilityInteractionConnection;)V': (self, [connection]) => {
+          accessibilityManagerState(self).$pipActionReplacingConnection = connection ?? null;
+        },
+        'getAccessibilityShortcutTargets(I)Ljava/util/List;': (self, [displayId], vm) => {
+          void displayId;
+          return listOfStrings(vm, [...accessibilityManagerState(self).$accessibilityShortcutTargets]);
+        },
+        'setWindowMagnificationConnection(Landroid/view/accessibility/IWindowMagnificationConnection;)V': (self, [connection]) => {
+          accessibilityManagerState(self).$windowMagnificationConnection = connection ?? null;
+        },
       },
       staticMethods: {
         'isAccessibilityButtonSupported()Z': () => 1,
+        'getInstance(Landroid/content/Context;)Landroid/view/accessibility/AccessibilityManager;': (_self, [context], vm) => (
+          context ? (vm.getSystemService?.('accessibility') ?? null) : null
+        ),
+        'getInstalledAccessibilityShortcutListAsUser(Landroid/content/Context;I)Ljava/util/List;': (_self, [_context, _userId], vm) =>
+          listOfStrings(vm, accessibilityServiceInfos(vm)),
       },
     })
   );
