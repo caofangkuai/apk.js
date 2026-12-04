@@ -1847,6 +1847,13 @@ const MOTION_TOOL_TYPE_NAMES = {
   5: 'BLUETOOTH_STYLUS',
 };
 
+/** TextView 的 Layout 宿主对象：本次模拟以 peer 记录宽度、文本、对齐与截断信息。 */
+function textLayoutObject(vm, state) {
+  const object = vm.allocateRawObject('Landroid/text/Layout;');
+  object.$peer = { vm, ...state };
+  return object;
+}
+
 /** 记录 GNSS 类回调，返回是否首次注册。 */
 function trackGnssCallback(manager, callback, key) {
   if (!callback) return 0;
@@ -10950,6 +10957,181 @@ export function buildFrameworkDefinitions(vm) {
           return Math.max(0, Math.min(text.length, index));
         },
         'getTextDirectionHeuristic()Landroid/text/TextDirectionHeuristic;': () => null,
+
+        // —— 隐藏 TextView API：布局构建 / 编辑 / 文本服务 / 链接操作 ——
+        'getHorizontalOffsetForDrawables()I': (self) => {
+          const drawables = self.view?.compoundDrawables;
+          if (!Array.isArray(drawables)) return 0;
+          return ((Number(drawables[0]?.intrinsicWidth) || 0) + (Number(drawables[2]?.intrinsicWidth) || 0)) | 0;
+        },
+        'handleBackInTextActionModeIfNeeded(Landroid/view/KeyEvent;)Z': (self, [event]) => {
+          const state = event?.$peer ?? event;
+          if (!self.$textActionMode || !state) return false;
+          if ((toInt(state.keyCode) === 4) && (toInt(state.action) === 1)) {
+            self.$textActionMode = null;
+            return true;
+          }
+          return false;
+        },
+        'resetErrorChangedFlag()V': (self) => { self.$errorChanged = false; },
+        'hideErrorIfUnchanged()V': (self) => {
+          if (self.$errorChanged) return;
+          self.$errorText = null;
+          self.$errorDialogShown = false;
+        },
+        'setExtracting(Landroid/view/inputmethod/ExtractedTextRequest;)V': (self, [request]) => {
+          self.$extractedTextRequest = request ?? null;
+          self.$extracting = !!request;
+        },
+        'onPerformSpellCheck()V': (self) => {
+          self.$spellCheckPerformed = (self.$spellCheckPerformed | 0) + 1;
+        },
+        'nullLayouts()V': (self) => {
+          self.$layout = null;
+          self.$hintLayout = null;
+          if (self.view) {
+            self.view.layout = null;
+            self.view.requestLayout?.();
+          }
+        },
+        'makeNewLayout(IILandroid/text/BoringLayout$Metrics;Landroid/text/BoringLayout$Metrics;IZ)V': (self, [
+          wantWidth, hintWidth, boring, hintBoring, ellipsisWidth, bringIntoView,
+        ], vm) => {
+          const text = self.view?.getText?.() ?? '';
+          self.$layout = textLayoutObject(vm, {
+            width: wantWidth | 0,
+            hintWidth: hintWidth | 0,
+            text: String(text),
+            boring: boring ?? null,
+            hintBoring: hintBoring ?? null,
+            ellipsisWidth: ellipsisWidth | 0,
+            bringIntoView: !!bringIntoView,
+          });
+          if (self.view) self.view.layout = self.$layout.$peer;
+        },
+        'useDynamicLayout()Z': (self) => {
+          if (typeof self.$dynamicLayout === 'boolean') return self.$dynamicLayout;
+          const text = self.view?.getText?.();
+          const name = String(text?.$nativeClass ?? text?.constructor?.name ?? '');
+          return /Spannable/.test(name) && self.view?.editable !== false;
+        },
+        'makeSingleLayout(ILandroid/text/BoringLayout$Metrics;ILandroid/text/Layout$Alignment;ZLandroid/text/TextUtils$TruncateAt;Z)Landroid/text/Layout;': (self, [
+          width, boring, ellipsisWidth, alignment, shouldEllipsize, ellipsize, useFallbackLineSpacing,
+        ], vm) => {
+          const text = self.view?.getText?.() ?? '';
+          self.$layout = textLayoutObject(vm, {
+            width: width | 0,
+            text: String(text),
+            boring: boring ?? null,
+            ellipsisWidth: ellipsisWidth | 0,
+            alignment: alignment ?? null,
+            shouldEllipsize: !!shouldEllipsize,
+            ellipsize: ellipsize ?? null,
+            useFallbackLineSpacing: !!useFallbackLineSpacing,
+            singleLine: true,
+          });
+          if (self.view) self.view.layout = self.$layout.$peer;
+          return self.$layout;
+        },
+        'setImeConsumesInput(Z)V': (self, [consumes]) => { self.$imeConsumesInput = !!consumes; },
+        'isCursorVisibleFromAttr()Z': (self) => {
+          if (typeof self.$cursorVisibleFromAttr === 'boolean') return self.$cursorVisibleFromAttr;
+          return self.view?.cursorVisible !== false;
+        },
+        'notifyContentCaptureTextChanged()V': (self) => {
+          self.$contentCaptureTextChanges = (self.$contentCaptureTextChanges | 0) + 1;
+        },
+        'getTextOperationUser()Landroid/os/UserHandle;': (self) => self.$textOperationUser ?? null,
+        'setTextOperationUser(Landroid/os/UserHandle;)V': (self, [user]) => {
+          self.$textOperationUser = user ?? null;
+        },
+        'getTextServicesLocale()Ljava/util/Locale;': (_self, _args, vm) => makeDefaultLocaleObject(vm),
+        'isInExtractedMode()Z': (self) => !!self.$extracting,
+        'supportsAutoSizeText()Z': (self) => self.$supportsAutoSize !== false,
+        'getSpellCheckerLocale()Ljava/util/Locale;': (_self, _args, vm) => makeDefaultLocaleObject(vm),
+        'getWordIterator()Landroid/text/method/WordIterator;': (self, _args, vm) => {
+          if (!self.$wordIterator) {
+            const object = vm.allocateRawObject('Landroid/text/method/WordIterator;');
+            object.$peer = { vm, locale: makeDefaultLocaleObject(vm) };
+            self.$wordIterator = object;
+          }
+          return self.$wordIterator;
+        },
+        'populateCharacterBounds(Landroid/view/inputmethod/CursorAnchorInfo$Builder;IIFF)V': (_self, [
+          builder, start, end, top, bottom,
+        ]) => {
+          const peer = builder?.$peer ?? builder;
+          if (peer && typeof peer === 'object') {
+            peer.characterBounds = { start: start | 0, end: end | 0, top: Number(top) || 0, bottom: Number(bottom) || 0 };
+          }
+        },
+        'isPositionVisible(FF)Z': (self, [x, y]) => {
+          const width = Number(self.view?.getWidth?.() ?? self.view?.width ?? 0) || 0;
+          const height = Number(self.view?.getHeight?.() ?? self.view?.height ?? 0) || 0;
+          return x >= 0 && y >= 0 && x <= width && y <= height;
+        },
+        'requestActionMode(Landroid/view/textclassifier/TextLinks$TextLinkSpan;)Z': (self, [span]) => {
+          if (!span) return false;
+          self.$textLinkSpan = span;
+          self.$textActionMode = span;
+          return true;
+        },
+        'handleClick(Landroid/view/textclassifier/TextLinks$TextLinkSpan;)Z': (self, [span]) => {
+          if (!span) return false;
+          self.$clickedTextLink = span;
+          self.$textLinkClicks = (self.$textLinkClicks | 0) + 1;
+          return true;
+        },
+        'stopTextActionMode()V': (self) => {
+          self.$textActionMode = null;
+          self.$actionModeStopped = (self.$actionModeStopped | 0) + 1;
+        },
+        'hideFloatingToolbar(I)V': (self, [flags]) => { self.$floatingToolbarHidden = flags | 0; },
+        'viewClicked(Landroid/view/inputmethod/InputMethodManager;)V': (self, [manager]) => {
+          self.$inputMethodManager = manager ?? null;
+          self.$viewClicked = (self.$viewClicked | 0) + 1;
+        },
+        'deleteText_internal(II)V': (self, [start, end]) => {
+          const text = String(self.view?.getText?.() ?? '');
+          const from = Math.max(0, Math.min(text.length, toInt(start)));
+          const to = Math.max(from, Math.min(text.length, toInt(end)));
+          const next = text.slice(0, from) + text.slice(to);
+          self.view?.setText?.(next);
+          self.$selectionStart = from;
+          self.$selectionEnd = from;
+        },
+        'replaceText_internal(IILjava/lang/CharSequence;)V': (self, [start, end, replacement]) => {
+          const text = String(self.view?.getText?.() ?? '');
+          const from = Math.max(0, Math.min(text.length, toInt(start)));
+          const to = Math.max(from, Math.min(text.length, toInt(end)));
+          const insert = jsString(replacement) ?? '';
+          const next = text.slice(0, from) + insert + text.slice(to);
+          self.view?.setText?.(next);
+          self.$selectionStart = from + insert.length;
+          self.$selectionEnd = self.$selectionStart;
+        },
+        'setSpan_internal(Ljava/lang/Object;III)V': (self, [object, start, end, flags]) => {
+          if (!Array.isArray(self.$spans)) self.$spans = [];
+          self.$spans.push({ object: object ?? null, start: start | 0, end: end | 0, flags: flags | 0 });
+        },
+        'setCursorPosition_internal(II)V': (self, [start, end]) => {
+          self.$selectionStart = start | 0;
+          self.$selectionEnd = end | 0;
+        },
+      },
+      staticMethods: {
+        'getTextColor(Landroid/content/Context;Landroid/content/res/TypedArray;I)I': (_self, [_context, appearance, def]) => {
+          const peer = appearance?.$peer ?? appearance;
+          const value = peer && typeof peer.getColor === 'function' ? peer.getColor(0, def | 0) : def;
+          return Number(value) >>> 0;
+        },
+        'getTextColors(Landroid/content/Context;Landroid/content/res/TypedArray;)Landroid/content/res/ColorStateList;': (_self, [_context, appearance], vm) => {
+          const peer = appearance?.$peer ?? appearance;
+          const color = peer && typeof peer.getColor === 'function' ? Number(peer.getColor(0, 0)) >>> 0 : 0;
+          const object = vm.allocateRawObject('Landroid/content/res/ColorStateList;');
+          object.$peer = { vm, colors: [color], states: [], defaultColor: color };
+          return object;
+        },
       },
     })
   );

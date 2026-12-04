@@ -2341,4 +2341,131 @@ call(WIN, 'reportActivityRelaunched()V', windowPeer);
 assert.equal(windowPeer.$activityRelaunched, 2);
 }
 
+/* 37. TextView：布局构建 / 文本编辑 / 文本服务 / 链接操作 */
+{
+const TV = 'Landroid/widget/TextView;';
+let tvText = 'hello world';
+const tvView = {
+  getText: () => tvText,
+  setText: (value) => { tvText = String(value); },
+  getWidth: () => 100,
+  getHeight: () => 50,
+  requestLayout: () => { tvView.layoutRequests = (tvView.layoutRequests | 0) + 1; },
+};
+const tv = { vm, view: tvView };
+
+// Drawable 偏移 / 返回键结束时文本选择模式
+tvView.compoundDrawables = [{ intrinsicWidth: 5 }, null, { intrinsicWidth: 3 }];
+assert.equal(call(TV, 'getHorizontalOffsetForDrawables()I', tv), 8);
+tvView.compoundDrawables = null;
+assert.equal(call(TV, 'handleBackInTextActionModeIfNeeded(Landroid/view/KeyEvent;)Z', tv,
+  [{ $peer: { keyCode: 4, action: 1 } }]), false);
+tv.$textActionMode = { $peer: {} };
+assert.equal(call(TV, 'handleBackInTextActionModeIfNeeded(Landroid/view/KeyEvent;)Z', tv,
+  [{ $peer: { keyCode: 4, action: 1 } }]), true);
+assert.equal(tv.$textActionMode, null);
+
+// 错误状态
+tv.$errorText = 'bad';
+tv.$errorChanged = true;
+call(TV, 'hideErrorIfUnchanged()V', tv);
+assert.equal(tv.$errorText, 'bad');
+call(TV, 'resetErrorChangedFlag()V', tv);
+assert.equal(tv.$errorChanged, false);
+call(TV, 'hideErrorIfUnchanged()V', tv);
+assert.equal(tv.$errorText, null);
+
+// 提取模式 / 拼写检查 / 布局清理与构建
+const extractionRequest = { $peer: {} };
+call(TV, 'setExtracting(Landroid/view/inputmethod/ExtractedTextRequest;)V', tv, [extractionRequest]);
+assert.equal(call(TV, 'isInExtractedMode()Z', tv), true);
+tv.$layout = { $peer: {} };
+tvView.layout = { width: 1 };
+call(TV, 'nullLayouts()V', tv);
+assert.equal(tv.$layout, null);
+assert.equal(tvView.layout, null);
+assert.equal(tvView.layoutRequests, 1);
+call(TV, 'onPerformSpellCheck()V', tv);
+call(TV, 'onPerformSpellCheck()V', tv);
+assert.equal(tv.$spellCheckPerformed, 2);
+
+call(TV, 'makeNewLayout(IILandroid/text/BoringLayout$Metrics;Landroid/text/BoringLayout$Metrics;IZ)V',
+  tv, [120, 100, { $peer: { width: 100 } }, null, 4, true]);
+assert.equal(tv.$layout.$peer.width, 120);
+assert.equal(tv.$layout.$peer.bringIntoView, true);
+assert.ok(tvView.layout === tv.$layout.$peer);
+assert.equal(call(TV, 'useDynamicLayout()Z', tv), false);
+tv.$dynamicLayout = true;
+assert.equal(call(TV, 'useDynamicLayout()Z', tv), true);
+const singleLayout = call(TV,
+  'makeSingleLayout(ILandroid/text/BoringLayout$Metrics;ILandroid/text/Layout$Alignment;ZLandroid/text/TextUtils$TruncateAt;Z)Landroid/text/Layout;',
+  tv, [200, null, 8, { $peer: { name: 'ALIGN_NORMAL' } }, true, { $peer: { name: 'END' } }, true]);
+assert.equal(singleLayout.$peer.singleLine, true);
+assert.equal(singleLayout.$peer.width, 200);
+
+// IME / 光标 / ContentCapture
+call(TV, 'setImeConsumesInput(Z)V', tv, [true]);
+assert.equal(tv.$imeConsumesInput, true);
+assert.equal(call(TV, 'isCursorVisibleFromAttr()Z', tv), true);
+tvView.cursorVisible = false;
+assert.equal(call(TV, 'isCursorVisibleFromAttr()Z', tv), false);
+call(TV, 'notifyContentCaptureTextChanged()V', tv);
+call(TV, 'notifyContentCaptureTextChanged()V', tv);
+assert.equal(tv.$contentCaptureTextChanges, 2);
+
+// 静态颜色接口走 TypedArray
+const typedArray = { $peer: { getColor: (index, def) => (index === 0 ? 0xff00ff00 : def) } };
+assert.equal(stat(TV, 'getTextColor(Landroid/content/Context;Landroid/content/res/TypedArray;I)I',
+  [null, typedArray, 0xff000000]), 0xff00ff00);
+const textColors = stat(TV, 'getTextColors(Landroid/content/Context;Landroid/content/res/TypedArray;)Landroid/content/res/ColorStateList;',
+  [null, typedArray]);
+assert.deepEqual(textColors.$peer.colors, [0xff00ff00]);
+
+// Locale / WordIterator / CharacterBounds
+const textLocale = call(TV, 'getTextServicesLocale()Ljava/util/Locale;', tv);
+assert.equal(textLocale.$peer.language, 'zh');
+assert.equal(call(TV, 'supportsAutoSizeText()Z', tv), true);
+assert.equal(call(TV, 'getSpellCheckerLocale()Ljava/util/Locale;', tv).$peer.country, 'CN');
+const wordIterator = call(TV, 'getWordIterator()Landroid/text/method/WordIterator;', tv);
+assert.ok(wordIterator === call(TV, 'getWordIterator()Landroid/text/method/WordIterator;', tv));
+assert.equal(wordIterator.$peer.locale.$peer.language, 'zh');
+const cursorAnchorBuilder = { $peer: {} };
+call(TV, 'populateCharacterBounds(Landroid/view/inputmethod/CursorAnchorInfo$Builder;IIFF)V',
+  tv, [cursorAnchorBuilder, 1, 3, 10, 20]);
+assert.equal(cursorAnchorBuilder.$peer.characterBounds.start, 1);
+assert.equal(cursorAnchorBuilder.$peer.characterBounds.bottom, 20);
+assert.equal(call(TV, 'isPositionVisible(FF)Z', tv, [50, 20]), true);
+assert.equal(call(TV, 'isPositionVisible(FF)Z', tv, [150, 20]), false);
+
+// 文本链接 / ActionMode
+const textLinkSpan = { $peer: {} };
+assert.equal(call(TV, 'requestActionMode(Landroid/view/textclassifier/TextLinks$TextLinkSpan;)Z', tv, [textLinkSpan]), true);
+assert.ok(tv.$textActionMode === textLinkSpan);
+assert.equal(call(TV, 'handleClick(Landroid/view/textclassifier/TextLinks$TextLinkSpan;)Z', tv, [textLinkSpan]), true);
+assert.equal(tv.$textLinkClicks, 1);
+call(TV, 'stopTextActionMode()V', tv);
+assert.equal(tv.$textActionMode, null);
+assert.equal(tv.$actionModeStopped, 1);
+call(TV, 'hideFloatingToolbar(I)V', tv, [3]);
+assert.equal(tv.$floatingToolbarHidden, 3);
+call(TV, 'viewClicked(Landroid/view/inputmethod/InputMethodManager;)V', tv, [null]);
+assert.equal(tv.$viewClicked, 1);
+call(TV, 'setTextOperationUser(Landroid/os/UserHandle;)V', tv, [{ $peer: { id: 10 } }]);
+assert.ok(tv.$textOperationUser);
+
+// 真实文本编辑
+call(TV, 'deleteText_internal(II)V', tv, [0, 5]);
+assert.equal(tvText, ' world');
+assert.equal(tv.$selectionStart, 0);
+call(TV, 'replaceText_internal(IILjava/lang/CharSequence;)V', tv, [0, 0, 'Hi']);
+assert.equal(tvText, 'Hi world');
+assert.equal(tv.$selectionEnd, 2);
+call(TV, 'setSpan_internal(Ljava/lang/Object;III)V', tv, [{ $peer: {} }, 0, 2, 33]);
+assert.equal(tv.$spans.length, 1);
+assert.equal(tv.$spans[0].end, 2);
+call(TV, 'setCursorPosition_internal(II)V', tv, [3, 5]);
+assert.equal(tv.$selectionStart, 3);
+assert.equal(tv.$selectionEnd, 5);
+}
+
 console.log('framework state OK');

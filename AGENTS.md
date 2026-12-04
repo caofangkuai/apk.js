@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十五轮 Window 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent；本轮 Window 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11282 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10853/12733，缺失 1880（`--json=/tmp/sdk9.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：按缺口排名继续 `TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。IntentFilter/Intent/Activity/LocationManager/AccessibilityManager/AssetManager/MotionEvent/Window 均已 0 缺失，无需再补。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十六轮 TextView 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window；本轮 TextView 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11315 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 10887/12733，缺失 1846（`--json=/tmp/sdk10.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：按缺口排名继续 `TelephonyManager`（327，单类最大，建议单独一轮分 3~4 批补）；补完后按缺口重新排序（用 `/tmp/sdk10.json` 过滤）。IntentFilter/Intent/Activity/LocationManager/AccessibilityManager/AssetManager/MotionEvent/Window/TextView 均已 0 缺失，无需再补。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=800` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,20 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-04 第三十六轮：TextView 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.widget.TextView`（32），已 0 缺失：
+
+1. **布局构建**：`makeNewLayout(II,BoringMetrics,BoringMetrics,IZ)` 与 `makeSingleLayout(...)` 生成真实 `Layout` 宿主对象（宽度/文本/对齐/截断/单行），并同步到 `view.layout`；`nullLayouts` 清空 main/hint layout 并 `requestLayout`；`useDynamicLayout` 按文本是否 Spannable 推导，可被 `$dynamicLayout` 覆盖。
+2. **错误与提取**：`resetErrorChangedFlag`、`hideErrorIfUnchanged` 依 `$errorChanged` 清理错误；`setExtracting(ExtractedTextRequest)` 与 `isInExtractedMode` 读写提取状态；`onPerformSpellCheck` 累计请求次数。
+3. **IME / 光标 / ContentCapture**：`setImeConsumesInput`、`isCursorVisibleFromAttr`（属性优先，回退 view.cursorVisible）、`notifyContentCaptureTextChanged` 累计次数。
+4. **文本颜色**：静态 `getTextColor(Context,TypedArray,int)` 通过 TypedArray 的 `getColor(0,def)` 取色；`getTextColors(Context,TypedArray)` 返回带默认色的 `ColorStateList`。
+5. **文本服务**：`setTextOperationUser`、`getTextServicesLocale`/`getSpellCheckerLocale`（默认 locale）、`supportsAutoSizeText`、`getWordIterator`（稳定复用并携带 locale）。
+6. **位置与链接**：`isPositionVisible(FF)` 按 view 宽高判定；`populateCharacterBounds` 把范围写入 `CursorAnchorInfo.Builder` peer；`requestActionMode`、`handleClick`、`stopTextActionMode`、`hideFloatingToolbar`、`viewClicked` 维护文本 ActionMode 与点击状态。
+7. **真实编辑**：`deleteText_internal`、`replaceText_internal` 直接改写宿主 `setText` 并同步 selection；`setSpan_internal` 记录 span；`setCursorPosition_internal` 写入 selection；`handleBackInTextActionModeIfNeeded` 在 BACK-UP 时结束文本 ActionMode。
+8. **回归**：`tests/framework-state.mjs` 新增第 37 段，用带 `getText/setText/getWidth/requestLayout` 的宿主视图驱动上述路径；`docs:coverage`（483 类 / 11315 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+9. **覆盖率**：`check-sdk` 缺失 1880 → 1846（TextView 0 缺失），方法覆盖 10853/12733 → 10887/12733。
 
 ### 本轮已完成（2026-12-04 第三十五轮：Window 隐藏 API）
 
