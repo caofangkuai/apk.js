@@ -169,7 +169,7 @@ npm run site
 - **同步状态**：本地 HEAD `315e723`（第二十八轮 StrictMode + Process），已推送到 `origin/trae/agent-vx9iLg`，远端同 SHA。后续每轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
 - **提交历史**：`315e723` StrictMode/Process → `ec3fdc5` View 隐藏 API → `a4f6f41` PackageManager → `85779a9` Context/ContextWrapper → `f1600af` ActivityManager → `eb6ea93` StorageManager → `4bb9fe9` UserManager → `5d38ce5` pre-termination backup（分叉起点）。
 - **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 10988 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/sdk-android-31.jar` 显示 10559/12733，缺失 2174（`--json=/tmp/sdk/n8.json` 可导出明细）。SDK 31 的 jar 缓存在 `/tmp/sdk/sdk-android-31.jar`，不确定时先 `ls /tmp/sdk`。
-- **下一轮切入点**：`IntentFilter`（缺失 39）+ `Intent`（缺失 38）共 77 个方法，定义分别在 [registry.js](file:///workspace/src/framework/registry.js#L15130) 与 [registry.js](file:///workspace/src/framework/registry.js#L6343)；现成辅助有 `snapshotIterator`、`patternMatcherObject`、`intentPeerOf`、`filterPeerOf`、`cloneIntent`、`makeIntentObject`。之后按缺口排名继续 `Activity`（43）、`LocationManager`（41）、`AccessibilityManager`（34）、`AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。
+- **下一轮切入点**：`IntentFilter`（缺失 39）+ `Intent`（缺失 38）共 77 个方法，定义分别在 `src/framework/registry.js` 的 IntentFilter 段（约 15130 行）与 Intent 段（约 6343 行）；现成辅助有 `snapshotIterator`、`patternMatcherObject`、`intentPeerOf`、`filterPeerOf`、`cloneIntent`、`makeIntentObject`。之后按缺口排名继续 `Activity`（43）、`LocationManager`（41）、`AccessibilityManager`（34）、`AssetManager`（34）、`MotionEvent`（33）、`Window`（32）、`TextView`（32）；`TelephonyManager` 缺口 327，量最大，放在后面单独一轮。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=800` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -192,6 +192,7 @@ npm run site
 6. **/proc 与信号**：`readProcLines/readProcFile/parseProcLine` 解析虚拟文件系统内容并按 `PROC_OUT_*` 格式回填；`killProcess(Quiet)/sendSignal(Quiet)/waitForProcessDeath/killProcessGroup/removeAllProcessGroups` 更新进程表；`supportsPidFd/openPidFd` 记录 pidfd 并返回指向 `/proc/<pid>` 的 `FileDescriptor`。
 7. **回归**：`tests/framework-state.mjs` 新增 StrictMode/Process 两段，覆盖掩码累积、监听器分发、活动计数、进程创建/查询、线程组、/proc 解析与信号；`docs:coverage`（483 类 / 10988 方法键）/ `test:all` / `build` / `site` 全绿。
 8. **覆盖率**：`check-sdk` 缺失 2268 → 2174，方法覆盖提升至 10559/12733。
+9. **提交**：`315e723`，已推送到 `origin/trae/agent-vx9iLg`。
 
 ### 本轮已完成（2026-11-29 第二十七轮：View 隐藏 API 与无障碍/RTL/绘制状态）
 
