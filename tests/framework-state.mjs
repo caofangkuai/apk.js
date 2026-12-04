@@ -2211,4 +2211,134 @@ assert.equal(flatObtained.$peer.pressure, 0.5);
 assert.equal(flatObtained.$peer.flags, 0);
 }
 
+/* 36. Window：销毁 / 回调分派 / 标志位 / 关闭策略 */
+{
+const WIN = 'Landroid/view/Window;';
+const windowPeer = { vm };
+windowPeer.window = { decorView: {}, contentView: { id: 1 } };
+windowPeer.dialog = { contentView: { id: 2 } };
+windowPeer.screen = { width: 100, height: 100 };
+
+assert.equal(call(WIN, 'isDestroyed()Z', windowPeer), false);
+assert.equal(call(WIN, 'decorFitsSystemWindows()Z', windowPeer), true);
+call(WIN, 'setDecorFitsSystemWindows(Z)V', windowPeer, [false]);
+assert.equal(call(WIN, 'decorFitsSystemWindows()Z', windowPeer), false);
+
+// 销毁与内容清理
+call(WIN, 'clearContentView()V', windowPeer);
+assert.equal(windowPeer.window.contentView, null);
+assert.equal(windowPeer.dialog.contentView, null);
+call(WIN, 'destroy()V', windowPeer);
+assert.equal(call(WIN, 'isDestroyed()Z', windowPeer), true);
+
+// 关闭 / 滑动关闭回调
+let dismissedArgs = null;
+call(WIN, 'setOnWindowDismissedCallback(Landroid/view/Window$OnWindowDismissedCallback;)V', windowPeer,
+  [{ onWindowDismissed: (finishTask, suppress) => { dismissedArgs = [finishTask, suppress]; } }]);
+call(WIN, 'dispatchOnWindowDismissed(ZZ)V', windowPeer, [true, false]);
+assert.deepEqual(dismissedArgs, [true, false]);
+assert.equal(windowPeer.$lastWindowDismissed.finishTask, true);
+let swipeDismissed = false;
+call(WIN, 'setOnWindowSwipeDismissedCallback(Landroid/view/Window$OnWindowSwipeDismissedCallback;)V', windowPeer,
+  [{ onWindowSwipeDismissed: () => { swipeDismissed = true; } }]);
+call(WIN, 'dispatchOnWindowSwipeDismissed()V', windowPeer);
+assert.equal(swipeDismissed, true);
+assert.equal(windowPeer.$swipeDismissed, true);
+
+// WindowControllerCallback
+const controllerCallback = { $peer: {} };
+call(WIN, 'setWindowControllerCallback(Landroid/view/Window$WindowControllerCallback;)V', windowPeer,
+  [controllerCallback]);
+assert.ok(call(WIN, 'getWindowControllerCallback()Landroid/view/Window$WindowControllerCallback;', windowPeer)
+  === controllerCallback);
+
+// 标志位与属性分派
+call(WIN, 'addPrivateFlags(I)V', windowPeer, [0x4]);
+call(WIN, 'addPrivateFlags(I)V', windowPeer, [0x8]);
+assert.equal(windowPeer.privateFlags, 0x0c);
+call(WIN, 'addSystemFlags(I)V', windowPeer, [0x10]);
+assert.equal(windowPeer.systemFlags, 0x10);
+let attributeDispatch = null;
+windowPeer.callback = {
+  onWindowAttributesChanged: (params) => { attributeDispatch = params; },
+};
+const layoutParams = { $peer: { width: 200 } };
+call(WIN, 'dispatchWindowAttributesChanged(Landroid/view/WindowManager$LayoutParams;)V', windowPeer, [layoutParams]);
+assert.ok(attributeDispatch === layoutParams);
+assert.ok(windowPeer.attributes === layoutParams);
+
+// 触摸外部关闭
+call(WIN, 'setCloseOnTouchOutside(Z)V', windowPeer, [true]);
+const outsideDown = { $peer: { action: 0, x: 150, y: 150 } };
+const outsideUp = { $peer: { action: 1, x: 150, y: 150 } };
+assert.equal(call(WIN, 'shouldCloseOnTouch(Landroid/content/Context;Landroid/view/MotionEvent;)Z', windowPeer,
+  [null, outsideDown]), false);
+assert.equal(windowPeer.$closeOnTouchOutsideArmed, true);
+assert.equal(call(WIN, 'shouldCloseOnTouch(Landroid/content/Context;Landroid/view/MotionEvent;)Z', windowPeer,
+  [null, outsideUp]), true);
+assert.equal(windowPeer.$closeOnTouchOutsideFired, 1);
+const untouchedPeer = { vm };
+call(WIN, 'setCloseOnTouchOutsideIfNotSet(Z)V', untouchedPeer, [true]);
+call(WIN, 'setCloseOnTouchOutsideIfNotSet(Z)V', untouchedPeer, [false]);
+assert.equal(untouchedPeer.$closeOnTouchOutside, true);
+call(WIN, 'alwaysReadCloseOnTouchAttr()V', untouchedPeer);
+assert.equal(untouchedPeer.$alwaysReadCloseOnTouchAttr, true);
+
+// Feature / 高度 / 背景视图 / dim / 图标
+windowPeer.features = 0x41;
+windowPeer.localFeatures = 0x41;
+call(WIN, 'removeFeature(I)V', windowPeer, [0x01]);
+assert.equal(windowPeer.features, 0x40);
+assert.equal(windowPeer.localFeatures, 0x40);
+windowPeer.elevation = 12;
+assert.equal(call(WIN, 'getElevation()F', windowPeer), 12);
+const statusBarView = { id: 'status' };
+const navigationBarView = { id: 'navigation' };
+windowPeer.$statusBarBackgroundView = statusBarView;
+windowPeer.$navigationBarBackgroundView = navigationBarView;
+assert.ok(call(WIN, 'getStatusBarBackgroundView()Landroid/view/View;', windowPeer).$view === statusBarView);
+assert.ok(call(WIN, 'getNavigationBarBackgroundView()Landroid/view/View;', windowPeer).$view === navigationBarView);
+assert.equal(call(WIN, 'haveDimAmount()Z', windowPeer), false);
+call(WIN, 'setDimAmount(F)V', windowPeer, [0.5]);
+assert.equal(call(WIN, 'haveDimAmount()Z', windowPeer), true);
+call(WIN, 'setDefaultIcon(I)V', windowPeer, [0x7f020001]);
+call(WIN, 'setDefaultLogo(I)V', windowPeer, [0x7f020002]);
+assert.equal(windowPeer.defaultIcon, 0x7f020001);
+assert.equal(windowPeer.defaultLogo, 0x7f020002);
+
+// 滚动捕获 / 主题 / 覆盖层
+const scrollListener = { $peer: {} };
+call(WIN, 'requestScrollCapture(Landroid/view/IScrollCaptureResponseListener;)V', windowPeer, [scrollListener]);
+assert.ok(windowPeer.$scrollCaptureListener === scrollListener);
+assert.equal(windowPeer.$scrollCaptureRequested, 1);
+call(WIN, 'setTheme(I)V', windowPeer, [0x7f0e0001]);
+assert.equal(windowPeer.theme, 0x7f0e0001);
+call(WIN, 'setOverlayWithDecorCaptionEnabled(Z)V', windowPeer, [true]);
+assert.equal(call(WIN, 'isOverlayWithDecorCaptionEnabled()Z', windowPeer), true);
+
+// 受限标题区回调
+let captionRect = null;
+call(WIN, 'setRestrictedCaptionAreaListener(Landroid/view/Window$OnRestrictedCaptionAreaChangedListener;)V',
+  windowPeer, [{ onRestrictedCaptionAreaChanged: (rect) => { captionRect = rect; } }]);
+call(WIN, 'notifyRestrictedCaptionAreaCallback(IIII)V', windowPeer, [10, 20, 30, 40]);
+assert.equal(captionRect.$peer.left, 10);
+assert.equal(captionRect.$peer.bottom, 40);
+assert.equal(windowPeer.$restrictedCaptionArea.right, 30);
+
+// 多窗口 / PIP / relaunched
+const modeEvents = [];
+windowPeer.callback = {
+  onMultiWindowModeChanged: (value) => modeEvents.push(['multi', value]),
+  onPictureInPictureModeChanged: (value) => modeEvents.push(['pip', value]),
+};
+call(WIN, 'onMultiWindowModeChanged()V', windowPeer);
+assert.equal(windowPeer.$multiWindowMode, true);
+call(WIN, 'onPictureInPictureModeChanged(Z)V', windowPeer, [true]);
+assert.equal(windowPeer.$pictureInPictureMode, true);
+assert.deepEqual(modeEvents, [['multi', true], ['pip', true]]);
+call(WIN, 'reportActivityRelaunched()V', windowPeer);
+call(WIN, 'reportActivityRelaunched()V', windowPeer);
+assert.equal(windowPeer.$activityRelaunched, 2);
+}
+
 console.log('framework state OK');

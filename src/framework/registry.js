@@ -9680,7 +9680,7 @@ export function buildFrameworkDefinitions(vm) {
         if (self.window) self.window.navigationBarColor = color >>> 0;
       },
       'setSoftInputMode(I)V': () => {},
-      'setDecorFitsSystemWindows(Z)V': () => {},
+      'setDecorFitsSystemWindows(Z)V': (self, [value]) => { self.decorFitsSystemWindows = !!value; },
       'peekDecorView()Landroid/view/View;': (self, _args, vm) => {
         if (!self.window) return null;
         return self.window.decorView ? viewObject(self.vm, self.window.decorView) : null;
@@ -9743,7 +9743,9 @@ export function buildFrameworkDefinitions(vm) {
         self?.windowManager ?? { $descriptor: 'Landroid/view/WindowManager;' },
       'addOnFrameMetricsAvailableListener(Landroid/view/Window$OnFrameMetricsAvailableListener;Landroid/os/Handler;)V': () => undefined,
       'removeOnFrameMetricsAvailableListener(Landroid/view/Window$OnFrameMetricsAvailableListener;)V': () => undefined,
-      'setRestrictedCaptionAreaListener(Landroid/view/Window$OnRestrictedCaptionAreaChangedListener;)V': () => undefined,
+      'setRestrictedCaptionAreaListener(Landroid/view/Window$OnRestrictedCaptionAreaChangedListener;)V': (self, [listener]) => {
+        self.$restrictedCaptionAreaListener = listener ?? null;
+      },
       'setHideOverlayWindows(Z)V': () => undefined,
       'takeSurface(Landroid/view/SurfaceHolder$Callback2;)V': () => undefined,
       'takeInputQueue(Landroid/view/InputQueue$Callback;)V': () => undefined,
@@ -9889,6 +9891,159 @@ export function buildFrameworkDefinitions(vm) {
       'setResizingCaptionDrawable(Landroid/graphics/drawable/Drawable;)V': () => undefined,
       'getInsetsController()Landroid/view/WindowInsetsController;': () => null,
       'getRootSurfaceControl()Landroid/view/AttachedSurfaceControl;': () => null,
+
+      // —— 隐藏 Window API：销毁 / 回调 / 标志位 / 关闭策略 ——
+      'destroy()V': (self) => {
+        self.$destroyed = true;
+        self.$windowDismissedCallback = self.$windowDismissedCallback ?? null;
+        if (self.dialog) self.dialog.contentView = null;
+        if (self.window) self.window.contentView = null;
+        self.screen?.invalidate?.();
+      },
+      'isDestroyed()Z': (self) => !!self.$destroyed,
+      'setOnWindowDismissedCallback(Landroid/view/Window$OnWindowDismissedCallback;)V': (self, [callback]) => {
+        self.$windowDismissedCallback = callback ?? null;
+      },
+      'dispatchOnWindowDismissed(ZZ)V': (self, [finishTask, suppressWindowTransition], vm) => {
+        self.$lastWindowDismissed = {
+          finishTask: !!finishTask,
+          suppressWindowTransition: !!suppressWindowTransition,
+        };
+        if (self.$windowDismissedCallback) {
+          try {
+            vm.invokeInterface(self.$windowDismissedCallback, 'onWindowDismissed', '(ZZ)V',
+              [!!finishTask, !!suppressWindowTransition]);
+          } catch (_) {
+            // 回调实现异常时保留分派记录。
+          }
+        }
+      },
+      'setOnWindowSwipeDismissedCallback(Landroid/view/Window$OnWindowSwipeDismissedCallback;)V': (self, [callback]) => {
+        self.$windowSwipeDismissedCallback = callback ?? null;
+      },
+      'dispatchOnWindowSwipeDismissed()V': (self, _args, vm) => {
+        self.$swipeDismissed = true;
+        if (self.$windowSwipeDismissedCallback) {
+          try {
+            vm.invokeInterface(self.$windowSwipeDismissedCallback, 'onWindowSwipeDismissed', '()V', []);
+          } catch (_) {
+            // 回调实现异常时保留分派记录。
+          }
+        }
+      },
+      'setWindowControllerCallback(Landroid/view/Window$WindowControllerCallback;)V': (self, [callback]) => {
+        self.$windowControllerCallback = callback ?? null;
+      },
+      'getWindowControllerCallback()Landroid/view/Window$WindowControllerCallback;': (self) =>
+        self.$windowControllerCallback ?? null,
+      'addPrivateFlags(I)V': (self, [flags]) => { self.privateFlags = (self.privateFlags | 0) | (flags | 0); },
+      'addSystemFlags(I)V': (self, [flags]) => { self.systemFlags = (self.systemFlags | 0) | (flags | 0); },
+      'dispatchWindowAttributesChanged(Landroid/view/WindowManager$LayoutParams;)V': (self, [params], vm) => {
+        self.attributes = params ?? self.attributes ?? null;
+        const callback = self.callback ?? vm?.windowCallback ?? null;
+        if (callback) {
+          try {
+            vm.invokeInterface(callback, 'onWindowAttributesChanged',
+              '(Landroid/view/WindowManager$LayoutParams;)V', [self.attributes]);
+          } catch (_) {
+            // 回调实现异常时保留属性更新。
+          }
+        }
+        self.screen?.invalidate?.();
+      },
+      'decorFitsSystemWindows()Z': (self) => self.decorFitsSystemWindows !== false,
+      'setCloseOnTouchOutside(Z)V': (self, [close]) => { self.$closeOnTouchOutside = !!close; },
+      'setCloseOnTouchOutsideIfNotSet(Z)V': (self, [close]) => {
+        if (self.$closeOnTouchOutside === undefined) self.$closeOnTouchOutside = !!close;
+      },
+      'alwaysReadCloseOnTouchAttr()V': (self) => { self.$alwaysReadCloseOnTouchAttr = true; },
+      'shouldCloseOnTouch(Landroid/content/Context;Landroid/view/MotionEvent;)Z': (self, [context, event], vm) => {
+        void context;
+        if (!self.$closeOnTouchOutside) return false;
+        const state = event?.$peer ?? event;
+        if (!state) return false;
+        const action = toInt(state.action) & 0xff;
+        const width = Number(self.screen?.width ?? self.window?.width ?? vm?.canvasWidth ?? 0) || 0;
+        const height = Number(self.screen?.height ?? self.window?.height ?? vm?.canvasHeight ?? 0) || 0;
+        const x = Number(state.x) || 0;
+        const y = Number(state.y) || 0;
+        const outside = width > 0 && height > 0 && (x < 0 || y < 0 || x > width || y > height);
+        if (action === 0) {
+          if (outside && self.window?.decorView) self.$closeOnTouchOutsideArmed = true;
+        } else if (action === 1 && self.$closeOnTouchOutsideArmed) {
+          self.$closeOnTouchOutsideArmed = false;
+          self.$closeOnTouchOutsideFired = (self.$closeOnTouchOutsideFired | 0) + 1;
+          return true;
+        }
+        return false;
+      },
+      'removeFeature(I)V': (self, [feature]) => {
+        self.features = (self.features | 0) & ~(feature | 0);
+        self.localFeatures = (self.localFeatures | 0) & ~(feature | 0);
+      },
+      'clearContentView()V': (self) => {
+        if (self.dialog) self.dialog.contentView = null;
+        if (self.window) {
+          self.window.contentView = null;
+          self.window.setContentView?.(null);
+        }
+        self.screen?.invalidate?.();
+      },
+      'getElevation()F': (self) => Number(self.elevation) || 0,
+      'getStatusBarBackgroundView()Landroid/view/View;': (self, _args, vm) =>
+        self.$statusBarBackgroundView ? viewObject(vm, self.$statusBarBackgroundView) : null,
+      'getNavigationBarBackgroundView()Landroid/view/View;': (self, _args, vm) =>
+        self.$navigationBarBackgroundView ? viewObject(vm, self.$navigationBarBackgroundView) : null,
+      'haveDimAmount()Z': (self) => Number(self.dimAmount) > 0,
+      'setDefaultIcon(I)V': (self, [resId]) => { self.defaultIcon = resId | 0; },
+      'setDefaultLogo(I)V': (self, [resId]) => { self.defaultLogo = resId | 0; },
+      'requestScrollCapture(Landroid/view/IScrollCaptureResponseListener;)V': (self, [listener]) => {
+        self.$scrollCaptureListener = listener ?? null;
+        self.$scrollCaptureRequested = (self.$scrollCaptureRequested | 0) + 1;
+      },
+      'setTheme(I)V': (self, [resId]) => { self.theme = resId | 0; },
+      'setOverlayWithDecorCaptionEnabled(Z)V': (self, [enabled]) => {
+        self.$overlayWithDecorCaptionEnabled = !!enabled;
+      },
+      'isOverlayWithDecorCaptionEnabled()Z': (self) => !!self.$overlayWithDecorCaptionEnabled,
+      'notifyRestrictedCaptionAreaCallback(IIII)V': (self, [left, top, right, bottom], vm) => {
+        const rect = { left: left | 0, top: top | 0, right: right | 0, bottom: bottom | 0 };
+        self.$restrictedCaptionArea = rect;
+        const listener = self.$restrictedCaptionAreaListener;
+        if (listener) {
+          try {
+            vm.invokeInterface(listener, 'onRestrictedCaptionAreaChanged',
+              '(Landroid/graphics/Rect;)V', [makeRectObject(vm, rect.left, rect.top, rect.right, rect.bottom)]);
+          } catch (_) {
+            // 回调实现异常时保留矩形状态。
+          }
+        }
+      },
+      'onMultiWindowModeChanged()V': (self, _args, vm) => {
+        self.$multiWindowMode = true;
+        const callback = self.callback ?? vm?.windowCallback ?? null;
+        if (callback) {
+          try {
+            vm.invokeInterface(callback, 'onMultiWindowModeChanged', '(Z)V', [true]);
+          } catch (_) {
+            // 回调实现异常时保留模式状态。
+          }
+        }
+      },
+      'onPictureInPictureModeChanged(Z)V': (self, [inPip], vm) => {
+        self.$pictureInPictureMode = !!inPip;
+        const callback = self.callback ?? vm?.windowCallback ?? null;
+        if (callback) {
+          try {
+            vm.invokeInterface(callback, 'onPictureInPictureModeChanged', '(Z)V', [!!inPip]);
+          } catch (_) {
+            // 回调实现异常时保留模式状态。
+          }
+        }
+      },
+      'reportActivityRelaunched()V': (self) => {
+        self.$activityRelaunched = (self.$activityRelaunched | 0) + 1;
+      },
     },
     staticMethods: {
       'getDefaultFeatures(Landroid/content/Context;)I': () => 0x41,
