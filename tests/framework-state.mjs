@@ -5735,4 +5735,156 @@ assert.equal(cfg.locales, null);
   assert.equal(stat(SH, 'detectColorSpace([J)Landroid/graphics/ColorSpace;', [converted]).$peer.name, 'sRGB');
 }
 
+/* 73. ContentResolver / BluetoothManager / MessageQueue / ViewTreeObserver / ViewAnimator */
+{
+  // ContentResolver：构造、provider 注册表与失联/无响应标记
+  const CR = 'Landroid/content/ContentResolver;';
+  const context = { $peer: { packageName: 'com.example.app' } };
+  const resolver = { vm };
+  call(CR, '<init>(Landroid/content/Context;)V', resolver, [context]);
+  assert.equal(resolver.context, context);
+  const target = { $peer: { kind: 'content-interface' } };
+  call(CR, '<init>(Landroid/content/Context;Landroid/content/ContentInterface;)V', resolver, [context, target]);
+  assert.equal(resolver.target, target);
+  const provider = { $peer: { authority: 'com.example.provider' } };
+  vm.$contentProviders = new Map([['com.example.provider', provider]]);
+  assert.equal(call(CR, 'acquireProvider(Landroid/content/Context;Ljava/lang/String;)Landroid/content/IContentProvider;',
+    resolver, [context, 'com.example.provider']), provider);
+  assert.equal(call(CR, 'acquireExistingProvider(Landroid/content/Context;Ljava/lang/String;)Landroid/content/IContentProvider;',
+    resolver, [context, 'com.example.provider']), provider);
+  assert.equal(call(CR, 'acquireProvider(Landroid/content/Context;Ljava/lang/String;)Landroid/content/IContentProvider;',
+    resolver, [context, 'com.example.missing']), null);
+  assert.equal(call(CR, 'releaseProvider(Landroid/content/IContentProvider;)Z', resolver, [provider]), 1);
+  assert.equal(vm.$contentProviders.size, 0);
+  assert.equal(call(CR, 'releaseProvider(Landroid/content/IContentProvider;)Z', resolver, [provider]), 0);
+  const unstableProvider = { $peer: { authority: 'com.example.unstable' } };
+  vm.$unstableContentProviders = new Map([['com.example.unstable', unstableProvider]]);
+  assert.equal(call(CR, 'acquireUnstableProvider(Landroid/content/Context;Ljava/lang/String;)Landroid/content/IContentProvider;',
+    resolver, [context, 'com.example.unstable']), unstableProvider);
+  assert.equal(call(CR, 'releaseUnstableProvider(Landroid/content/IContentProvider;)Z', resolver, [unstableProvider]), 1);
+  vm.$unstableContentProviders.set('com.example.unstable', unstableProvider);
+  call(CR, 'unstableProviderDied(Landroid/content/IContentProvider;)V', resolver, [unstableProvider]);
+  assert.equal(unstableProvider.$peer.dead, true);
+  assert.equal(vm.$unstableContentProviders.has('com.example.unstable'), false);
+  const anrProvider = { $peer: {} };
+  call(CR, 'appNotRespondingViaProvider(Landroid/content/IContentProvider;)V', resolver, [anrProvider]);
+  assert.equal(anrProvider.$peer.anr, true);
+
+  // BluetoothManager：归属来源解析、无适配器时的连接状态与 GATT 打开
+  const BM = 'Landroid/bluetooth/BluetoothManager;';
+  const btContext = { $peer: { packageName: 'com.example.bt', uid: 10123 } };
+  const manager = { vm };
+  call(BM, '<init>(Landroid/content/Context;)V', manager, [btContext]);
+  assert.equal(manager.context, btContext);
+  const source = stat(BM, 'resolveAttributionSource(Landroid/content/Context;)Landroid/content/AttributionSource;', [btContext]);
+  assert.equal(source.$peer.packageName, 'com.example.bt');
+  assert.equal(source.$peer.uid, 10123);
+  assert.equal(call(BM, 'getConnectionState(Landroid/bluetooth/BluetoothDevice;I)I', manager, [{ $peer: {} }, 2]), 0);
+  assert.throws(
+    () => call(BM, 'getConnectionState(Landroid/bluetooth/BluetoothDevice;I)I', manager, [null, 2]),
+    /BluetoothDevice is null/
+  );
+  const matching = call(BM, 'getDevicesMatchingConnectionStates(I[I)Ljava/util/List;', manager, [0, intArray([0, 2])]);
+  assert.equal(matching.$peer.items.length, 0);
+  assert.equal(call(BM, 'getConnectedDevices(I)Ljava/util/List;', manager, [0]).$peer.items.length, 0);
+  const gattCallback = { $peer: {} };
+  assert.equal(call(BM, 'openGattServer(Landroid/content/Context;Landroid/bluetooth/BluetoothGattServerCallback;)Landroid/bluetooth/BluetoothGattServer;',
+    manager, [btContext, gattCallback]), null);
+  assert.equal(call(BM, 'openGattServer(Landroid/content/Context;Landroid/bluetooth/BluetoothGattServerCallback;IZ)Landroid/bluetooth/BluetoothGattServer;',
+    manager, [btContext, gattCallback, 2, true]), null);
+  assert.throws(
+    () => call(BM, 'openGattServer(Landroid/content/Context;Landroid/bluetooth/BluetoothGattServerCallback;I)Landroid/bluetooth/BluetoothGattServer;',
+      manager, [null, gattCallback, 0]),
+    /null parameter/
+  );
+
+  // MessageQueue：空闲回调、文件描述符监听、同步屏障与轮询状态
+  const MQ = 'Landroid/os/MessageQueue;';
+  const queue = new MessageQueue(vm);
+  const idleHandler = { $peer: { kind: 'idle' } };
+  queue.addIdleHandler(idleHandler);
+  assert.equal(queue.$queueState.idleHandlers.has(idleHandler), true);
+  queue.removeIdleHandler(idleHandler);
+  assert.equal(queue.$queueState.idleHandlers.size, 0);
+  const fd = { $peer: { fd: 7 } };
+  const fdListener = { $peer: { kind: 'fd' } };
+  queue.addOnFileDescriptorEventListener(fd, 2, fdListener);
+  assert.equal(queue.$queueState.fdListeners.get(fd).events, 2);
+  assert.equal(queue.$queueState.fdListeners.get(fd).listener, fdListener);
+  queue.removeOnFileDescriptorEventListener(fd);
+  assert.equal(queue.$queueState.fdListeners.size, 0);
+  const firstBarrier = queue.postSyncBarrier();
+  const secondBarrier = queue.postSyncBarrier();
+  assert.equal(secondBarrier, firstBarrier + 1);
+  assert.equal(queue.$queueState.syncBarriers.size, 2);
+  queue.removeSyncBarrier(firstBarrier);
+  assert.equal(queue.$queueState.syncBarriers.size, 1);
+  assert.throws(() => queue.removeSyncBarrier(9999), /invalid barrier token/);
+  assert.equal(queue.isPolling(), false);
+  queue.finalize();
+  assert.equal(queue.$queueState.disposed, 1);
+  const mqPeer = { vm, tasks: new Set() };
+  call(MQ, 'addIdleHandler(Landroid/os/MessageQueue$IdleHandler;)V', mqPeer, [idleHandler]);
+  assert.equal(mqPeer.$queueState.idleHandlers.has(idleHandler), true);
+  call(MQ, 'removeIdleHandler(Landroid/os/MessageQueue$IdleHandler;)V', mqPeer, [idleHandler]);
+  assert.equal(mqPeer.$queueState.idleHandlers.size, 0);
+  const barrierToken = call(MQ, 'postSyncBarrier()I', mqPeer);
+  assert.equal(barrierToken > 0, true);
+  call(MQ, 'removeSyncBarrier(I)V', mqPeer, [barrierToken]);
+  assert.equal(mqPeer.$queueState.syncBarriers.size, 0);
+  assert.equal(call(MQ, 'isIdle()Z', mqPeer), 1);
+  assert.equal(call(MQ, 'isPolling()Z', mqPeer), 0);
+
+  // ViewTreeObserver：窗口显示 / 进入动画完成 / 内部 insets 监听
+  const VTO = 'Landroid/view/ViewTreeObserver;';
+  const listenerDef = new NativeClassDef('Lcom/example/StateListener;', {
+    methods: {
+      'onWindowShown()V': (self) => { self.windowShown = (self.windowShown || 0) + 1; },
+      'onEnterAnimationComplete()V': (self) => { self.animationComplete = (self.animationComplete || 0) + 1; },
+    },
+  });
+  vm.registry.registerNative(listenerDef);
+  const vto = new (defOf(VTO).ctor)();
+  const listener = vm.allocateRawObject('Lcom/example/StateListener;');
+  call(VTO, 'addOnWindowShownListener(Landroid/view/ViewTreeObserver$OnWindowShownListener;)V', vto, [listener]);
+  call(VTO, 'addOnEnterAnimationCompleteListener(Landroid/view/ViewTreeObserver$OnEnterAnimationCompleteListener;)V', vto, [listener]);
+  call(VTO, 'dispatchOnWindowShown()V', vto);
+  call(VTO, 'dispatchOnEnterAnimationComplete()V', vto);
+  assert.equal(listener.windowShown, 1);
+  assert.equal(listener.animationComplete, 1);
+  vto.alive = false;
+  call(VTO, 'dispatchOnWindowShown()V', vto);
+  assert.equal(listener.windowShown, 1);
+  vto.alive = true;
+  call(VTO, 'removeOnWindowShownListener(Landroid/view/ViewTreeObserver$OnWindowShownListener;)V', vto, [listener]);
+  call(VTO, 'removeOnEnterAnimationCompleteListener(Landroid/view/ViewTreeObserver$OnEnterAnimationCompleteListener;)V', vto, [listener]);
+  call(VTO, 'dispatchOnWindowShown()V', vto);
+  call(VTO, 'dispatchOnEnterAnimationComplete()V', vto);
+  assert.equal(listener.windowShown, 1);
+  assert.equal(listener.animationComplete, 1);
+  const insetsListener = { $peer: {} };
+  call(VTO, 'addOnComputeInternalInsetsListener(Landroid/view/ViewTreeObserver$OnComputeInternalInsetsListener;)V', vto, [insetsListener]);
+  assert.equal(vto.onComputeInternalInsetsListeners.length, 1);
+  call(VTO, 'removeOnComputeInternalInsetsListener(Landroid/view/ViewTreeObserver$OnComputeInternalInsetsListener;)V', vto, [insetsListener]);
+  assert.equal(vto.onComputeInternalInsetsListeners.length, 0);
+
+  // ViewAnimator：进入/退出动画与首帧动画开关
+  const VA = 'Landroid/widget/ViewAnimator;';
+  const animator = new (defOf(VA).ctor)(vm, vm.allocateRawObject(VA));
+  assert.equal(call(VA, 'getInAnimation()Landroid/view/animation/Animation;', animator), null);
+  const inAnimation = { $peer: { kind: 'in' } };
+  const outAnimation = { $peer: { kind: 'out' } };
+  call(VA, 'setInAnimation(Landroid/view/animation/Animation;)V', animator, [inAnimation]);
+  call(VA, 'setOutAnimation(Landroid/view/animation/Animation;)V', animator, [outAnimation]);
+  assert.equal(call(VA, 'getInAnimation()Landroid/view/animation/Animation;', animator), inAnimation);
+  assert.equal(call(VA, 'getOutAnimation()Landroid/view/animation/Animation;', animator), outAnimation);
+  assert.equal(call(VA, 'getAnimateFirstView()Z', animator), 1);
+  call(VA, 'setAnimateFirstView(Z)V', animator, [false]);
+  assert.equal(call(VA, 'getAnimateFirstView()Z', animator), 0);
+  call(VA, 'setInAnimation(Landroid/content/Context;I)V', animator, [{ $peer: {} }, 0x7f040001]);
+  call(VA, 'setOutAnimation(Landroid/content/Context;I)V', animator, [{ $peer: {} }, 0x7f040002]);
+  assert.equal(call(VA, 'getInAnimation()Landroid/view/animation/Animation;', animator).$peer.resourceId, 0x7f040001);
+  assert.equal(call(VA, 'getOutAnimation()Landroid/view/animation/Animation;', animator).$peer.resourceId, 0x7f040002);
+}
+
 console.log('framework state OK');

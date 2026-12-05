@@ -11,7 +11,19 @@ import {
 } from './layout-inflater.js';
 import { Resources, convertDimension, parseColorString } from './resources.js';
 import { ATTR_IDS, parseBinaryXml } from '../res/axml.js';
-import { Handler, Looper, Message, MessageQueue } from './os.js';
+import {
+  Handler,
+  Looper,
+  Message,
+  MessageQueue,
+  addQueueIdleHandler,
+  removeQueueIdleHandler,
+  addQueueFdListener,
+  removeQueueFdListener,
+  postQueueSyncBarrier,
+  removeQueueSyncBarrier,
+  disposeQueue,
+} from './os.js';
 import { Toast } from './toast.js';
 import { installSensorSources, readSensorValues } from './sensors.js';
 import { ActivityHost } from './app.js';
@@ -7315,8 +7327,35 @@ export function buildFrameworkDefinitions(vm) {
   defs.push(
     nativeDef('Landroid/os/MessageQueue;', {
       super: 'Ljava/lang/Object;',
+      ctor: class MessageQueuePeer {
+        constructor(vm) {
+          this.vm = vm;
+          this.tasks = new Set();
+        }
+      },
       methods: {
-        'isIdle()Z': () => true,
+        'isIdle()Z': (self) => (self.tasks?.size ? 0 : 1),
+        'isPolling()Z': (self) => (self.$queueState?.polling ? 1 : 0),
+        'addIdleHandler(Landroid/os/MessageQueue$IdleHandler;)V': (self, [handler]) => {
+          addQueueIdleHandler(self, handler);
+        },
+        'removeIdleHandler(Landroid/os/MessageQueue$IdleHandler;)V': (self, [handler]) => {
+          removeQueueIdleHandler(self, handler);
+        },
+        'addOnFileDescriptorEventListener(Ljava/io/FileDescriptor;ILandroid/os/MessageQueue$OnFileDescriptorEventListener;)V':
+          (self, [fd, events, listener]) => {
+            addQueueFdListener(self, fd, events, listener);
+          },
+        'removeOnFileDescriptorEventListener(Ljava/io/FileDescriptor;)V': (self, [fd]) => {
+          removeQueueFdListener(self, fd);
+        },
+        'postSyncBarrier()I': (self) => postQueueSyncBarrier(self),
+        'removeSyncBarrier(I)V': (self, [token], vm) => {
+          removeQueueSyncBarrier(self, token, vm);
+        },
+        'finalize()V': (self) => {
+          disposeQueue(self);
+        },
       },
     })
   );
@@ -9769,6 +9808,9 @@ function osStructObject(vm, descriptor, fields) {
           this.onWindowAttachListeners = [];
           this.onWindowFocusChangeListeners = [];
           this.onGlobalFocusChangeListeners = [];
+          this.onWindowShownListeners = [];
+          this.onComputeInternalInsetsListeners = [];
+          this.onEnterAnimationCompleteListeners = [];
           this.frameCommitCallbacks = new Set();
           this.gestureExclusionRectListeners = [];
           this.alive = true;
@@ -9834,6 +9876,39 @@ function osStructObject(vm, descriptor, fields) {
         'removeGlobalOnLayoutListener(Landroid/view/ViewTreeObserver$OnGlobalLayoutListener;)V': (self, [listener]) => {
           const index = self.onGlobalLayoutListeners.indexOf(listener);
           if (index >= 0) self.onGlobalLayoutListeners.splice(index, 1);
+        },
+        'addOnWindowShownListener(Landroid/view/ViewTreeObserver$OnWindowShownListener;)V': (self, [listener]) => {
+          if (listener) self.onWindowShownListeners.push(listener);
+        },
+        'removeOnWindowShownListener(Landroid/view/ViewTreeObserver$OnWindowShownListener;)V': (self, [listener]) => {
+          const index = self.onWindowShownListeners.indexOf(listener);
+          if (index >= 0) self.onWindowShownListeners.splice(index, 1);
+        },
+        'addOnComputeInternalInsetsListener(Landroid/view/ViewTreeObserver$OnComputeInternalInsetsListener;)V': (self, [listener]) => {
+          if (listener) self.onComputeInternalInsetsListeners.push(listener);
+        },
+        'removeOnComputeInternalInsetsListener(Landroid/view/ViewTreeObserver$OnComputeInternalInsetsListener;)V': (self, [listener]) => {
+          const index = self.onComputeInternalInsetsListeners.indexOf(listener);
+          if (index >= 0) self.onComputeInternalInsetsListeners.splice(index, 1);
+        },
+        'addOnEnterAnimationCompleteListener(Landroid/view/ViewTreeObserver$OnEnterAnimationCompleteListener;)V': (self, [listener]) => {
+          if (listener) self.onEnterAnimationCompleteListeners.push(listener);
+        },
+        'removeOnEnterAnimationCompleteListener(Landroid/view/ViewTreeObserver$OnEnterAnimationCompleteListener;)V': (self, [listener]) => {
+          const index = self.onEnterAnimationCompleteListeners.indexOf(listener);
+          if (index >= 0) self.onEnterAnimationCompleteListeners.splice(index, 1);
+        },
+        'dispatchOnWindowShown()V': (self, _args, vm) => {
+          if (!self.alive) return;
+          for (const listener of [...self.onWindowShownListeners]) {
+            vm.invokeByName?.('onWindowShown', '()V', listener, []);
+          }
+        },
+        'dispatchOnEnterAnimationComplete()V': (self, _args, vm) => {
+          if (!self.alive) return;
+          for (const listener of [...self.onEnterAnimationCompleteListeners]) {
+            vm.invokeByName?.('onEnterAnimationComplete', '()V', listener, []);
+          }
         },
         'registerFrameCommitCallback(Ljava/lang/Runnable;)V': (self, [callback]) => {
           if (callback) self.frameCommitCallbacks.add(callback);
@@ -14044,13 +14119,28 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
     })
   );
 
+/** 按资源 id 构造动画对象：记录来源 context 与资源，供 getInAnimation 等回读。 */
+function animationResourceObject(vm, context, resId) {
+  const animation = vm.allocateRawObject('Landroid/view/animation/Animation;');
+  animation.$peer = {
+    context: context ?? null,
+    resourceId: toInt(resId) >>> 0,
+    duration: 0,
+    startOffset: 0,
+    fillBefore: true,
+    fillAfter: false,
+    started: false,
+  };
+  return animation;
+}
+
   defs.push(
     nativeDef('Landroid/widget/ViewAnimator;', {
       super: 'Landroid/widget/FrameLayout;',
       ctor: viewPeerConstructor('Landroid/widget/ViewAnimator;', 'Landroid/widget/FrameLayout;'),
       methods: {
-        '<init>(Landroid/content/Context;)V': () => undefined,
-        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': () => undefined,
+        '<init>(Landroid/content/Context;)V': (self) => { self.animateFirstView = true; },
+        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self) => { self.animateFirstView = true; },
         'setDisplayedChild(I)V': (self, [index]) => {
           if (!self.view) return;
           self.displayedChild = index | 0;
@@ -14069,6 +14159,24 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         'getCurrentView()Landroid/view/View;': (self, _args, vm) => {
           const child = self.view?.children?.[self.displayedChild | 0];
           return child ? viewObject(vm, child) : null;
+        },
+        'getInAnimation()Landroid/view/animation/Animation;': (self) => self.inAnimation ?? null,
+        'setInAnimation(Landroid/view/animation/Animation;)V': (self, [animation]) => {
+          self.inAnimation = animation ?? null;
+        },
+        'getOutAnimation()Landroid/view/animation/Animation;': (self) => self.outAnimation ?? null,
+        'setOutAnimation(Landroid/view/animation/Animation;)V': (self, [animation]) => {
+          self.outAnimation = animation ?? null;
+        },
+        'setInAnimation(Landroid/content/Context;I)V': (self, [context, resId], vm) => {
+          self.inAnimation = animationResourceObject(vm, context, resId);
+        },
+        'setOutAnimation(Landroid/content/Context;I)V': (self, [context, resId], vm) => {
+          self.outAnimation = animationResourceObject(vm, context, resId);
+        },
+        'getAnimateFirstView()Z': (self) => (self.animateFirstView === false ? 0 : 1),
+        'setAnimateFirstView(Z)V': (self, [value]) => {
+          self.animateFirstView = !!value;
         },
       },
     })
@@ -31901,6 +32009,25 @@ function internalDeviceToAudioType(device) {
   return 0;
 }
 
+/** ContentResolver.acquireProvider 的宿主侧注册表：按 authority 保存已装载的 provider。 */
+function contentProviderRegistry(vm, unstable = false) {
+  const key = unstable ? '$unstableContentProviders' : '$contentProviders';
+  if (!vm[key]) vm[key] = new Map();
+  return vm[key];
+}
+
+function releaseRegisteredProvider(vm, provider, unstable = false) {
+  if (!provider) return false;
+  const registry = contentProviderRegistry(vm, unstable);
+  for (const [name, entry] of [...registry]) {
+    if (entry === provider) {
+      registry.delete(name);
+      return true;
+    }
+  }
+  return false;
+}
+
 function settingsDefs() {
   const settingsValues = () => {
     const nav = readNavigator();
@@ -32350,9 +32477,49 @@ function settingsDefs() {
           this.context = context ?? null;
           this.cache = new Map();
           this.uriPermissions = [];
+          this.target = null;
         }
       },
       methods: {
+        '<init>(Landroid/content/Context;)V': (self, [context]) => {
+          self.context = context ?? null;
+          self.cache = self.cache || new Map();
+          self.uriPermissions = self.uriPermissions || [];
+        },
+        '<init>(Landroid/content/Context;Landroid/content/ContentInterface;)V': (self, [context, target]) => {
+          self.context = context ?? null;
+          self.target = target ?? null;
+          self.cache = self.cache || new Map();
+          self.uriPermissions = self.uriPermissions || [];
+        },
+        'acquireProvider(Landroid/content/Context;Ljava/lang/String;)Landroid/content/IContentProvider;': (_self, [_context, name], vm) => {
+          const authority = jsString(name);
+          return authority ? contentProviderRegistry(vm).get(authority) ?? null : null;
+        },
+        'acquireExistingProvider(Landroid/content/Context;Ljava/lang/String;)Landroid/content/IContentProvider;': (_self, [_context, name], vm) => {
+          const authority = jsString(name);
+          return authority ? contentProviderRegistry(vm).get(authority) ?? null : null;
+        },
+        'releaseProvider(Landroid/content/IContentProvider;)Z': (_self, [provider], vm) =>
+          (releaseRegisteredProvider(vm, provider) ? 1 : 0),
+        'acquireUnstableProvider(Landroid/content/Context;Ljava/lang/String;)Landroid/content/IContentProvider;': (_self, [_context, name], vm) => {
+          const authority = jsString(name);
+          return authority ? contentProviderRegistry(vm, true).get(authority) ?? null : null;
+        },
+        'releaseUnstableProvider(Landroid/content/IContentProvider;)Z': (_self, [provider], vm) =>
+          (releaseRegisteredProvider(vm, provider, true) ? 1 : 0),
+        'unstableProviderDied(Landroid/content/IContentProvider;)V': (_self, [provider], vm) => {
+          if (!provider) return;
+          const peer = provider.$peer ?? provider;
+          if (peer && typeof peer === 'object') peer.dead = true;
+          releaseRegisteredProvider(vm, provider, true);
+        },
+        'appNotRespondingViaProvider(Landroid/content/IContentProvider;)V': (_self, [provider], vm) => {
+          if (!provider) return;
+          const peer = provider.$peer ?? provider;
+          if (peer && typeof peer === 'object') peer.anr = true;
+          vm.log?.('warn', 'ContentResolver', 'ContentProvider 未响应');
+        },
         'getType(Landroid/net/Uri;)Ljava/lang/String;': () => null,
         'getString(Landroid/net/Uri;)Ljava/lang/String;': () => null,
         'query(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': () => null,

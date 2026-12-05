@@ -13,6 +13,74 @@ export class Looper {
   }
 }
 
+/** 队列附加状态：空闲回调、文件描述符监听、同步屏障与轮询标记。 */
+function queueState(queue) {
+  if (queue === null || queue === undefined || typeof queue !== 'object') return null;
+  if (!queue.$queueState) {
+    queue.$queueState = {
+      idleHandlers: new Set(),
+      fdListeners: new Map(),
+      syncBarriers: new Map(),
+      nextBarrierToken: 1,
+      polling: false,
+      dispatchingIdle: false,
+      disposed: 0,
+    };
+  }
+  return queue.$queueState;
+}
+
+export function addQueueIdleHandler(queue, handler) {
+  const state = queueState(queue);
+  if (state && handler) state.idleHandlers.add(handler);
+}
+
+export function removeQueueIdleHandler(queue, handler) {
+  const state = queueState(queue);
+  if (state) state.idleHandlers.delete(handler);
+}
+
+export function addQueueFdListener(queue, fd, events, listener) {
+  const state = queueState(queue);
+  if (!state || !fd) return;
+  state.fdListeners.set(fd, { events: Number(events) | 0, listener: listener ?? null });
+}
+
+export function removeQueueFdListener(queue, fd) {
+  const state = queueState(queue);
+  if (state) state.fdListeners.delete(fd);
+}
+
+export function postQueueSyncBarrier(queue) {
+  const state = queueState(queue);
+  if (!state) return 0;
+  const token = state.nextBarrierToken++;
+  state.syncBarriers.set(token, { token, postedAt: Date.now() });
+  return token;
+}
+
+export function removeQueueSyncBarrier(queue, token, vm) {
+  const state = queueState(queue);
+  const value = Number(token) | 0;
+  if (!state || !state.syncBarriers.has(value)) {
+    if (vm?.throwException) {
+      vm.throwException('Ljava/lang/IllegalArgumentException;', `invalid barrier token ${value}`);
+    }
+    return;
+  }
+  state.syncBarriers.delete(value);
+}
+
+export function disposeQueue(queue) {
+  const state = queueState(queue);
+  if (!state) return;
+  queue.clear?.();
+  state.idleHandlers.clear();
+  state.fdListeners.clear();
+  state.syncBarriers.clear();
+  state.disposed++;
+}
+
 export class MessageQueue {
   constructor(vm) {
     this.vm = vm;
@@ -29,10 +97,70 @@ export class MessageQueue {
     task.timer = setTimeout(() => {
       if (task.cancelled) return;
       this.tasks.delete(task);
-      this.vm.runRunnable(task.runnable);
+      const state = queueState(this);
+      if (state) state.polling = true;
+      try {
+        this.vm.runRunnable(task.runnable);
+      } finally {
+        if (state) state.polling = false;
+      }
+      this.dispatchIdleHandlers();
     }, Math.max(0, Number(delay) || 0));
     this.tasks.add(task);
     return task;
+  }
+
+  /** 队列空闲时依次回调 IdleHandler；返回 false 的回调一次性移除。 */
+  dispatchIdleHandlers() {
+    if (this.tasks.size) return;
+    const state = queueState(this);
+    if (!state || state.idleHandlers.size === 0 || state.dispatchingIdle) return;
+    state.dispatchingIdle = true;
+    try {
+      for (const handler of [...state.idleHandlers]) {
+        let keep = true;
+        try {
+          keep = this.vm.invokeByName?.('queueIdle', '()Z', handler, []) !== 0;
+        } catch (error) {
+          this.vm.log?.('warn', 'messageQueue', `IdleHandler 回调失败: ${error?.message || error}`);
+        }
+        if (!keep) state.idleHandlers.delete(handler);
+      }
+    } finally {
+      state.dispatchingIdle = false;
+    }
+  }
+
+  addIdleHandler(handler) {
+    addQueueIdleHandler(this, handler);
+  }
+
+  removeIdleHandler(handler) {
+    removeQueueIdleHandler(this, handler);
+  }
+
+  addOnFileDescriptorEventListener(fd, events, listener) {
+    addQueueFdListener(this, fd, events, listener);
+  }
+
+  removeOnFileDescriptorEventListener(fd) {
+    removeQueueFdListener(this, fd);
+  }
+
+  postSyncBarrier() {
+    return postQueueSyncBarrier(this);
+  }
+
+  removeSyncBarrier(token) {
+    removeQueueSyncBarrier(this, token, this.vm);
+  }
+
+  isPolling() {
+    return !!queueState(this)?.polling;
+  }
+
+  finalize() {
+    disposeQueue(this);
   }
 
   removeTask(task) {

@@ -2466,10 +2466,52 @@ JAVA_CORE_CLASSES['Landroid/bluetooth/BluetoothManager;'] = nativeDef('Landroid/
     this.vm = vm;
   }, {}),
   methods: {
+    '<init>(Landroid/content/Context;)V': (self, [context]) => {
+      self.context = context ?? null;
+    },
     'getAdapter()Landroid/bluetooth/BluetoothAdapter;': () => null,
     'getConnectedDevices(I)Ljava/util/List;': (_self, _args, vm) => makeList(vm, []),
+    'getDevicesMatchingConnectionStates(I[I)Ljava/util/List;': (_self, _args, vm) => makeList(vm, []),
+    'getConnectionState(Landroid/bluetooth/BluetoothDevice;I)I': (_self, [device, _profile], vm) => {
+      if (device === null || device === undefined) {
+        vm.throwException('Ljava/lang/IllegalArgumentException;', 'BluetoothDevice is null');
+      }
+      // 宿主没有蓝牙适配器，按 BluetoothProfile.STATE_DISCONNECTED 返回。
+      return 0;
+    },
+    'openGattServer(Landroid/content/Context;Landroid/bluetooth/BluetoothGattServerCallback;)Landroid/bluetooth/BluetoothGattServer;':
+      (_self, [context, callback], vm) => openGattServer(vm, context, callback),
+    'openGattServer(Landroid/content/Context;Landroid/bluetooth/BluetoothGattServerCallback;Z)Landroid/bluetooth/BluetoothGattServer;':
+      (_self, [context, callback], vm) => openGattServer(vm, context, callback),
+    'openGattServer(Landroid/content/Context;Landroid/bluetooth/BluetoothGattServerCallback;I)Landroid/bluetooth/BluetoothGattServer;':
+      (_self, [context, callback], vm) => openGattServer(vm, context, callback),
+    'openGattServer(Landroid/content/Context;Landroid/bluetooth/BluetoothGattServerCallback;IZ)Landroid/bluetooth/BluetoothGattServer;':
+      (_self, [context, callback], vm) => openGattServer(vm, context, callback),
+  },
+  staticMethods: {
+    'resolveAttributionSource(Landroid/content/Context;)Landroid/content/AttributionSource;': (_self, [context], vm) => {
+      const contextPeer = context?.$peer ?? context ?? {};
+      const source = vm.allocateRawObject('Landroid/content/AttributionSource;');
+      source.$peer = {
+        packageName: typeof contextPeer.packageName === 'string' ? contextPeer.packageName : (vm.packageName ?? ''),
+        attributionTag: contextPeer.attributionTag ?? null,
+        uid: Number(contextPeer.uid) || 0,
+        pid: 0,
+        deviceId: 0,
+        token: null,
+      };
+      return source;
+    },
   },
 });
+
+/** BluetoothManager.openGattServer 公共入口：参数校验后因宿主无蓝牙适配器返回 null。 */
+function openGattServer(vm, context, callback) {
+  if (context === null || context === undefined || callback === null || callback === undefined) {
+    vm.throwException('Ljava/lang/IllegalArgumentException;', 'null parameter');
+  }
+  return null;
+}
 
 JAVA_CORE_CLASSES['Landroid/app/ActivityManager;'] = nativeDef('Landroid/app/ActivityManager;', {
   super: 'Ljava/lang/Object;',
