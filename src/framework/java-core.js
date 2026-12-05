@@ -11958,6 +11958,20 @@ const ANIMATOR_METHODS = {
   },
   'setTarget(Ljava/lang/Object;)V': (self, [target]) => { self.target = target ?? null; },
   'getTarget()Ljava/lang/Object;': (self) => self.target ?? null,
+  'getChangingConfigurations()I': (self) => toInt(self.changingConfigurations ?? 0),
+  'setChangingConfigurations(I)V': (self, [value]) => { self.changingConfigurations = toInt(value); },
+  'appendChangingConfigurations(I)V': (self, [value]) => {
+    self.changingConfigurations = toInt(self.changingConfigurations ?? 0) | toInt(value);
+  },
+  'createConstantState()Landroid/content/res/ConstantState;': (self) => self.constantState ?? null,
+  'canReverse()Z': (self) => (self.reverseSupported ? 1 : 0),
+  'reverse()V': (self, _args, vm) => {
+    if (self.reverseSupported) return;
+    vm.throwException('Ljava/lang/UnsupportedOperationException;', 'Reverse is not supported');
+  },
+  'setAllowRunningAsynchronously(Z)V': (self, [allowed]) => {
+    self.allowRunningAsynchronously = !!allowed;
+  },
   'clone()Landroid/animation/Animator;': (self, _args, vm) => cloneAnimationObject(vm, self),
 };
 

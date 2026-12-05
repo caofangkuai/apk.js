@@ -453,6 +453,30 @@ const WINDOW_INSET_TYPE_GESTURES = 1 << 4;
 const WINDOW_INSET_TYPE_MANDATORY_GESTURES = 1 << 5;
 const WINDOW_INSET_TYPE_TAPPABLE_ELEMENT = 1 << 6;
 
+/** 复制 WindowInsets 并按四边内缩，不把结果夹到非负（对应 insetUnchecked）。 */
+function insetWindowInsets(self, vm, left, top, right, bottom) {
+  const next = vm.instantiate('Landroid/view/WindowInsets;', []);
+  const peer = vm.registry.getPeer(next, 'Landroid/view/WindowInsets;') || next.$peer;
+  if (peer) {
+    peer.left = (self.left | 0) - (left | 0);
+    peer.top = (self.top | 0) - (top | 0);
+    peer.right = (self.right | 0) - (right | 0);
+    peer.bottom = (self.bottom | 0) - (bottom | 0);
+    peer.stableLeft = (self.stableLeft | 0) - (left | 0);
+    peer.stableTop = (self.stableTop | 0) - (top | 0);
+    peer.stableRight = (self.stableRight | 0) - (right | 0);
+    peer.stableBottom = (self.stableBottom | 0) - (bottom | 0);
+    peer.insetsTypes = new Map(self.insetsTypes || []);
+    peer.insetsIgnoringVisibilityTypes = new Map(self.insetsIgnoringVisibilityTypes || []);
+    peer.visibleTypes = new Map(self.visibleTypes || []);
+    peer.roundedCorners = new Map(self.roundedCorners || []);
+    peer.privacyIndicatorBounds = self.privacyIndicatorBounds ?? null;
+    peer.displayCutout = self.displayCutout ?? null;
+    peer.alwaysConsumeSystemBars = self.alwaysConsumeSystemBars;
+  }
+  return next;
+}
+
 /** 按 AOSP WindowInsets.getInsets(type) 的语义，把请求的各类 insets 取并集（逐边取最大值）。 */
 function windowInsetsForType(peer, type, includeIgnoringVisibility) {
   const merged = { left: 0, top: 0, right: 0, bottom: 0 };
@@ -974,6 +998,13 @@ function peerField(self, name) {
 }
 
 const messageField = peerField;
+
+/** 去掉标签中的双向控制字符，并按字符上限截断（对应 TextUtils 的安全标签处理）。 */
+function javaSafeLabel(value, limit = Number.POSITIVE_INFINITY) {
+  const text = String(jsString(value) ?? '').replace(/[\u200e\u200f\u202a-\u202e]/g, '').trim();
+  if (!Number.isFinite(limit) || text.length <= limit) return text;
+  return `${text.slice(0, Math.max(1, Math.floor(limit) - 1))}…`;
+}
 
 const APPLICATION_INFO_FIELDS = [
   'flags', 'privateFlags', 'privateFlagsExt', 'uid', 'packageName', 'processName', 'className',
@@ -6657,6 +6688,47 @@ export function buildFrameworkDefinitions(vm) {
         'getFraction(IIF)F': (self, [index, base, fallback]) => self.getFraction?.(index | 0, base | 0, Number(fallback) || 0) ?? 0,
         'peekValue(I)Landroid/util/TypedValue;': (self, [index]) => self.peekValue?.(index | 0) ?? null,
         'getValue(ILandroid/util/TypedValue;)Z': (self, [index, out]) => !!self.getValue?.(index | 0, out),
+        '<init>(Landroid/content/res/Resources;)V': (self, _args, vm) => {
+          Object.assign(self, makeTypedArrayPeer(vm, new Map(), new Set(), []));
+        },
+        'getNonConfigurationString(II)Ljava/lang/String;': (self, [index]) => {
+          if (!self.hasValue?.(index | 0)) return null;
+          const value = self.getString?.(index | 0);
+          return typeof value === 'string' ? value : null;
+        },
+        'getComplexColor(I)Landroid/content/res/ComplexColor;': (self, [index], vm) => {
+          const resId = (self.getResourceId?.(index | 0) ?? 0) >>> 0;
+          if (resId && vm?.resources?.getColorStateList) {
+            const fromXml = vm.resources.getColorStateList(resId);
+            if (fromXml) return typedArrayColorStateList(vm, fromXml);
+          }
+          const color = self.getColor?.(index | 0);
+          if (color === undefined || color === null) return null;
+          return typedArrayColorStateList(vm, { color: color >>> 0, states: [[]], colors: [color >>> 0] });
+        },
+        'getThemeAttributeId(II)I': (self, [index, fallback]) => {
+          const attrId = typedArrayAttrId(self, index | 0);
+          const value = attrId === undefined ? undefined : self.values?.get?.(attrId);
+          return typeof value === 'number' && (value & 0xff000000) === 0x01000000 ? value >>> 0 : fallback | 0;
+        },
+        'getDrawableForDensity(II)Landroid/graphics/drawable/Drawable;': (self, [index, density], vm) => {
+          const resId = (self.getResourceId?.(index | 0) ?? 0) >>> 0;
+          if (resId && vm?.resources?.getDrawable) {
+            return drawableObject(vm, vm.resources.getDrawable(resId, density));
+          }
+          return self.getDrawable?.(index | 0) ?? null;
+        },
+        'extractThemeAttrs()[I': (self, _args, vm) => {
+          const values = typedArrayThemeAttrs(self);
+          return values.some((value) => value !== 0) ? vm.newArray('[I', values.length, values) : null;
+        },
+        'extractThemeAttrs([I)[I': (self, [out]) => {
+          const values = typedArrayThemeAttrs(self);
+          if (!values.some((value) => value !== 0) || !out) return null;
+          const items = out.$data ?? [];
+          for (let index = 0; index < items.length && index < values.length; index++) items[index] = values[index];
+          return out;
+        },
         'recycle()V': (self) => self.recycle?.(),
         'close()V': (self) => self.close?.(),
       },
@@ -23649,11 +23721,69 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         'writeToParcel(Landroid/os/Parcel;I)V': () => undefined,
         'loadLabel(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;': (self) =>
           peerField(self, 'label') || peerField(self, 'name') || peerField(self, 'packageName') || '',
+        'loadUnsafeLabel(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;': (self, [pm], vm) => {
+          if (self.nonLocalizedLabel !== null && self.nonLocalizedLabel !== undefined) return self.nonLocalizedLabel;
+          const labelRes = Number(self.labelRes) | 0;
+          if (labelRes && pm) {
+            try {
+              const label = vm.invokeByName('getText',
+                '(Ljava/lang/String;ILandroid/content/pm/ApplicationInfo;)Ljava/lang/CharSequence;',
+                pm, [self.packageName, labelRes, self.applicationInfo ?? null]);
+              if (label !== null && label !== undefined) return label;
+            } catch (_error) {
+              void _error;
+            }
+          }
+          return self.name ?? null;
+        },
+        'loadSafeLabel(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;': (self, [pm], vm) => {
+          if (self.nonLocalizedLabel !== null && self.nonLocalizedLabel !== undefined) return self.nonLocalizedLabel;
+          const label = vm.invokeByName('loadUnsafeLabel',
+            '(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;', self.$object ?? self, [pm]);
+          return javaSafeLabel(label ?? '', Number.POSITIVE_INFINITY);
+        },
+        'loadSafeLabel(Landroid/content/pm/PackageManager;FI)Ljava/lang/CharSequence;': (self, [pm, ellipsizeDip], vm) => {
+          if (self.nonLocalizedLabel !== null && self.nonLocalizedLabel !== undefined) return self.nonLocalizedLabel;
+          const label = vm.invokeByName('loadUnsafeLabel',
+            '(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;', self.$object ?? self, [pm]);
+          return javaSafeLabel(label ?? '', Math.max(1, Math.floor((Number(ellipsizeDip) || 0) / 6)));
+        },
+        'loadDefaultBanner(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;': (_self, [pm], vm) => {
+          if (!pm) return null;
+          try {
+            return vm.invokeByName('getDefaultActivityBanner', '()Landroid/graphics/drawable/Drawable;', pm, []) ?? null;
+          } catch (_error) {
+            return null;
+          }
+        },
+        'loadDefaultLogo(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;': (_self, [pm], vm) => (
+          pm ? vm.invokeByName('getDefaultActivityIcon', '()Landroid/graphics/drawable/Drawable;', pm, []) : null
+        ),
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;JI)V': (self, [proto, fieldId, visibility]) => {
+          const peer = proto?.$peer ?? proto;
+          if (!peer) return;
+          (peer.written ||= []).push({
+            fieldId: Number(fieldId ?? 0),
+            visibility: toInt(visibility),
+            packageItem: {
+              name: self.name ?? null,
+              packageName: self.packageName ?? null,
+              labelRes: Number(self.labelRes) | 0,
+              icon: Number(self.icon) | 0,
+            },
+          });
+        },
+        'getApplicationInfo()Landroid/content/pm/ApplicationInfo;': (self) => self.applicationInfo ?? null,
         'loadIcon(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;': () => null,
         'loadLogo(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;': () => null,
         'loadUnbadgedIcon(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;': () => null,
         'loadDefaultIcon(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;': () => null,
         'loadXmlMetaData(Landroid/content/pm/PackageManager;Ljava/lang/String;)Landroid/content/res/XmlResourceParser;': () => null,
+      },
+      staticMethods: {
+        'forceSafeLabels()V': (_self, _args, vm) => {
+          if (vm) vm.$forceSafeLabels = true;
+        },
       },
     })
   );
@@ -33490,6 +33620,54 @@ function coreGraphicDefs() {
           self.privacyIndicatorBounds = peer.privacyIndicatorBounds ?? null;
           self.consumed = !!peer.consumed;
         },
+        '<init>(Landroid/graphics/Rect;)V': (self, [rect]) => {
+          const peer = rect?.$peer ?? rect ?? {};
+          const left = peer.left | 0;
+          const top = peer.top | 0;
+          const right = peer.right | 0;
+          const bottom = peer.bottom | 0;
+          self.left = self.stableLeft = left;
+          self.top = self.stableTop = top;
+          self.right = self.stableRight = right;
+          self.bottom = self.stableBottom = bottom;
+        },
+        '<init>(Landroid/graphics/Rect;Landroid/graphics/Rect;ZZLandroid/view/DisplayCutout;)V':
+          (self, [systemInsets, stableInsets, isRound, alwaysConsume, cutout]) => {
+            const system = systemInsets?.$peer ?? systemInsets ?? {};
+            const stable = stableInsets?.$peer ?? stableInsets ?? system;
+            self.left = system.left | 0;
+            self.top = system.top | 0;
+            self.right = system.right | 0;
+            self.bottom = system.bottom | 0;
+            self.stableLeft = stable.left | 0;
+            self.stableTop = stable.top | 0;
+            self.stableRight = stable.right | 0;
+            self.stableBottom = stable.bottom | 0;
+            self.isRound = !!isRound;
+            self.alwaysConsumeSystemBars = !!alwaysConsume;
+            self.displayCutout = cutout ?? null;
+          },
+        '<init>([Landroid/graphics/Insets;[Landroid/graphics/Insets;[ZZZLandroid/view/DisplayCutout;Landroid/view/RoundedCorners;Landroid/view/PrivacyIndicatorBounds;IZ)V':
+          (self, [typeInsets, typeInsetsIgnoringVisibility, typeVisible, isRound, alwaysConsume, cutout, roundedCorners, privacyBounds, layoutType, canSkipValidation]) => {
+            self.typeInsets = typeInsets ?? null;
+            self.typeInsetsIgnoringVisibility = typeInsetsIgnoringVisibility ?? null;
+            self.typeVisible = typeVisible ?? null;
+            self.isRound = !!isRound;
+            self.alwaysConsumeSystemBars = !!alwaysConsume;
+            self.displayCutout = cutout ?? null;
+            self.roundedCornersCompat = roundedCorners ?? null;
+            self.privacyIndicatorBoundsCompat = privacyBounds ?? null;
+            self.layoutType = layoutType | 0;
+            self.canSkipValidation = !!canSkipValidation;
+            const first = typeInsets?.$data?.[1] ?? typeInsets?.$data?.[0] ?? null;
+            if (first) {
+              const peer = first.$peer ?? first;
+              self.left = peer.left | 0;
+              self.top = peer.top | 0;
+              self.right = peer.right | 0;
+              self.bottom = peer.bottom | 0;
+            }
+          },
         'getSystemWindowInsetLeft()I': (self) => (self.consumed ? 0 : self.left | 0),
         'getSystemWindowInsetTop()I': (self) => (self.consumed ? 0 : self.top | 0),
         'getSystemWindowInsetRight()I': (self) => (self.consumed ? 0 : self.right | 0),
@@ -33543,7 +33721,24 @@ function coreGraphicDefs() {
           return self.consumed || !(merged.left | merged.top | merged.right | merged.bottom) ? 0 : 1;
         },
         'isConsumed()Z': (self) => !!self.consumed,
-        'getDisplayCutout()Landroid/view/DisplayCutout;': () => null,
+        'getDisplayCutout()Landroid/view/DisplayCutout;': (self) => self.displayCutout ?? null,
+        'shouldAlwaysConsumeSystemBars()Z': (self) => (self.alwaysConsumeSystemBars ? 1 : 0),
+        'getSystemWindowInsetsAsRect()Landroid/graphics/Rect;': (self, _args, vm) => {
+          const rect = vm.instantiate('Landroid/graphics/Rect;', []);
+          vm.invokeByName('set', '(IIII)V', rect, [
+            self.consumed ? 0 : self.left | 0,
+            self.consumed ? 0 : self.top | 0,
+            self.consumed ? 0 : self.right | 0,
+            self.consumed ? 0 : self.bottom | 0,
+          ]);
+          return rect;
+        },
+        'insetUnchecked(IIII)Landroid/view/WindowInsets;': (self, [left, top, right, bottom], vm) =>
+          insetWindowInsets(self, vm, left, top, right, bottom),
+        'inset(Landroid/graphics/Rect;)Landroid/view/WindowInsets;': (self, [rect], vm) => {
+          const peer = rect?.$peer ?? rect ?? {};
+          return insetWindowInsets(self, vm, peer.left | 0, peer.top | 0, peer.right | 0, peer.bottom | 0);
+        },
         'consumeSystemWindowInsets()Landroid/view/WindowInsets;': (self) => {
           self.consumed = true;
           return self.$object ?? self;
@@ -33622,6 +33817,18 @@ function coreGraphicDefs() {
           return hash;
         },
         'toString()Ljava/lang/String;': (self) => `WindowInsets{left=${self.left | 0}, top=${self.top | 0}, right=${self.right | 0}, bottom=${self.bottom | 0}}`,
+      },
+      staticMethods: {
+        'assignCompatInsets([Landroid/graphics/Insets;Landroid/graphics/Rect;)V': (_self, [typeInsets, compatInsets], vm) => {
+          if (!typeInsets || !compatInsets) return;
+          const rect = compatInsets.$peer ?? compatInsets;
+          const insets = vm.instantiate('Landroid/graphics/Insets;', [rect.left | 0, rect.top | 0, rect.right | 0, rect.bottom | 0]);
+          const items = typeInsets.$data ?? [];
+          // AOSP 把兼容边距写入状态栏与导航栏两个槽位。
+          for (const index of [1, 2]) {
+            if (index < items.length) items[index] = insets;
+          }
+        },
       },
       instanceFields: new Map([
         ['mSystemWindowInsets:Landroid/graphics/Rect;', null],
@@ -34224,6 +34431,33 @@ function coreGraphicDefs() {
         'getIntrinsicHeight()I': (self) => self.intrinsicHeight ?? -1,
         'draw(Landroid/graphics/Canvas;)V': (self, [canvas]) => {
           self.shape?.$peer?.draw?.(canvas, self.paintPeer);
+        },
+        'onDraw(Landroid/graphics/drawable/shapes/Shape;Landroid/graphics/Canvas;Landroid/graphics/Paint;)V': (_self, [shape, canvas, paint], vm) => {
+          if (shape) vm.invokeByName('draw', '(Landroid/graphics/Canvas;Landroid/graphics/Paint;)V', shape, [canvas, paint]);
+        },
+        'setShaderFactory(Landroid/graphics/drawable/ShapeDrawable$ShaderFactory;)V': (self, [factory]) => {
+          self.shaderFactory = factory ?? null;
+        },
+        'getShaderFactory()Landroid/graphics/drawable/ShapeDrawable$ShaderFactory;': (self) => self.shaderFactory ?? null,
+        'setPadding(IIII)V': (self, [left, top, right, bottom]) => {
+          self.padding = { left: toInt(left), top: toInt(top), right: toInt(right), bottom: toInt(bottom) };
+        },
+        'setPadding(Landroid/graphics/Rect;)V': (self, [rect]) => {
+          const peer = rect?.$peer ?? rect ?? {};
+          self.padding = { left: peer.left | 0, top: peer.top | 0, right: peer.right | 0, bottom: peer.bottom | 0 };
+        },
+        'setXfermode(Landroid/graphics/Xfermode;)V': (self, [xfermode]) => {
+          self.xfermode = xfermode ?? null;
+          if (self.paint) self.paint.xfermode = xfermode ?? null;
+        },
+        'inflateTag(Ljava/lang/String;Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;)Z': (self, [tag]) => {
+          const name = String(jsString(tag) ?? '').toLowerCase();
+          if (name !== 'shader') return false;
+          self.inflatedShaderTag = true;
+          return true;
+        },
+        'clearMutated()V': (self) => {
+          self.mutated = false;
         },
       },
     }),
@@ -36984,6 +37218,38 @@ function componentNameKey(component) {
   const cls = peer.cls ?? peer.className ?? '';
   if (!pkg && !cls) return null;
   return `${pkg}/${cls}`;
+}
+
+/** 从 TypedArray 提取 theme 属性引用：每个下标对应 attr id 或 0。 */
+function typedArrayThemeAttrs(self) {
+  const count = self.getIndexCount?.() ?? 0;
+  const result = new Array(count).fill(0);
+  for (let index = 0; index < count; index++) {
+    const attrId = typedArrayAttrId(self, index);
+    const value = attrId === undefined ? undefined : self.values?.get?.(attrId);
+    if (typeof value === 'number' && (value & 0xff000000) === 0x01000000) result[index] = value >>> 0;
+  }
+  return result;
+}
+
+/** 把颜色/ColorStateList 数据包装成宿主 ColorStateList 对象。 */
+function typedArrayColorStateList(vm, data) {
+  const object = vm.allocateRawObject('Landroid/content/res/ColorStateList;');
+  const states = data?.states ?? [[]];
+  const colors = data?.colors ?? [data?.color ?? 0];
+  object.color = (data?.color ?? colors[0] ?? 0) >>> 0;
+  object.states = states;
+  object.colors = colors;
+  if (object.$fields instanceof Map) {
+    object.$fields.set('states', states);
+    object.$fields.set('colors', colors);
+  }
+  const peer = vm.registry.getPeer(object, 'Landroid/content/res/ColorStateList;');
+  if (peer) {
+    peer.states = states;
+    peer.colors = colors;
+  }
+  return object;
 }
 
 function makeTypedArrayPeer(vm, values, present = null, attrIds = null) {

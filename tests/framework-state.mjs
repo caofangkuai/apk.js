@@ -6181,4 +6181,178 @@ assert.equal(cfg.locales, null);
   assert.equal(call(PT, 'getTextRunCursor(Ljava/lang/String;IIZII)I', paint, ['ab😀cd', 0, 6, false, 3, 2]), 2);
 }
 
+/* 76. PackageItemInfo / RotateDrawable / WindowInsets / ShapeDrawable / Animator / TypedArray */
+{
+  // PackageItemInfo：安全标签、默认图标、调试输出与静态开关
+  const PII = 'Landroid/content/pm/PackageItemInfo;';
+  const pmDef = new NativeClassDef('Lcom/example/StatePm;', {
+    methods: {
+      'getDefaultActivityIcon()Landroid/graphics/drawable/Drawable;': (self) => {
+        self.iconAsked = (self.iconAsked || 0) + 1;
+        return null;
+      },
+      'getDefaultActivityBanner()Landroid/graphics/drawable/Drawable;': (self) => {
+        self.bannerAsked = (self.bannerAsked || 0) + 1;
+        return null;
+      },
+      'getText(Ljava/lang/String;ILandroid/content/pm/ApplicationInfo;)Ljava/lang/CharSequence;': (self) => {
+        self.textAsked = (self.textAsked || 0) + 1;
+        return 'Localized';
+      },
+    },
+  });
+  vm.registry.registerNative(pmDef);
+  const pm = vm.allocateRawObject('Lcom/example/StatePm;');
+  const piiObject = vm.allocateRawObject(PII);
+  const pii = new (defOf(PII).ctor)(vm, piiObject);
+  piiObject.$peer = pii;
+  pii.name = 'com.example.Item';
+  pii.packageName = 'com.example';
+  pii.labelRes = 0x7f0f0001;
+  pii.nonLocalizedLabel = null;
+  assert.equal(call(PII, 'loadUnsafeLabel(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;', pii, [pm]), 'Localized');
+  assert.equal(pm.textAsked, 1);
+  assert.equal(call(PII, 'loadSafeLabel(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;', pii, [pm]), 'Localized');
+  pii.nonLocalizedLabel = 'Bad\u202EItem';
+  assert.equal(call(PII, 'loadSafeLabel(Landroid/content/pm/PackageManager;FI)Ljava/lang/CharSequence;', pii, [pm, 600, 0]), 'Bad\u202EItem');
+  pii.nonLocalizedLabel = null;
+  pii.labelRes = 0;
+  pii.name = 'Bad\u202EItem';
+  assert.equal(call(PII, 'loadSafeLabel(Landroid/content/pm/PackageManager;FI)Ljava/lang/CharSequence;', pii, [pm, 600, 0]), 'BadItem');
+  pii.name = 'com.example.Item';
+  pii.nonLocalizedLabel = null;
+  assert.equal(call(PII, 'loadDefaultBanner(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;', pii, [pm]), null);
+  assert.equal(pm.bannerAsked, 1);
+  assert.equal(call(PII, 'loadDefaultLogo(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;', pii, [pm]), null);
+  assert.equal(pm.iconAsked, 1);
+  const proto = { $peer: { written: [] } };
+  call(PII, 'dumpDebug(Landroid/util/proto/ProtoOutputStream;JI)V', pii, [proto, 7, 1]);
+  assert.equal(proto.$peer.written[0].packageItem.name, 'com.example.Item');
+  assert.equal(proto.$peer.written[0].visibility, 1);
+  const applicationInfo = { $peer: { packageName: 'com.example' } };
+  pii.applicationInfo = applicationInfo;
+  assert.equal(call(PII, 'getApplicationInfo()Landroid/content/pm/ApplicationInfo;', pii), applicationInfo);
+  stat(PII, 'forceSafeLabels()V');
+  assert.equal(vm.$forceSafeLabels, true);
+
+  // RotateDrawable：角度与相对轴心
+  const RD = 'Landroid/graphics/drawable/RotateDrawable;';
+  const rotate = new (defOf(RD).ctor)(vm, vm.allocateRawObject(RD));
+  call(RD, 'setFromDegrees(F)V', rotate, [30]);
+  call(RD, 'setToDegrees(F)V', rotate, [90]);
+  assert.equal(call(RD, 'getFromDegrees()F', rotate), 30);
+  assert.equal(call(RD, 'getToDegrees()F', rotate), 90);
+  call(RD, 'setPivotX(F)V', rotate, [0.25]);
+  assert.equal(call(RD, 'getPivotX()F', rotate), 0.25);
+  assert.equal(call(RD, 'isPivotXRelative()Z', rotate), 0);
+  call(RD, 'setPivotXRelative(Z)V', rotate, [true]);
+  assert.equal(call(RD, 'isPivotXRelative()Z', rotate), 1);
+  call(RD, 'setPivotY(F)V', rotate, [0.75]);
+  assert.equal(call(RD, 'getPivotY()F', rotate), 0.75);
+  call(RD, 'setPivotYRelative(Z)V', rotate, [true]);
+  assert.equal(call(RD, 'isPivotYRelative()Z', rotate), 1);
+
+  // WindowInsets：Rect 构造、未检查内缩、Rect 内缩与兼容边距写入
+  const WI = 'Landroid/view/WindowInsets;';
+  const insets = {};
+  call(WI, '<init>(Landroid/graphics/Rect;)V', insets, [{ $peer: { left: 1, top: 2, right: 3, bottom: 4 } }]);
+  assert.equal(insets.left, 1);
+  assert.equal(insets.stableBottom, 4);
+  const insetsRect = call(WI, 'getSystemWindowInsetsAsRect()Landroid/graphics/Rect;', insets);
+  assert.equal(insetsRect.$peer.left, 1);
+  assert.equal(insetsRect.$peer.bottom, 4);
+  const legacy = {};
+  call(WI, '<init>(Landroid/graphics/Rect;Landroid/graphics/Rect;ZZLandroid/view/DisplayCutout;)V', legacy, [
+    { $peer: { left: 5, top: 6, right: 7, bottom: 8 } },
+    { $peer: { left: 9, top: 10, right: 11, bottom: 12 } }, true, true, null,
+  ]);
+  assert.equal(legacy.stableLeft, 9);
+  assert.equal(legacy.isRound, true);
+  assert.equal(call(WI, 'shouldAlwaysConsumeSystemBars()Z', legacy), 1);
+  const unchecked = call(WI, 'insetUnchecked(IIII)Landroid/view/WindowInsets;', insets, [5, 0, 0, 0]);
+  assert.equal(unchecked.$peer.left, -4);
+  assert.equal(unchecked.$peer.stableLeft, -4);
+  const rectInset = call(WI, 'inset(Landroid/graphics/Rect;)Landroid/view/WindowInsets;', insets, [{ $peer: { left: 1, top: 1, right: 1, bottom: 1 } }]);
+  assert.equal(rectInset.$peer.left, 0);
+  assert.equal(rectInset.$peer.bottom, 3);
+  const typeInsets = vm.newArray('[Landroid/graphics/Insets;', 3, null);
+  stat(WI, 'assignCompatInsets([Landroid/graphics/Insets;Landroid/graphics/Rect;)V',
+    [typeInsets, { $peer: { left: 2, top: 3, right: 4, bottom: 5 } }]);
+  assert.equal(typeInsets.$data[1].$peer.left, 2);
+  assert.equal(typeInsets.$data[2].$peer.bottom, 5);
+
+  // ShapeDrawable：ShaderFactory、padding、Xfermode、标签与 onDraw
+  const SD = 'Landroid/graphics/drawable/ShapeDrawable;';
+  const shapeDrawable = new (defOf(SD).ctor)(vm, vm.allocateRawObject(SD));
+  const shaderFactory = { $peer: {} };
+  call(SD, 'setShaderFactory(Landroid/graphics/drawable/ShapeDrawable$ShaderFactory;)V', shapeDrawable, [shaderFactory]);
+  assert.equal(call(SD, 'getShaderFactory()Landroid/graphics/drawable/ShapeDrawable$ShaderFactory;', shapeDrawable), shaderFactory);
+  call(SD, 'setPadding(IIII)V', shapeDrawable, [1, 2, 3, 4]);
+  assert.deepEqual(shapeDrawable.padding, { left: 1, top: 2, right: 3, bottom: 4 });
+  call(SD, 'setPadding(Landroid/graphics/Rect;)V', shapeDrawable, [{ $peer: { left: 5, top: 6, right: 7, bottom: 8 } }]);
+  assert.equal(shapeDrawable.padding.left, 5);
+  const xfermode = { $peer: {} };
+  call(SD, 'setXfermode(Landroid/graphics/Xfermode;)V', shapeDrawable, [xfermode]);
+  assert.equal(shapeDrawable.paint.xfermode, xfermode);
+  assert.equal(call(SD, 'inflateTag(Ljava/lang/String;Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;)Z',
+    shapeDrawable, ['shader', null, null, null]), true);
+  assert.equal(call(SD, 'inflateTag(Ljava/lang/String;Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;)Z',
+    shapeDrawable, ['notShader', null, null, null]), false);
+  shapeDrawable.mutated = true;
+  call(SD, 'clearMutated()V', shapeDrawable);
+  assert.equal(shapeDrawable.mutated, false);
+  const shapeDef = new NativeClassDef('Lcom/example/TestShape;', {
+    methods: {
+      'draw(Landroid/graphics/Canvas;Landroid/graphics/Paint;)V': (self) => {
+        self.drawn = (self.drawn || 0) + 1;
+      },
+    },
+  });
+  vm.registry.registerNative(shapeDef);
+  const shapeObject = vm.allocateRawObject('Lcom/example/TestShape;');
+  call(SD, 'onDraw(Landroid/graphics/drawable/shapes/Shape;Landroid/graphics/Canvas;Landroid/graphics/Paint;)V',
+    shapeDrawable, [shapeObject, { $peer: {} }, { $peer: {} }]);
+  assert.equal(shapeObject.drawn, 1);
+
+  // Animator：变更配置位、常量状态、反向能力与异步开关
+  const AN = 'Landroid/animation/Animator;';
+  const animator = new (defOf(AN).ctor)(vm, vm.allocateRawObject(AN));
+  assert.equal(call(AN, 'getChangingConfigurations()I', animator), 0);
+  call(AN, 'setChangingConfigurations(I)V', animator, [0x10]);
+  assert.equal(call(AN, 'getChangingConfigurations()I', animator), 0x10);
+  call(AN, 'appendChangingConfigurations(I)V', animator, [0x4]);
+  assert.equal(call(AN, 'getChangingConfigurations()I', animator), 0x14);
+  assert.equal(call(AN, 'createConstantState()Landroid/content/res/ConstantState;', animator), null);
+  assert.equal(call(AN, 'canReverse()Z', animator), 0);
+  assert.throws(() => call(AN, 'reverse()V', animator), /Reverse is not supported/);
+  call(AN, 'setAllowRunningAsynchronously(Z)V', animator, [true]);
+  assert.equal(animator.allowRunningAsynchronously, true);
+
+  // TypedArray：非配置字符串、ComplexColor、theme 属性、密度 Drawable 与 theme 数组
+  const TA = 'Landroid/content/res/TypedArray;';
+  const typedArray = {};
+  call(TA, '<init>(Landroid/content/res/Resources;)V', typedArray, [{ $peer: {} }]);
+  typedArray.values = new Map([[0, 0x01010000], [1, 0xff112233]]);
+  typedArray.attrIds = null;
+  typedArray.getIndexCount = () => 2;
+  typedArray.hasValue = (index) => index === 0 || index === 1;
+  typedArray.getString = (index) => (index === 1 ? 'hello' : null);
+  typedArray.getColor = (index) => (index === 1 ? 0xff112233 : undefined);
+  typedArray.getResourceId = () => 0;
+  typedArray.getDrawable = () => ({ kind: 'fallback-drawable' });
+  assert.equal(call(TA, 'getNonConfigurationString(II)Ljava/lang/String;', typedArray, [1, 0]), 'hello');
+  assert.equal(call(TA, 'getNonConfigurationString(II)Ljava/lang/String;', typedArray, [0, 0]), null);
+  const complexColor = call(TA, 'getComplexColor(I)Landroid/content/res/ComplexColor;', typedArray, [1]);
+  assert.equal(complexColor.$peer.colors[0], 0xff112233);
+  assert.equal(call(TA, 'getThemeAttributeId(II)I', typedArray, [0, -1]), 0x01010000);
+  assert.equal(call(TA, 'getThemeAttributeId(II)I', typedArray, [1, -1]), -1);
+  assert.equal(call(TA, 'getDrawableForDensity(II)Landroid/graphics/drawable/Drawable;', typedArray, [1, 160]).kind, 'fallback-drawable');
+  const themeAttrs = call(TA, 'extractThemeAttrs()[I', typedArray, []);
+  assert.deepEqual(themeAttrs.$data, [0x01010000, 0]);
+  const themeOut = vm.newArray('[I', 2, [0, 0]);
+  const filled = call(TA, 'extractThemeAttrs([I)[I', typedArray, [themeOut]);
+  assert.equal(filled, themeOut);
+  assert.deepEqual(filled.$data, [0x01010000, 0]);
+}
+
 console.log('framework state OK');
