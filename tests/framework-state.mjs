@@ -4365,4 +4365,91 @@ assert.equal(cfg.locales, null);
   assert.deepEqual(rb(untouched), { left: 4, top: 4, right: 4, bottom: 4 });
 }
 
+/* 59. WindowManager：窗口度量、显示策略、模糊监听、键盘快捷键与转场名 */
+{
+  const WM = 'Landroid/view/WindowManager;';
+  const METRICS = 'Landroid/view/WindowMetrics;';
+  const wm = { $descriptor: WM };
+  const wcall = (key, args = []) => peerCall(WM, key, wm, args);
+  const wstat = (key, args = []) => stat(WM, key, args);
+
+  const current = wcall('getCurrentWindowMetrics()Landroid/view/WindowMetrics;');
+  assert.ok(current);
+  const currentBounds = peerCall(METRICS, 'getBounds()Landroid/graphics/Rect;', current);
+  assert.equal(currentBounds.$peer.rect.width(), 360);
+  assert.equal(currentBounds.$peer.rect.height(), 720);
+  assert.equal(wm.$windowManager.lastMetrics, current);
+  const maximum = wcall('getMaximumWindowMetrics()Landroid/view/WindowMetrics;');
+  assert.equal(peerCall(METRICS, 'getBounds()Landroid/graphics/Rect;', maximum).$peer.rect.width(), 360);
+  assert.equal(maximum.$peer.bounds, peerCall(METRICS, 'getBounds()Landroid/graphics/Rect;', maximum));
+
+  // removeViewImmediate 落到根视图并记录
+  const removed = [];
+  const root = { removeView(view) { removed.push(view); } };
+  wm.view = root;
+  const child = { $view: { tag: 'child' } };
+  wcall('removeViewImmediate(Landroid/view/View;)V', [child]);
+  assert.deepEqual(removed, [child.$view]);
+  assert.equal(wm.$windowManager.lastRemovedView, child.$view);
+  wcall('removeViewImmediate(Landroid/view/View;)V', [null]);
+  assert.equal(wm.$windowManager.lastRemovedView, null);
+
+  // 键盘快捷键请求
+  const shortcuts = [];
+  const receiver = { onKeyboardShortcutsReceived(list) { shortcuts.push(list); } };
+  wcall('requestAppKeyboardShortcuts(Landroid/view/WindowManager$KeyboardShortcutsReceiver;I)V', [receiver, 2]);
+  assert.equal(wm.$windowManager.shortcutsReceiver, receiver);
+  assert.equal(wm.$windowManager.shortcutsCategory, 2);
+  assert.equal(shortcuts.length, 1);
+  assert.deepEqual(shortcuts[0].$data, []);
+  wcall('requestAppKeyboardShortcuts(Landroid/view/WindowManager$KeyboardShortcutsReceiver;I)V', [null, 3]);
+  assert.equal(wm.$windowManager.shortcutsReceiver, null);
+
+  // 输入法触摸区域
+  const imeRegion = wcall('getCurrentImeTouchRegion()Landroid/graphics/Region;');
+  assert.equal(imeRegion.$peer.empty, true);
+  assert.equal(imeRegion.$peer.bounds.$peer.rect.width(), 0);
+  assert.equal(wm.$windowManager.imeTouchRegion, imeRegion);
+
+  // 显示策略
+  wcall('setShouldShowWithInsecureKeyguard(IZ)V', [0, true]);
+  assert.equal(wm.$windowManager.insecureKeyguard.get(0), true);
+  wcall('setShouldShowSystemDecors(IZ)V', [0, false]);
+  assert.equal(wcall('shouldShowSystemDecors(I)Z', [0]), false);
+  assert.equal(wcall('shouldShowSystemDecors(I)Z', [9]), true);
+  wcall('setDisplayImePolicy(II)V', [0, 1]);
+  assert.equal(wcall('getDisplayImePolicy(I)I', [0]), 1);
+  assert.equal(wcall('getDisplayImePolicy(I)I', [9]), 0);
+
+  // 跨窗口模糊监听
+  assert.equal(wcall('isCrossWindowBlurEnabled()Z'), false);
+  const blurEvents = [];
+  const blurConsumer = { accept(enabled) { blurEvents.push(enabled); } };
+  wcall('addCrossWindowBlurEnabledListener(Ljava/util/function/Consumer;)V', [blurConsumer]);
+  assert.deepEqual(blurEvents, [false]);
+  const blurConsumer2 = { accept() {} };
+  wcall('addCrossWindowBlurEnabledListener(Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)V', [null, blurConsumer2]);
+  assert.equal(wm.$windowManager.crossWindowBlurListeners.length, 2);
+  wcall('removeCrossWindowBlurEnabledListener(Ljava/util/function/Consumer;)V', [blurConsumer]);
+  assert.equal(wm.$windowManager.crossWindowBlurListeners.length, 1);
+
+  // 锁定、任务快照与静态转场名
+  const token = { $descriptor: 'Landroid/os/IBinder;' };
+  wcall('holdLock(Landroid/os/IBinder;I)V', [token, 500]);
+  assert.equal(wm.$windowManager.heldLocks.length, 1);
+  assert.equal(wm.$windowManager.heldLocks[0].timeout, 500);
+  assert.equal(wcall('isTaskSnapshotSupported()Z'), true);
+  assert.equal(wstat('transitTypeToString(I)Ljava/lang/String;', [6]), 'TRANSIT_ACTIVITY_OPEN');
+  assert.equal(wstat('transitTypeToString(I)Ljava/lang/String;', [-1]), 'TRANSIT_UNSET');
+  assert.equal(wstat('transitTypeToString(I)Ljava/lang/String;', [999]), 'TRANSIT_UNKNOWN');
+
+  // WindowMetrics 构造器
+  const rect = vm.instantiate('Landroid/graphics/Rect;', [1, 2, 3, 4]);
+  const metrics = vm.allocateRawObject(METRICS);
+  metrics.$peer = { vm };
+  peerCall(METRICS, '<init>(Landroid/graphics/Rect;Landroid/view/WindowInsets;)V', metrics, [rect, null]);
+  assert.equal(peerCall(METRICS, 'getBounds()Landroid/graphics/Rect;', metrics), rect);
+  assert.equal(peerCall(METRICS, 'getWindowInsets()Landroid/view/WindowInsets;', metrics), null);
+}
+
 console.log('framework state OK');

@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：483
-- 方法/构造函数键（静态统计）：12136
+- 注册的 native 类：484
+- 方法/构造函数键（静态统计）：12156
 
 ## Native 类清单
 
@@ -237,6 +237,7 @@
 | `Landroid/view/WindowInsets;` | registry.js |
 | `Landroid/view/WindowInsets$Builder;` | registry.js |
 | `Landroid/view/WindowManager;` | registry.js |
+| `Landroid/view/WindowMetrics;` | registry.js |
 | `Landroid/webkit/ClientCertRequest;` | webkit.js |
 | `Landroid/webkit/CookieManager;` | webkit.js |
 | `Landroid/webkit/GeolocationPermissions$Callback;` | webkit.js |

@@ -11174,6 +11174,120 @@ function inputMethodManagerInstance(vm) {
     super: 'Ljava/lang/Object;',
     methods: {
       'getDefaultDisplay()Landroid/view/Display;': (_self, _args, vm) => vm.displayObject(),
+      'removeViewImmediate(Landroid/view/View;)V': (self, [view]) => {
+        const child = view?.$view || view;
+        const root = self?.view ?? self?.$rootView ?? null;
+        if (root && child && typeof root.removeView === 'function') root.removeView(child);
+        windowManagerState(self).lastRemovedView = child ?? null;
+      },
+      'getCurrentWindowMetrics()Landroid/view/WindowMetrics;': (self, _args, vm) => {
+        const width = vm.screen?.width || vm.resources?.width || 360;
+        const height = vm.screen?.height || vm.resources?.height || 720;
+        const metrics = windowMetricsObject(vm, 0, 0, width, height);
+        windowManagerState(self).lastMetrics = metrics;
+        return metrics;
+      },
+      'getMaximumWindowMetrics()Landroid/view/WindowMetrics;': (self, _args, vm) => {
+        const width = Math.max(vm.screen?.width || 0, vm.resources?.width || 0, 360);
+        const height = Math.max(vm.screen?.height || 0, vm.resources?.height || 0, 720);
+        return windowMetricsObject(vm, 0, 0, width, height);
+      },
+      'requestAppKeyboardShortcuts(Landroid/view/WindowManager$KeyboardShortcutsReceiver;I)V': (self, [receiver, category], vm) => {
+        const state = windowManagerState(self);
+        state.shortcutsReceiver = receiver ?? null;
+        state.shortcutsCategory = toInt(category);
+        const shortcuts = vm.allocateRawObject('Ljava/util/ArrayList;');
+        shortcuts.$peer = { items: [] };
+        shortcuts.$data = [];
+        if (receiver) {
+          const target = receiver.$peer ?? receiver;
+          if (typeof target.onKeyboardShortcutsReceived === 'function') {
+            target.onKeyboardShortcutsReceived(shortcuts);
+          } else {
+            try {
+              vm.invokeByName('onKeyboardShortcutsReceived', '(Ljava/util/List;)V', receiver, [shortcuts]);
+            } catch (error) {
+              void error;
+            }
+          }
+        }
+      },
+      'getCurrentImeTouchRegion()Landroid/graphics/Region;': (self, _args, vm) => {
+        const region = vm.allocateRawObject('Landroid/graphics/Region;');
+        region.$peer = { vm, bounds: makeRectObject(vm, 0, 0, 0, 0), empty: true };
+        windowManagerState(self).imeTouchRegion = region;
+        return region;
+      },
+      'setShouldShowWithInsecureKeyguard(IZ)V': (self, [displayId, shouldShow]) => {
+        windowManagerState(self).insecureKeyguard.set(toInt(displayId), !!shouldShow);
+      },
+      'setShouldShowSystemDecors(IZ)V': (self, [displayId, shouldShow]) => {
+        windowManagerState(self).systemDecors.set(toInt(displayId), !!shouldShow);
+      },
+      'shouldShowSystemDecors(I)Z': (self, [displayId]) => {
+        const value = windowManagerState(self).systemDecors.get(toInt(displayId));
+        return value === undefined ? true : value;
+      },
+      'setDisplayImePolicy(II)V': (self, [displayId, policy]) => {
+        windowManagerState(self).imePolicies.set(toInt(displayId), toInt(policy));
+      },
+      'getDisplayImePolicy(I)I': (self, [displayId]) => {
+        const value = windowManagerState(self).imePolicies.get(toInt(displayId));
+        return value === undefined ? 0 : value;
+      },
+      'isCrossWindowBlurEnabled()Z': (self) => windowManagerState(self).crossWindowBlurEnabled,
+      'addCrossWindowBlurEnabledListener(Ljava/util/function/Consumer;)V': (self, [consumer], vm) => {
+        const state = windowManagerState(self);
+        if (consumer && !state.crossWindowBlurListeners.includes(consumer)) {
+          state.crossWindowBlurListeners.push(consumer);
+        }
+        windowManagerNotifyConsumer(vm, consumer, state.crossWindowBlurEnabled);
+      },
+      'addCrossWindowBlurEnabledListener(Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)V': (self, [executor, consumer], vm) => {
+        void executor;
+        const state = windowManagerState(self);
+        if (consumer && !state.crossWindowBlurListeners.includes(consumer)) {
+          state.crossWindowBlurListeners.push(consumer);
+        }
+        windowManagerNotifyConsumer(vm, consumer, state.crossWindowBlurEnabled);
+      },
+      'removeCrossWindowBlurEnabledListener(Ljava/util/function/Consumer;)V': (self, [consumer]) => {
+        const state = windowManagerState(self);
+        state.crossWindowBlurListeners = state.crossWindowBlurListeners.filter((item) => item !== consumer);
+      },
+      'holdLock(Landroid/os/IBinder;I)V': (self, [token, timeout]) => {
+        windowManagerState(self).heldLocks.push({ token: token ?? null, timeout: toInt(timeout), at: Date.now() });
+      },
+      'isTaskSnapshotSupported()Z': (self) => windowManagerState(self).taskSnapshotSupported,
+    },
+    staticMethods: {
+      'transitTypeToString(I)Ljava/lang/String;': (_self, [transit]) => {
+        const value = toInt(transit);
+        return WINDOW_TRANSIT_NAMES[value] ?? 'TRANSIT_UNKNOWN';
+      },
+    },
+  }));
+  defs.push(nativeDef('Landroid/view/WindowMetrics;', {
+    super: 'Ljava/lang/Object;',
+    ctor: class WindowMetricsPeer {
+      constructor(vm, object) {
+        this.vm = vm;
+        this.$object = object;
+        this.bounds = null;
+        this.insets = null;
+      }
+    },
+    methods: {
+      '<init>(Landroid/graphics/Rect;Landroid/view/WindowInsets;)V': (self, [bounds, insets]) => {
+        self.bounds = bounds ?? null;
+        self.insets = insets ?? null;
+      },
+      'getBounds()Landroid/graphics/Rect;': (self, _args, vm) => {
+        if (self.bounds) return self.bounds;
+        self.bounds = makeRectObject(vm, 0, 0, 0, 0);
+        return self.bounds;
+      },
+      'getWindowInsets()Landroid/view/WindowInsets;': (self) => self.insets ?? null,
     },
   }));
   defs.push(nativeDef('Landroid/view/Display$Mode;', {
@@ -18429,6 +18543,82 @@ function vmShowChild(self, index) {
       },
     })
   );
+
+/** WindowManager 的宿主状态：显示策略、跨窗口模糊监听、锁与最近移除的视图。 */
+function windowManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return null;
+  if (!manager.$windowManager) {
+    manager.$windowManager = {
+      crossWindowBlurListeners: [],
+      crossWindowBlurEnabled: false,
+      shortcutsReceiver: null,
+      shortcutsCategory: 0,
+      insecureKeyguard: new Map(),
+      systemDecors: new Map(),
+      imePolicies: new Map(),
+      taskSnapshotSupported: true,
+      heldLocks: [],
+      lastRemovedView: null,
+      lastMetrics: null,
+    };
+  }
+  return manager.$windowManager;
+}
+
+/** 构造带 Rect 边界的 WindowMetrics 对象（对应 AOSP 的 mBounds/mWindowInsets）。 */
+function windowMetricsObject(vm, left, top, right, bottom, insets = null) {
+  const object = vm.allocateRawObject('Landroid/view/WindowMetrics;');
+  object.$peer = {
+    vm,
+    bounds: makeRectObject(vm, left, top, right, bottom),
+    insets: insets ?? null,
+  };
+  return object;
+}
+
+/** 向跨窗口模糊监听派发当前状态：优先直接调用 accept，其次走 VM。 */
+function windowManagerNotifyConsumer(vm, consumer, enabled) {
+  if (!consumer) return;
+  const target = consumer.$peer ?? consumer;
+  if (target && typeof target.accept === 'function') {
+    target.accept(!!enabled);
+    return;
+  }
+  if (vm && typeof vm.invokeByName === 'function') {
+    try {
+      vm.invokeByName('accept', '(Ljava/lang/Object;)V', consumer, [!!enabled]);
+    } catch (error) {
+      void error;
+    }
+  }
+}
+
+/** WindowManager 隐藏返回值对应的转场类型名（transitTypeToString）。 */
+const WINDOW_TRANSIT_NAMES = {
+  '-1': 'TRANSIT_UNSET',
+  0: 'TRANSIT_NONE',
+  6: 'TRANSIT_ACTIVITY_OPEN',
+  7: 'TRANSIT_ACTIVITY_CLOSE',
+  8: 'TRANSIT_TASK_OPEN',
+  9: 'TRANSIT_TASK_CLOSE',
+  10: 'TRANSIT_WALLPAPER_OPEN',
+  11: 'TRANSIT_WALLPAPER_CLOSE',
+  12: 'TRANSIT_WALLPAPER_INTRA_OPEN',
+  13: 'TRANSIT_WALLPAPER_INTRA_CLOSE',
+  14: 'TRANSIT_TASK_OPEN_BEHIND',
+  15: 'TRANSIT_TASK_IN_PLACE',
+  18: 'TRANSIT_ACTIVITY_RELAUNCH',
+  19: 'TRANSIT_DOCK_TASK_FROM_RECENTS',
+  20: 'TRANSIT_KEYGUARD_GOING_AWAY',
+  21: 'TRANSIT_KEYGUARD_OCCLUDE',
+  22: 'TRANSIT_KEYGUARD_UNOCCLUDE',
+  23: 'TRANSIT_PIP',
+  24: 'TRANSIT_SLEEP',
+  25: 'TRANSIT_WAKE',
+  26: 'TRANSIT_TRANSITION_NOTES',
+  27: 'TRANSIT_TRANSITION_NOTES_ABORT',
+  28: 'TRANSIT_TRANSITION_NOTES_DISMISS',
+};
 
 /** CameraManager 的宿主状态：可用相机、回调、手电筒与打开的设备会话。 */
 const CAMERA_DEFAULT_IDS = ['0', '1'];
