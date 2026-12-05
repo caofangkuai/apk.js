@@ -18544,6 +18544,49 @@ function vmShowChild(self, index) {
     })
   );
 
+/** Typeface 的系统字体表状态：字体映射、缓存、可变轴与序列化后的共享内存。 */
+const TYPEFACE_SUPPORTED_AXES = new Set([
+  0x77676874, // wght
+  0x77647468, // wdth
+  0x6974616c, // ital
+  0x736c6e74, // slnt
+  0x6f70737a, // opsz
+]);
+const typefaceSystemState = {
+  fontMap: null,
+  aliases: null,
+  fallback: null,
+  sharedMemory: null,
+  cache: new Map(),
+};
+
+/** 构造 Typeface 的宿主值（与静态字段结构保持一致）。 */
+function typefaceObject(family = null, style = 0, extra = {}) {
+  return { $descriptor: 'Landroid/graphics/Typeface;', family, style: style | 0, ...extra };
+}
+
+function defaultTypefaceMap() {
+  return new Map([
+    ['sans-serif', typefaceObject(null, 0)],
+    ['sans-serif-bold', typefaceObject(null, 1)],
+    ['monospace', typefaceObject('monospace', 0)],
+    ['serif', typefaceObject('serif', 0)],
+  ]);
+}
+
+function typefaceMapObject(vm, map) {
+  const object = vm.allocateRawObject('Ljava/util/HashMap;');
+  object.$peer = { map };
+  return object;
+}
+
+function typefaceListObject(vm, items) {
+  const object = vm.allocateRawObject('Ljava/util/ArrayList;');
+  object.$peer = { items };
+  object.$data = items;
+  return object;
+}
+
 /** WindowManager 的宿主状态：显示策略、跨窗口模糊监听、锁与最近移除的视图。 */
 function windowManagerState(manager) {
   if (!manager || typeof manager !== 'object') return null;
@@ -19568,6 +19611,12 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         'getWeight()I': (self) => ((self.style | 0) & 1 ? 700 : 400),
         'isBold()Z': (self) => ((self.style | 0) & 1 ? 1 : 0),
         'isItalic()Z': (self) => ((self.style | 0) & 2 ? 1 : 0),
+        'isSupportedAxes(I)Z': (_self, [tag]) => (TYPEFACE_SUPPORTED_AXES.has(toInt(tag)) ? 1 : 0),
+        'getFallback()Ljava/util/List;': (self, _args, vm) => {
+          const fallback = typefaceSystemState.fallback;
+          const items = Array.isArray(fallback) ? fallback : (fallback?.$data || fallback?.$peer?.items || []);
+          return typefaceListObject(vm, items.length ? [...items] : []);
+        },
       },
       staticFields: new Map([
         ['DEFAULT:Landroid/graphics/Typeface;', { $descriptor: 'Landroid/graphics/Typeface;', family: null, style: 0 }],
@@ -19577,11 +19626,99 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         ['SANS_SERIF:Landroid/graphics/Typeface;', { $descriptor: 'Landroid/graphics/Typeface;', family: null, style: 0 }],
       ]),
       staticMethods: {
-        'create(Ljava/lang/String;I)Landroid/graphics/Typeface;': (_self, [family, style]) => ({ $descriptor: 'Landroid/graphics/Typeface;', family: family ?? null, style: style | 0 }),
-        'create(Landroid/graphics/Typeface;I)Landroid/graphics/Typeface;': (_self, [base, style]) => ({ $descriptor: 'Landroid/graphics/Typeface;', family: base?.family ?? null, style: style | 0 }),
-        'create(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;': (_self, [base, style]) => ({ $descriptor: 'Landroid/graphics/Typeface;', family: base?.family ?? null, style: style | 0 }),
-        'create(Ljava/lang/String;ILandroid/graphics/Typeface;)Landroid/graphics/Typeface;': (_self, [family, style]) => ({ $descriptor: 'Landroid/graphics/Typeface;', family: family ?? null, style: style | 0 }),
-        'defaultFromStyle(I)Landroid/graphics/Typeface;': (_self, [style]) => ({ $descriptor: 'Landroid/graphics/Typeface;', family: null, style: style | 0 }),
+        'create(Ljava/lang/String;I)Landroid/graphics/Typeface;': (_self, [family, style]) => typefaceObject(family ?? null, style),
+        'create(Landroid/graphics/Typeface;I)Landroid/graphics/Typeface;': (_self, [base, style]) => typefaceObject(base?.family ?? null, style),
+        'create(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;': (_self, [base, style]) => typefaceObject(base?.family ?? null, style, { weight: base?.weight }),
+        'create(Ljava/lang/String;ILandroid/graphics/Typeface;)Landroid/graphics/Typeface;': (_self, [family, style, base]) => typefaceObject(family ?? base?.family ?? null, style),
+        'defaultFromStyle(I)Landroid/graphics/Typeface;': (_self, [style]) => typefaceObject(null, style),
+        'createFromResources(Landroid/content/res/FontResourcesParser$FamilyResourceEntry;Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;': (_self, [entry, _assets, cacheKey], vm) => {
+          const family = entry?.familyName ?? entry?.$peer?.familyName ?? entry?.name ?? jsString(cacheKey) ?? null;
+          const typeface = typefaceObject(family, 0, { cacheKey: jsString(cacheKey) ?? null });
+          if (cacheKey) typefaceSystemState.cache.set(String(jsString(cacheKey)), typeface);
+          void vm;
+          return typeface;
+        },
+        'findFromCache(Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;': (_self, [_assets, cacheKey]) => {
+          const key = jsString(cacheKey);
+          return key !== null && typefaceSystemState.cache.has(String(key))
+            ? typefaceSystemState.cache.get(String(key))
+            : null;
+        },
+        'createFromTypefaceWithVariation(Landroid/graphics/Typeface;Ljava/util/List;)Landroid/graphics/Typeface;': (_self, [base, variations]) => {
+          const items = variations?.$data || variations?.$peer?.items || (Array.isArray(variations) ? variations : []);
+          return typefaceObject(base?.family ?? null, base?.style | 0, {
+            variations: [...items],
+            weight: base?.weight,
+          });
+        },
+        'createFromAsset(Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;': (_self, [_assets, path]) => {
+          const key = jsString(path);
+          if (!key) return null;
+          if (typefaceSystemState.cache.has(key)) return typefaceSystemState.cache.get(key);
+          const typeface = typefaceObject(key, 0, { assetPath: key });
+          typefaceSystemState.cache.set(key, typeface);
+          return typeface;
+        },
+        'createFromFile(Ljava/io/File;)Landroid/graphics/Typeface;': (_self, [file]) => {
+          const path = file?.$peer?.path ?? file?.path ?? file?.$peer?.filePath ?? null;
+          if (!path) return null;
+          if (typefaceSystemState.cache.has(path)) return typefaceSystemState.cache.get(path);
+          const typeface = typefaceObject(path, 0, { filePath: path });
+          typefaceSystemState.cache.set(path, typeface);
+          return typeface;
+        },
+        'createFromFile(Ljava/lang/String;)Landroid/graphics/Typeface;': (_self, [path]) => {
+          const key = jsString(path);
+          if (!key) return null;
+          if (typefaceSystemState.cache.has(key)) return typefaceSystemState.cache.get(key);
+          const typeface = typefaceObject(key, 0, { filePath: key });
+          typefaceSystemState.cache.set(key, typeface);
+          return typeface;
+        },
+        'initSystemDefaultTypefaces(Ljava/util/Map;Ljava/util/List;Ljava/util/Map;)V': (_self, [fontMap, fallback, aliases]) => {
+          typefaceSystemState.fontMap = fontMap?.$peer?.map ?? fontMap?.map ?? defaultTypefaceMap();
+          typefaceSystemState.fallback = fallback?.$data ?? fallback?.$peer?.items ?? [];
+          typefaceSystemState.aliases = aliases?.$peer?.map ?? aliases?.map ?? null;
+        },
+        'getSystemFontMap()Ljava/util/Map;': (_self, _args, vm) => {
+          if (!typefaceSystemState.fontMap) typefaceSystemState.fontMap = defaultTypefaceMap();
+          return typefaceMapObject(vm, typefaceSystemState.fontMap);
+        },
+        'getSystemFontMapSharedMemory()Landroid/os/SharedMemory;': () => typefaceSystemState.sharedMemory,
+        'serializeFontMap(Ljava/util/Map;)Landroid/os/SharedMemory;': (_self, [map], vm) => {
+          const entries = map?.$peer?.map ?? map?.map ?? typefaceSystemState.fontMap ?? defaultTypefaceMap();
+          const memory = vm.allocateRawObject('Landroid/os/SharedMemory;');
+          memory.$peer = { vm, size: entries.size, fontMap: entries };
+          typefaceSystemState.sharedMemory = memory;
+          return memory;
+        },
+        'deserializeFontMap(Ljava/nio/ByteBuffer;Ljava/util/Map;)[J': (_self, [buffer, map], vm) => {
+          const source = buffer?.$peer?.map ?? buffer?.$peer?.mapObject ?? null;
+          const target = map?.$peer?.map ?? map?.map ?? null;
+          if (source && target) for (const [key, value] of source) target.set(key, value);
+          const ids = Array.from(source ? source.keys() : [], (_key, index) => BigInt(index + 1));
+          const array = vm.newArray('[J', ids.length, 0);
+          const data = array?.$data || array;
+          for (let i = 0; i < ids.length; i++) data[i] = ids[i];
+          return array;
+        },
+        'setSystemFontMap(Landroid/os/SharedMemory;)V': (_self, [memory]) => {
+          typefaceSystemState.sharedMemory = memory ?? null;
+          if (memory?.$peer?.fontMap) typefaceSystemState.fontMap = new Map(memory.$peer.fontMap);
+        },
+        'setSystemFontMap(Ljava/util/Map;)V': (_self, [map]) => {
+          const entries = map?.$peer?.map ?? map?.map ?? null;
+          typefaceSystemState.fontMap = entries ? new Map(entries) : defaultTypefaceMap();
+        },
+        'destroySystemFontMap()V': () => {
+          typefaceSystemState.fontMap = null;
+          typefaceSystemState.sharedMemory = null;
+          typefaceSystemState.aliases = null;
+        },
+        'loadPreinstalledSystemFontMap()V': () => {
+          typefaceSystemState.fontMap = defaultTypefaceMap();
+          typefaceSystemState.fallback = [];
+        },
       },
     })
   );

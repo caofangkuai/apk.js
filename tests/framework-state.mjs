@@ -4452,4 +4452,98 @@ assert.equal(cfg.locales, null);
   assert.equal(peerCall(METRICS, 'getWindowInsets()Landroid/view/WindowInsets;', metrics), null);
 }
 
+/* 60. Typeface：系统字体表、资源/文件/资产构造、变体轴与序列化 */
+{
+  const TF = 'Landroid/graphics/Typeface;';
+  const tstat = (key, args = []) => stat(TF, key, args);
+  const tcall = (key, self, args = []) => call(TF, key, self, args);
+
+  tstat('destroySystemFontMap()V');
+  assert.equal(tstat('getSystemFontMapSharedMemory()Landroid/os/SharedMemory;'), null);
+
+  const fontMap = tstat('getSystemFontMap()Ljava/util/Map;');
+  assert.equal(fontMap.$peer.map.size, 4);
+  assert.equal(fontMap.$peer.map.get('sans-serif').style, 0);
+  assert.equal(fontMap.$peer.map.get('sans-serif-bold').style, 1);
+  assert.equal(fontMap.$peer.map.get('monospace').family, 'monospace');
+
+  // 资产/文件/cache 查找
+  const assetTypeface = tstat('createFromAsset(Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;',
+    [null, 'fonts/custom.ttf']);
+  assert.equal(assetTypeface.assetPath, 'fonts/custom.ttf');
+  assert.equal(tstat('createFromAsset(Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;',
+    [null, 'fonts/custom.ttf']), assetTypeface);
+  assert.equal(tstat('findFromCache(Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;',
+    [null, 'fonts/custom.ttf']), assetTypeface);
+  assert.equal(tstat('findFromCache(Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;',
+    [null, 'fonts/missing.ttf']), null);
+  assert.equal(tstat('createFromAsset(Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;',
+    [null, '']), null);
+
+  const fileTypeface = tstat('createFromFile(Ljava/lang/String;)Landroid/graphics/Typeface;', ['/data/fonts/a.ttf']);
+  assert.equal(fileTypeface.filePath, '/data/fonts/a.ttf');
+  assert.equal(tstat('createFromFile(Ljava/lang/String;)Landroid/graphics/Typeface;', ['/data/fonts/a.ttf']), fileTypeface);
+  assert.equal(tstat('createFromFile(Ljava/lang/String;)Landroid/graphics/Typeface;', ['']), null);
+  const fileObject = { $peer: { path: '/data/fonts/b.ttf' } };
+  assert.equal(tstat('createFromFile(Ljava/io/File;)Landroid/graphics/Typeface;', [fileObject]).filePath, '/data/fonts/b.ttf');
+  assert.equal(tstat('createFromFile(Ljava/io/File;)Landroid/graphics/Typeface;', [null]), null);
+
+  const resourceTypeface = tstat('createFromResources(Landroid/content/res/FontResourcesParser$FamilyResourceEntry;Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;',
+    [{ familyName: 'Roboto' }, null, 'res-1']);
+  assert.equal(resourceTypeface.family, 'Roboto');
+  assert.equal(resourceTypeface.cacheKey, 'res-1');
+  assert.equal(tstat('findFromCache(Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;',
+    [null, 'res-1']), resourceTypeface);
+
+  // 可变字体轴
+  const base = tstat('defaultFromStyle(I)Landroid/graphics/Typeface;', [1]);
+  const variations = vm.allocateRawObject('Ljava/util/ArrayList;');
+  const axes = [{ axis: 0x77676874, value: 700 }];
+  variations.$data = axes;
+  const varied = tstat('createFromTypefaceWithVariation(Landroid/graphics/Typeface;Ljava/util/List;)Landroid/graphics/Typeface;',
+    [base, variations]);
+  assert.equal(varied.style, 1);
+  assert.deepEqual(varied.variations, axes);
+  assert.equal(tcall('isSupportedAxes(I)Z', base, [0x77676874]), 1);
+  assert.equal(tcall('isSupportedAxes(I)Z', base, [0x6e6f7065]), 0);
+
+  // 自定义字体表、fallback 与别名
+  const customMap = vm.allocateRawObject('Ljava/util/HashMap;');
+  customMap.$peer = { map: new Map([['custom', base]]) };
+  const fallback = { $data: [base] };
+  const aliases = vm.allocateRawObject('Ljava/util/HashMap;');
+  aliases.$peer = { map: new Map([['alias', 'custom']]) };
+  tstat('initSystemDefaultTypefaces(Ljava/util/Map;Ljava/util/List;Ljava/util/Map;)V', [customMap, fallback, aliases]);
+  assert.equal(tstat('getSystemFontMap()Ljava/util/Map;').$peer.map.get('custom'), base);
+  const fallbacks = tcall('getFallback()Ljava/util/List;', base);
+  assert.deepEqual(fallbacks.$data, [base]);
+
+  // 序列化 / 反序列化与共享内存
+  const memory = tstat('serializeFontMap(Ljava/util/Map;)Landroid/os/SharedMemory;', [customMap]);
+  assert.equal(memory.$peer.size, 1);
+  assert.equal(tstat('getSystemFontMapSharedMemory()Landroid/os/SharedMemory;'), memory);
+  const targetMap = vm.allocateRawObject('Ljava/util/HashMap;');
+  targetMap.$peer = { map: new Map() };
+  const ids = tstat('deserializeFontMap(Ljava/nio/ByteBuffer;Ljava/util/Map;)[J',
+    [{ $peer: { map: new Map([['a', base], ['b', base]]) } }, targetMap]);
+  assert.equal(ids.$data.length, 2);
+  assert.deepEqual(Array.from(ids.$data), [1n, 2n]);
+  assert.equal(targetMap.$peer.map.size, 2);
+
+  const replacement = vm.allocateRawObject('Ljava/util/HashMap;');
+  replacement.$peer = { map: new Map([['replaced', base]]) };
+  tstat('setSystemFontMap(Ljava/util/Map;)V', [replacement]);
+  assert.equal(tstat('getSystemFontMap()Ljava/util/Map;').$peer.map.get('replaced'), base);
+  tstat('destroySystemFontMap()V');
+  assert.equal(tstat('getSystemFontMapSharedMemory()Landroid/os/SharedMemory;'), null);
+  tstat('loadPreinstalledSystemFontMap()V');
+  assert.equal(tstat('getSystemFontMap()Ljava/util/Map;').$peer.map.size, 4);
+  const restoredMemory = tstat('serializeFontMap(Ljava/util/Map;)Landroid/os/SharedMemory;',
+    [tstat('getSystemFontMap()Ljava/util/Map;')]);
+  tstat('destroySystemFontMap()V');
+  tstat('setSystemFontMap(Landroid/os/SharedMemory;)V', [restoredMemory]);
+  assert.equal(tstat('getSystemFontMapSharedMemory()Landroid/os/SharedMemory;'), restoredMemory);
+  assert.equal(tstat('getSystemFontMap()Ljava/util/Map;').$peer.map.size, 4);
+}
+
 console.log('framework state OK');
