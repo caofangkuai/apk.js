@@ -2994,4 +2994,117 @@ assert.equal(stat(DISPLAY, 'isOffState(I)Z', [2]), false);
 assert.equal(stat(DISPLAY, 'isOnState(I)Z', [2]), true);
 }
 
+/* 44. ActivityInfo：主题/宽高比、配置变更换算、方向判定与字符串映射 */
+{
+const AI = 'Landroid/content/pm/ActivityInfo;';
+const aiDef = defOf(AI);
+const info = {};
+aiDef.methods.get('<init>()V')(info, [], vm);
+assert.equal(call(AI, 'getThemeResource()I', info), 0);
+info.theme = 0x7f0e0001;
+assert.equal(call(AI, 'getThemeResource()I', info), 0x7f0e0001);
+
+assert.equal(call(AI, 'getMaxAspectRatio()F', info), 0);
+call(AI, 'setMaxAspectRatio(F)V', info, [1.86]);
+assert.equal(call(AI, 'getMaxAspectRatio()F', info), 1.86);
+assert.equal(call(AI, 'hasFixedAspectRatio()Z', info), true);
+call(AI, 'setMinAspectRatio(F)V', info, [1.2]);
+assert.equal(call(AI, 'getMinAspectRatio()F', info), 1.2);
+assert.equal(call(AI, 'getManifestMinAspectRatio()F', info), 1.2);
+info.manifestMinAspectRatio = 1.1;
+assert.equal(call(AI, 'getManifestMinAspectRatio()F', info), 1.1);
+
+info.flags = 0;
+assert.equal(call(AI, 'supportsPictureInPicture()Z', info), false);
+info.flags = 0x00040000;
+assert.equal(call(AI, 'supportsPictureInPicture()Z', info), true);
+info.supportsPictureInPicture = false;
+assert.equal(call(AI, 'supportsPictureInPicture()Z', info), false);
+delete info.supportsPictureInPicture;
+
+info.configChanges = 0;
+assert.equal(call(AI, 'supportsSizeChanges()I', info), 0);
+info.configChanges = 0x0400;
+assert.equal(call(AI, 'supportsSizeChanges()I', info), 1);
+info.supportsSizeChanges = 2;
+assert.equal(call(AI, 'supportsSizeChanges()I', info), 2);
+delete info.supportsSizeChanges;
+
+info.flags = 0x20000000;
+assert.equal(call(AI, 'neverSandboxDisplayApis()Z', info), true);
+info.flags = 0x40000000;
+assert.equal(call(AI, 'alwaysSandboxDisplayApis()Z', info), true);
+info.alwaysSandboxDisplayApis = false;
+assert.equal(call(AI, 'alwaysSandboxDisplayApis()Z', info), false);
+delete info.alwaysSandboxDisplayApis;
+
+info.screenOrientation = 1;
+info.configChanges = 0;
+assert.equal(call(AI, 'isFixedOrientation()Z', info), true);
+info.configChanges = 0x0080;
+assert.equal(call(AI, 'isFixedOrientation()Z', info), false);
+info.screenOrientation = 6;
+info.configChanges = 0;
+assert.equal(call(AI, 'isFixedOrientation()Z', info), true);
+info.screenOrientation = 4;
+assert.equal(call(AI, 'isFixedOrientation()Z', info), false);
+
+assert.equal(stat(AI, 'isFixedOrientationPortrait(I)Z', [1]), true);
+assert.equal(stat(AI, 'isFixedOrientationPortrait(I)Z', [9]), true);
+assert.equal(stat(AI, 'isFixedOrientationPortrait(I)Z', [0]), false);
+assert.equal(stat(AI, 'isFixedOrientationLandscape(I)Z', [8]), true);
+assert.equal(stat(AI, 'isFixedOrientationLandscape(I)Z', [1]), false);
+assert.equal(stat(AI, 'reverseOrientation(I)I', [1]), 9);
+assert.equal(stat(AI, 'reverseOrientation(I)I', [9]), 1);
+assert.equal(stat(AI, 'reverseOrientation(I)I', [0]), 8);
+assert.equal(stat(AI, 'reverseOrientation(I)I', [8]), 0);
+assert.equal(stat(AI, 'reverseOrientation(I)I', [5]), 5);
+
+info.configChanges = 0x0400 | 0x0800 | 0x0080;
+assert.equal(call(AI, 'getRealConfigChanged()I', info), 0x0080);
+const javaBits = 0x0001 | 0x4000 | 0x40000000;
+assert.equal(stat(AI, 'activityInfoConfigJavaToNative(I)I', [javaBits]), javaBits);
+assert.equal(stat(AI, 'activityInfoConfigNativeToJava(I)I', [javaBits]), javaBits);
+
+assert.equal(stat(AI, 'isResizeableMode(I)Z', [1]), true);
+assert.equal(stat(AI, 'isResizeableMode(I)Z', [4]), true);
+assert.equal(stat(AI, 'isResizeableMode(I)Z', [0]), false);
+assert.equal(stat(AI, 'isResizeableMode(I)Z', [5]), false);
+assert.equal(stat(AI, 'isPreserveOrientationMode(I)Z', [1]), true);
+assert.equal(stat(AI, 'isPreserveOrientationMode(I)Z', [5]), false);
+assert.equal(stat(AI, 'lockTaskLaunchModeToString(I)Ljava/lang/String;', [0]), 'LOCK_TASK_LAUNCH_MODE_DEFAULT');
+assert.equal(stat(AI, 'lockTaskLaunchModeToString(I)Ljava/lang/String;', [3]), 'LOCK_TASK_LAUNCH_MODE_ALWAYS');
+assert.equal(stat(AI, 'lockTaskLaunchModeToString(I)Ljava/lang/String;', [9]), 'LOCK_TASK_LAUNCH_MODE_DEFAULT');
+assert.equal(stat(AI, 'resizeModeToString(I)Ljava/lang/String;', [1]), 'RESIZE_MODE_RESIZEABLE');
+assert.equal(stat(AI, 'resizeModeToString(I)Ljava/lang/String;', [9]), 'RESIZE_MODE_UNRESIZEABLE');
+assert.equal(stat(AI, 'sizeChangesSupportModeToString(I)Ljava/lang/String;', [1]), 'SIZE_CHANGES_SUPPORTED');
+assert.equal(stat(AI, 'screenOrientationToString(I)Ljava/lang/String;', [-1]), 'SCREEN_ORIENTATION_UNSPECIFIED');
+assert.equal(stat(AI, 'screenOrientationToString(I)Ljava/lang/String;', [0]), 'SCREEN_ORIENTATION_LANDSCAPE');
+assert.equal(stat(AI, 'screenOrientationToString(I)Ljava/lang/String;', [1]), 'SCREEN_ORIENTATION_PORTRAIT');
+assert.equal(stat(AI, 'screenOrientationToString(I)Ljava/lang/String;', [14]), 'SCREEN_ORIENTATION_LOCKED');
+assert.equal(stat(AI, 'colorModeToString(I)Ljava/lang/String;', [0]), 'COLOR_MODE_DEFAULT');
+assert.equal(stat(AI, 'colorModeToString(I)Ljava/lang/String;', [4]), 'COLOR_MODE_DISPLAY_P3');
+
+const printer = { lines: [], println(text) { this.lines.push(text); } };
+info.name = 'com.example.Main';
+call(AI, 'dump(Landroid/util/Printer;Ljava/lang/String;)V', info, [printer, '+']);
+assert.ok(printer.lines[0].includes('ActivityInfo{com.example.Main'));
+call(AI, 'dump(Landroid/util/Printer;Ljava/lang/String;I)V', info, [printer, '+', 0]);
+assert.equal(printer.lines.length, 2);
+assert.equal(call(AI, 'describeContents()I', info), 0);
+
+const copied = {};
+aiDef.methods.get('<init>(Landroid/content/pm/ActivityInfo;)V')(copied, [info], vm);
+assert.equal(copied.theme, 0x7f0e0001);
+assert.equal(copied.name, 'com.example.Main');
+assert.equal(copied.maxAspectRatio, 1.86);
+
+assert.equal(stat(AI, 'isTranslucentOrFloating(Landroid/content/res/TypedArray;)Z',
+  [{ $peer: { values: new Map([[0x0101005a, true]]) } }]), true);
+assert.equal(stat(AI, 'isTranslucentOrFloating(Landroid/content/res/TypedArray;)Z',
+  [{ $peer: { values: new Map() } }]), false);
+assert.equal(stat(AI, 'isTranslucentOrFloating(Landroid/content/res/TypedArray;)Z',
+  [{ $peer: { windowIsTranslucent: true } }]), true);
+}
+
 console.log('framework state OK');

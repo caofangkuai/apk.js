@@ -20714,6 +20714,22 @@ function vmShowChild(self, index) {
       },
     })
   );
+  const ACTIVITY_FIXED_PORTRAIT = new Set([1, 7, 9, 12]);
+  const ACTIVITY_FIXED_LANDSCAPE = new Set([0, 6, 8, 11]);
+  const ACTIVITY_CONFIG_BITS = [
+    [0x0001, 0x0001], [0x0002, 0x0002], [0x0004, 0x0004], [0x0008, 0x0008],
+    [0x0010, 0x0010], [0x0020, 0x0020], [0x0040, 0x0040], [0x0080, 0x0080],
+    [0x0100, 0x0100], [0x0200, 0x0200], [0x0400, 0x0400], [0x0800, 0x0800],
+    [0x1000, 0x1000], [0x2000, 0x2000], [0x4000, 0x4000], [0x8000, 0x8000],
+    [0x40000000, 0x40000000],
+  ];
+  const ACTIVITY_INFO_FIELDS = [
+    'name', 'packageName', 'theme', 'launchMode', 'flags', 'screenOrientation', 'configChanges',
+    'parentActivityName', 'exported', 'permission', 'taskAffinity', 'targetActivity', 'resizeMode',
+    'maxAspectRatio', 'minAspectRatio', 'manifestMinAspectRatio', 'lockTaskLaunchMode', 'colorMode',
+    'supportsPictureInPicture', 'requiresDisplaySandboxing', 'neverSandboxDisplayApis',
+    'alwaysSandboxDisplayApis', 'sizeChangesSupport', 'windowLayout',
+  ];
   defs.push(
     nativeDef('Landroid/content/pm/ActivityInfo;', {
       super: 'Landroid/content/pm/PackageItemInfo;',
@@ -20727,6 +20743,127 @@ function vmShowChild(self, index) {
           this.launchMode = 0;
           this.exported = false;
         }
+      },
+      methods: {
+        '<init>()V': (self) => {
+          self.theme = 0;
+          self.launchMode = 0;
+          self.flags = 0;
+          self.screenOrientation = -1;
+          self.configChanges = 0;
+        },
+        '<init>(Landroid/content/pm/ActivityInfo;)V': (self, [other]) => {
+          const peer = other?.$peer ?? other ?? {};
+          for (const name of ACTIVITY_INFO_FIELDS) {
+            if (peer[name] !== undefined) self[name] = peer[name];
+          }
+        },
+        'getThemeResource()I': (self) => toInt(self.theme ?? 0),
+        'setMaxAspectRatio(F)V': (self, [ratio]) => { self.maxAspectRatio = Number(ratio); },
+        'getMaxAspectRatio()F': (self) => Number(self.maxAspectRatio ?? 0),
+        'setMinAspectRatio(F)V': (self, [ratio]) => { self.minAspectRatio = Number(ratio); },
+        'getMinAspectRatio()F': (self) => Number(self.minAspectRatio ?? 0),
+        'getManifestMinAspectRatio()F': (self) =>
+          Number(self.manifestMinAspectRatio ?? self.minAspectRatio ?? 0),
+        'supportsPictureInPicture()Z': (self) => (
+          self.supportsPictureInPicture !== undefined
+            ? !!self.supportsPictureInPicture
+            : (toInt(self.flags ?? 0) & 0x00040000) !== 0
+        ),
+        'supportsSizeChanges()I': (self) => (
+          self.supportsSizeChanges !== undefined
+            ? toInt(self.supportsSizeChanges)
+            : ((toInt(self.configChanges ?? 0) & (0x0400 | 0x0800)) !== 0 ? 1 : 0)
+        ),
+        'neverSandboxDisplayApis()Z': (self) => (
+          self.neverSandboxDisplayApis !== undefined
+            ? !!self.neverSandboxDisplayApis
+            : (toInt(self.flags ?? 0) & 0x20000000) !== 0
+        ),
+        'alwaysSandboxDisplayApis()Z': (self) => (
+          self.alwaysSandboxDisplayApis !== undefined
+            ? !!self.alwaysSandboxDisplayApis
+            : (toInt(self.flags ?? 0) & 0x40000000) !== 0
+        ),
+        'hasFixedAspectRatio()Z': (self) => Number(self.maxAspectRatio ?? 0) > 0,
+        'isFixedOrientation()Z': (self) => {
+          const orientation = toInt(self.screenOrientation ?? -1);
+          if (!ACTIVITY_FIXED_PORTRAIT.has(orientation) && !ACTIVITY_FIXED_LANDSCAPE.has(orientation)) return false;
+          return (toInt(self.configChanges ?? 0) & 0x0080) === 0;
+        },
+        'getRealConfigChanged()I': (self) =>
+          toInt(self.configChanges ?? 0) & ~(0x0400 | 0x0800),
+        'dump(Landroid/util/Printer;Ljava/lang/String;)V': (self, [printer, prefix]) => {
+          const target = printer?.$peer ?? printer;
+          target?.println?.(`${jsString(prefix) ?? ''}ActivityInfo{${jsString(self.name) ?? ''} theme=${toInt(self.theme ?? 0)}}`);
+        },
+        'dump(Landroid/util/Printer;Ljava/lang/String;I)V': (self, [printer, prefix]) => {
+          const target = printer?.$peer ?? printer;
+          target?.println?.(`${jsString(prefix) ?? ''}ActivityInfo{${jsString(self.name) ?? ''} flags=${toInt(self.flags ?? 0)}}`);
+        },
+        'describeContents()I': () => 0,
+      },
+      staticMethods: {
+        'activityInfoConfigJavaToNative(I)I': (_self, [config]) => {
+          const input = toInt(config);
+          let output = 0;
+          for (const [java, native] of ACTIVITY_CONFIG_BITS) {
+            if ((input & java) !== 0) output |= native;
+          }
+          return output;
+        },
+        'activityInfoConfigNativeToJava(I)I': (_self, [config]) => {
+          const input = toInt(config);
+          let output = 0;
+          for (const [java, native] of ACTIVITY_CONFIG_BITS) {
+            if ((input & native) !== 0) output |= java;
+          }
+          return output;
+        },
+        'isFixedOrientationLandscape(I)Z': (_self, [orientation]) => ACTIVITY_FIXED_LANDSCAPE.has(toInt(orientation)),
+        'isFixedOrientationPortrait(I)Z': (_self, [orientation]) => ACTIVITY_FIXED_PORTRAIT.has(toInt(orientation)),
+        'reverseOrientation(I)I': (_self, [orientation]) => {
+          const value = toInt(orientation);
+          if (value === 1) return 9;
+          if (value === 9) return 1;
+          if (value === 0) return 8;
+          if (value === 8) return 0;
+          return value;
+        },
+        'isResizeableMode(I)Z': (_self, [mode]) => [1, 2, 3, 4].includes(toInt(mode)),
+        'isPreserveOrientationMode(I)Z': (_self, [mode]) => toInt(mode) >= 1 && toInt(mode) <= 4,
+        'lockTaskLaunchModeToString(I)Ljava/lang/String;': (_self, [mode]) =>
+          ['LOCK_TASK_LAUNCH_MODE_DEFAULT', 'LOCK_TASK_LAUNCH_MODE_NEVER',
+            'LOCK_TASK_LAUNCH_MODE_IF_WHITELISTED', 'LOCK_TASK_LAUNCH_MODE_ALWAYS'][toInt(mode)]
+          ?? 'LOCK_TASK_LAUNCH_MODE_DEFAULT',
+        'resizeModeToString(I)Ljava/lang/String;': (_self, [mode]) =>
+          ['RESIZE_MODE_UNRESIZEABLE', 'RESIZE_MODE_RESIZEABLE', 'RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION',
+            'RESIZE_MODE_FORCE_RESIZEABLE', 'RESIZE_MODE_RESIZEABLE_AND_PIPABLE_DEPRECATED'][toInt(mode)]
+          ?? 'RESIZE_MODE_UNRESIZEABLE',
+        'sizeChangesSupportModeToString(I)Ljava/lang/String;': (_self, [mode]) =>
+          ['SIZE_CHANGES_UNSUPPORTED', 'SIZE_CHANGES_SUPPORTED', 'SIZE_CHANGES_SUPPORTED_IF_DISPLAY_SWITCHING'][toInt(mode)]
+          ?? 'SIZE_CHANGES_UNSUPPORTED',
+        'screenOrientationToString(I)Ljava/lang/String;': (_self, [orientation]) =>
+          ['SCREEN_ORIENTATION_UNSPECIFIED',
+            'SCREEN_ORIENTATION_LANDSCAPE', 'SCREEN_ORIENTATION_PORTRAIT', 'SCREEN_ORIENTATION_USER',
+            'SCREEN_ORIENTATION_BEHIND', 'SCREEN_ORIENTATION_SENSOR', 'SCREEN_ORIENTATION_NOSENSOR',
+            'SCREEN_ORIENTATION_SENSOR_LANDSCAPE', 'SCREEN_ORIENTATION_SENSOR_PORTRAIT',
+            'SCREEN_ORIENTATION_REVERSE_LANDSCAPE', 'SCREEN_ORIENTATION_REVERSE_PORTRAIT',
+            'SCREEN_ORIENTATION_FULL_SENSOR', 'SCREEN_ORIENTATION_USER_LANDSCAPE',
+            'SCREEN_ORIENTATION_USER_PORTRAIT', 'SCREEN_ORIENTATION_FULL_USER',
+            'SCREEN_ORIENTATION_LOCKED'][toInt(orientation) + 1]
+          ?? 'SCREEN_ORIENTATION_UNSPECIFIED',
+        'colorModeToString(I)Ljava/lang/String;': (_self, [mode]) =>
+          ['COLOR_MODE_DEFAULT', 'COLOR_MODE_BROADCAST', 'COLOR_MODE_SRGB', 'COLOR_MODE_ADOBE_RGB',
+            'COLOR_MODE_DISPLAY_P3'][toInt(mode)] ?? 'COLOR_MODE_DEFAULT',
+        'isTranslucentOrFloating(Landroid/content/res/TypedArray;)Z': (_self, [attributes]) => {
+          const peer = attributes?.$peer ?? attributes ?? {};
+          const values = peer.values;
+          if (values && typeof values.get === 'function') {
+            return values.get(0x0101005a) === true || peer.windowIsTranslucent === true;
+          }
+          return !!(peer.windowIsTranslucent || peer.windowIsFloating);
+        },
       },
     })
   );
