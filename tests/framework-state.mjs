@@ -10,6 +10,7 @@ import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
 import { JAVA_CORE_CLASSES, VIRTUAL_FS } from '../src/framework/java-core.js';
 import { NativeClassDef } from '../src/runtime/class-registry.js';
 import { View } from '../src/framework/view.js';
+import { MessageQueue } from '../src/framework/os.js';
 import { floatBitsToNumber, numberToFloatBits } from '../src/runtime/values.js';
 
 const vm = new JavaVM({});
@@ -4720,6 +4721,114 @@ assert.equal(cfg.locales, null);
   const emptyXml = cstat('createFromXml(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/content/res/Resources$Theme;)Landroid/content/res/ColorStateList;',
     [null, {}, null]);
   assert.deepEqual(Array.from(emptyXml.$peer.colors), [0]);
+}
+
+/* 63. Handler 与 VibrationEffect：主线程 Handler、等价消息清理、振动效果缩放 */
+{
+  const H = 'Landroid/os/Handler;';
+  if (!vm.messageQueue) vm.messageQueue = new MessageQueue(vm);
+  const hstat = (key, args = []) => stat(H, key, args);
+  const main = hstat('getMain()Landroid/os/Handler;');
+  assert.ok(main);
+  assert.equal(hstat('getMain()Landroid/os/Handler;'), main);
+  assert.equal(hstat('mainIfNull(Landroid/os/Handler;)Landroid/os/Handler;', [null]), main);
+  assert.equal(hstat('mainIfNull(Landroid/os/Handler;)Landroid/os/Handler;', [main]), main);
+
+  const handler = vm.instantiate(H, []);
+  const hcall = (key, args = []) => peerCall(H, key, handler, args);
+  let ran = false;
+  const runnable = () => { ran = true; };
+  assert.equal(hcall('postDelayed(Ljava/lang/Runnable;IJ)Z', [runnable, 7, 100000]), true);
+  assert.equal(handler.$peer.handler.tasks.size, 1);
+  assert.equal(handler.$peer.handler.tasks.values().next().value.meta.what, 7);
+  assert.equal(hcall('hasMessagesOrCallbacks()Z'), true);
+  assert.equal(hcall('hasEqualMessages(ILjava/lang/Object;)Z', [7, null]), true);
+  assert.equal(hcall('hasEqualMessages(ILjava/lang/Object;)Z', [8, null]), false);
+  assert.equal(hcall('hasEqualMessages(ILjava/lang/Object;)Z', [7, { token: 1 }]), false);
+  assert.equal(hcall('getTraceName(Landroid/os/Message;)Ljava/lang/String;', [{ what: 5 }]), 'handler: what=5');
+  const lines = [];
+  hcall('dumpMine(Landroid/util/Printer;Ljava/lang/String;)V', [{ $peer: { println(line) { lines.push(line); } } }, 'mine: ']);
+  assert.deepEqual(lines, ['mine: what=7']);
+  hcall('removeEqualMessages(ILjava/lang/Object;)V', [7, null]);
+  assert.equal(handler.$peer.handler.tasks.size, 0);
+
+  // removeCallbacksAndEqualMessages 依据 obj 精确移除
+  const token = { token: true };
+  hcall('sendMessageDelayed(Landroid/os/Message;J)Z', [{
+    $peer: { what: 9, obj: token, callback: null },
+  }, 100000]);
+  assert.equal(hcall('hasEqualMessages(ILjava/lang/Object;)Z', [9, token]), true);
+  hcall('removeCallbacksAndEqualMessages(Ljava/lang/Object;)V', [token]);
+  assert.equal(handler.$peer.handler.tasks.size, 0);
+
+  // runWithScissors 同步执行；executeOrSendMessage 优先执行 callback
+  assert.equal(hcall('runWithScissors(Ljava/lang/Runnable;J)Z', [runnable, 0]), true);
+  assert.equal(ran, true);
+  let executed = false;
+  assert.equal(hcall('executeOrSendMessage(Landroid/os/Message;)Z', [{
+    $peer: { callback: () => { executed = true; } },
+  }]), true);
+  assert.equal(executed, true);
+
+  // 异步构造器记录 async 标志
+  const asyncHandler = vm.allocateRawObject(H);
+  asyncHandler.$peer = { vm };
+  peerCall(H, '<init>(Z)V', asyncHandler, [true]);
+  assert.equal(asyncHandler.$peer.handler.async, true);
+  const callbackHandler = vm.allocateRawObject(H);
+  callbackHandler.$peer = { vm };
+  peerCall(H, '<init>(Landroid/os/Handler$Callback;Z)V', callbackHandler, [{ $peer: {} }, true]);
+  assert.equal(callbackHandler.$peer.handler.async, true);
+  const looperHandler = vm.allocateRawObject(H);
+  looperHandler.$peer = { vm };
+  peerCall(H, '<init>(Landroid/os/Handler$Callback;Z)V', looperHandler, [null, false]);
+  assert.equal(looperHandler.$peer.handler.async, false);
+  hcall('removeCallbacksAndMessages(Ljava/lang/Object;)V', [null]);
+
+  // VibrationEffect
+  const VE = 'Landroid/os/VibrationEffect;';
+  const vstat = (key, args = []) => stat(VE, key, args);
+  const vcall = (key, self, args = []) => call(VE, key, self, args);
+  const click = vstat('createPredefined(I)Landroid/os/VibrationEffect;', [0]);
+  assert.equal(click.id, 0);
+  assert.equal(click.duration, 20);
+  assert.equal(vstat('get(I)Landroid/os/VibrationEffect;', [2]).duration, 10);
+  assert.equal(vstat('get(I)Landroid/os/VibrationEffect;', [99]), null);
+  assert.equal(vstat('get(IZ)Landroid/os/VibrationEffect;', [99, true]).id, 0);
+  assert.equal(vstat('get(Landroid/net/Uri;Landroid/content/Context;)Landroid/os/VibrationEffect;', [{}, null]), null);
+
+  const oneShot = vstat('createOneShot(JI)Landroid/os/VibrationEffect;', [100n, 200]);
+  const half = vcall('scale(F)Landroid/os/VibrationEffect;', oneShot, [0.5]);
+  assert.equal(half.amplitudes[1], 100);
+  assert.equal(oneShot.amplitudes[1], 200);
+  assert.equal(vstat('scale(FF)F', [2.5, 2]), 5);
+  const light = vcall('applyEffectStrength(I)Landroid/os/VibrationEffect;', oneShot, [0]);
+  assert.equal(light.amplitudes[1], 100);
+  assert.equal(light.strength, 0);
+  const strong = vcall('applyEffectStrength(I)Landroid/os/VibrationEffect;', oneShot, [2]);
+  assert.equal(strong.amplitudes[1], 255);
+  assert.equal(vcall('resolve(I)Landroid/os/VibrationEffect;', oneShot, [3]), oneShot);
+  assert.equal(vcall('describeContents()I', oneShot), 0);
+  vcall('validate()V', oneShot);
+  assert.equal(vstat('effectIdToString(I)Ljava/lang/String;', [0]), 'EFFECT_CLICK');
+  assert.equal(vstat('effectIdToString(I)Ljava/lang/String;', [99]), 'EFFECT_UNKNOWN');
+  assert.equal(vstat('effectStrengthToString(I)Ljava/lang/String;', [0]), 'EFFECT_STRENGTH_LIGHT');
+  assert.equal(vstat('effectStrengthToString(I)Ljava/lang/String;', [2]), 'EFFECT_STRENGTH_STRONG');
+
+  const composition = vstat('startComposition()Landroid/os/VibrationEffect$Composition;');
+  assert.equal(composition.$peer.addPrimitive(1, 1), composition);
+  const composed = composition.$peer.build();
+  assert.equal(composed.duration, 20);
+  assert.deepEqual(composed.timings, [0, 20]);
+  assert.deepEqual(composed.amplitudes, [0, 255]);
+  const waveform = vstat('startWaveform()Landroid/os/VibrationEffect$WaveformBuilder;');
+  waveform.$peer.addSegment(50, 128);
+  waveform.$peer.setRepeatIndex(0);
+  const built = waveform.$peer.build();
+  assert.equal(built.duration, 50);
+  assert.equal(built.repeat, 0);
+  assert.deepEqual(built.timings, [0, 50]);
+  assert.deepEqual(built.amplitudes, [0, 128]);
 }
 
 console.log('framework state OK');

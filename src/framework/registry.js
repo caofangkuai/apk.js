@@ -1763,6 +1763,104 @@ function clipMimeTypesOf(self) {
 
 /** 把振动节奏转交给浏览器 Vibration API；0 表示取消。 */
 /** Vibrator 宿主状态：效果支持、常驻效果、监听器与振动开关心跳。 */
+/** VibrationEffect 预定义效果 id → 名称/时长，对应 AOSP 的 EFFECT_* 常量。 */
+const VIBRATION_EFFECT_PRESETS = {
+  0: { name: 'EFFECT_CLICK', duration: 20 },
+  1: { name: 'EFFECT_DOUBLE_CLICK', duration: 40 },
+  2: { name: 'EFFECT_TICK', duration: 10 },
+  3: { name: 'EFFECT_THUD', duration: 30 },
+  4: { name: 'EFFECT_POP', duration: 20 },
+  5: { name: 'EFFECT_HEAVY_CLICK', duration: 30 },
+  6: { name: 'EFFECT_TEXTURE_TICK', duration: 10 },
+};
+
+const VIBRATION_STRENGTH_NAMES = { 0: 'EFFECT_STRENGTH_LIGHT', 1: 'EFFECT_STRENGTH_MEDIUM', 2: 'EFFECT_STRENGTH_STRONG' };
+const VIBRATION_STRENGTH_FACTORS = { 0: 0.5, 1: 1, 2: 1.5 };
+
+/** 生成预定义 VibrationEffect。 */
+function predefinedVibrationEffect(id) {
+  const preset = VIBRATION_EFFECT_PRESETS[id | 0];
+  if (!preset) return null;
+  return {
+    id: id | 0,
+    predefined: true,
+    duration: preset.duration,
+    timings: [0, preset.duration],
+    amplitudes: [0, 255],
+  };
+}
+
+/** 按振幅比例缩放 VibrationEffect，返回独立副本。 */
+function scaleVibrationEffect(effect, factor) {
+  if (!effect) return null;
+  const value = Number(factor);
+  if (!Number.isFinite(value) || value <= 0) return { ...effect, amplitudes: [0], timings: [0], scaledBy: value };
+  const amplitudes = Array.from(effect.amplitudes ?? [255], (amplitude) => {
+    const base = Number(amplitude) | 0;
+    if (base <= 0) return base;
+    return Math.max(1, Math.min(255, Math.round(base * value)));
+  });
+  return { ...effect, amplitudes, scaledBy: value };
+}
+
+/** 构造 VibrationEffect.Composition / WaveformBuilder 的宿主对象。 */
+function vibrationBuilderObject(vm, kind) {
+  const descriptor = kind === 'composition'
+    ? 'Landroid/os/VibrationEffect$Composition;'
+    : 'Landroid/os/VibrationEffect$WaveformBuilder;';
+  const object = vm.allocateRawObject(descriptor);
+  const primitiveDurations = { 1: 20, 2: 10, 3: 30, 4: 50, 5: 100, 6: 100, 7: 150, 8: 150, 9: 10 };
+  const build = () => {
+    if (kind === 'composition') {
+      const timings = [0];
+      const amplitudes = [0];
+      let total = 0;
+      for (const item of object.$peer.primitives) {
+        const duration = primitiveDurations[item.primitive] ?? 20;
+        total += duration;
+        timings.push(duration, 0);
+        amplitudes.push(Math.max(1, Math.min(255, Math.round(255 * item.scale))), 0);
+      }
+      timings.pop();
+      amplitudes.pop();
+      return { timings, amplitudes, duration: total, composition: true };
+    }
+    const timings = [0];
+    const amplitudes = [0];
+    let total = 0;
+    for (const segment of object.$peer.segments) {
+      total += segment.duration;
+      timings.push(segment.duration, 0);
+      amplitudes.push(segment.amplitude, 0);
+    }
+    timings.pop();
+    amplitudes.pop();
+    return { timings, amplitudes, duration: total, repeat: object.$peer.repeat };
+  };
+  object.$peer = {
+    vm,
+    kind,
+    primitives: [],
+    segments: [],
+    repeat: -1,
+    addPrimitive(primitive, scale = 1) {
+      this.primitives.push({ primitive: primitive | 0, scale: Number(scale) || 1 });
+      return object;
+    },
+    addSegment(duration, amplitude) {
+      this.segments.push({ duration: Number(duration) || 0, amplitude: amplitude | 0 });
+      return object;
+    },
+    setRepeatIndex(repeat) {
+      this.repeat = repeat | 0;
+      return object;
+    },
+    build,
+    buildEffect: build,
+  };
+  return object;
+}
+
 function vibratorState(vibrator) {
   if (!vibrator || typeof vibrator !== 'object') return vibrator;
   if (vibrator.$vib && typeof vibrator.$vib === 'object') return vibrator.$vib;
@@ -7024,8 +7122,116 @@ export function buildFrameworkDefinitions(vm) {
           self.handler ? [...(self.handler.tasks || [])].some((task) => task.runnable === runnable) : false,
         'dump(Landroid/util/Printer;Ljava/lang/String;)V': () => undefined,
         'toString()Ljava/lang/String;': () => 'Handler (apk.js)',
+        '<init>(Z)V': (self, [async]) => {
+          self.handler = new Handler(self.vm);
+          self.handler.async = !!async;
+        },
+        '<init>(Landroid/os/Handler$Callback;Z)V': (self, [callback, async]) => {
+          self.handler = new Handler(self.vm, null, callback ?? null);
+          self.handler.async = !!async;
+        },
+        '<init>(Landroid/os/Looper;Landroid/os/Handler$Callback;Z)V': (self, [looper, callback, async]) => {
+          self.looper = looper || self.vm.mainLooper;
+          self.handler = new Handler(self.vm, self.looper, callback ?? null);
+          self.handler.async = !!async;
+        },
+        'getTraceName(Landroid/os/Message;)Ljava/lang/String;': (self, [message]) =>
+          `${self.handler?.callback ? 'callback' : 'handler'}: what=${message?.what | 0}`,
+        'postDelayed(Ljava/lang/Runnable;IJ)Z': (self, [runnable, what, delay]) => {
+          if (!self.handler) self.handler = new Handler(self.vm);
+          return self.handler.enqueue(runnable, Number(delay) || 0, { what: what | 0, obj: null });
+        },
+        'runWithScissors(Ljava/lang/Runnable;J)Z': (self, [runnable]) => {
+          if (!runnable) return false;
+          try {
+            self.vm.runRunnable(runnable);
+            return true;
+          } catch (error) {
+            void error;
+            return false;
+          }
+        },
+        'executeOrSendMessage(Landroid/os/Message;)Z': (self, [message]) => {
+          if (!self.handler) self.handler = new Handler(self.vm);
+          const callback = message?.$peer?.callback ?? message?.callback ?? null;
+          if (callback) {
+            self.vm.runRunnable(callback);
+            return true;
+          }
+          self.handler.sendMessage(message);
+          return true;
+        },
+        'removeEqualMessages(ILjava/lang/Object;)V': (self, [what, object]) => {
+          const handler = self.handler;
+          if (!handler) return;
+          const expected = what | 0;
+          for (const task of [...handler.tasks]) {
+            const meta = task.meta;
+            if (!meta || (meta.what | 0) !== expected) continue;
+            if (object !== null && object !== undefined && meta.obj !== object) continue;
+            handler.queue.removeTask(task);
+            handler.tasks.delete(task);
+          }
+        },
+        'removeCallbacksAndEqualMessages(Ljava/lang/Object;)V': (self, [object]) => {
+          const handler = self.handler;
+          if (!handler) return;
+          for (const task of [...handler.tasks]) {
+            const matches = object === null || object === undefined
+              ? true
+              : task.runnable === object || task.meta?.obj === object;
+            if (!matches) continue;
+            handler.queue.removeTask(task);
+            handler.tasks.delete(task);
+          }
+        },
+        'hasMessagesOrCallbacks()Z': (self) => !!self.handler && self.handler.tasks.size > 0,
+        'hasEqualMessages(ILjava/lang/Object;)Z': (self, [what, object]) => {
+          const handler = self.handler;
+          if (!handler) return false;
+          const expected = what | 0;
+          return [...handler.tasks].some((task) => {
+            const meta = task.meta;
+            if (!meta || (meta.what | 0) !== expected) return false;
+            return object === null || object === undefined || meta.obj === object;
+          });
+        },
+        'dumpMine(Landroid/util/Printer;Ljava/lang/String;)V': (self, [printer, prefix], vm) => {
+          if (!self.handler) return;
+          const head = prefix ? `${jsString(prefix)}` : '';
+          for (const task of self.handler.tasks) {
+            const line = `${head}what=${task.meta?.what | 0}`;
+            const target = printer?.$peer ?? printer;
+            if (target && typeof target.println === 'function') {
+              target.println(line);
+              continue;
+            }
+            try {
+              vm.invokeByName('println', '(Ljava/lang/String;)V', printer, [line]);
+            } catch (error) {
+              void error;
+            }
+          }
+        },
       },
       staticMethods: {
+        'getMain()Landroid/os/Handler;': (_self, _args, vm) => {
+          if (!vm.mainHandler) {
+            const object = vm.allocateRawObject('Landroid/os/Handler;');
+            object.$peer = { vm, handler: new Handler(vm), looper: vm.mainLooper };
+            vm.mainHandler = object;
+          }
+          return vm.mainHandler;
+        },
+        'mainIfNull(Landroid/os/Handler;)Landroid/os/Handler;': (_self, [handler], vm) => {
+          if (handler) return handler;
+          if (!vm.mainHandler) {
+            const object = vm.allocateRawObject('Landroid/os/Handler;');
+            object.$peer = { vm, handler: new Handler(vm), looper: vm.mainLooper };
+            vm.mainHandler = object;
+          }
+          return vm.mainHandler;
+        },
         'createAsync(Landroid/os/Looper;)Landroid/os/Handler;': (_self, [looper], vm) => {
           const handler = vm.allocateRawObject('Landroid/os/Handler;');
           handler.$peer = { vm, handler: new Handler(vm, looper || vm.mainLooper, null), looper: looper || vm.mainLooper };
@@ -27296,11 +27502,34 @@ function signalStrengthCell(vm, descriptor, level, dbm) {
         'getDuration()J': (self) => BigInt(self.duration ?? -1),
         'getId()I': (self) => self.id ?? 0,
         'toString()Ljava/lang/String;': (self) => `VibrationEffect(${self.timings?.join(',') ?? self.duration ?? ''})`,
+        'describeContents()I': () => 0,
+        'validate()V': () => undefined,
+        'resolve(I)Landroid/os/VibrationEffect;': (self) => self,
+        'scale(F)Landroid/os/VibrationEffect;': (self, [factor]) => scaleVibrationEffect(self, factor),
+        'applyEffectStrength(I)Landroid/os/VibrationEffect;': (self, [strength]) => {
+          const factor = VIBRATION_STRENGTH_FACTORS[strength | 0];
+          if (factor === undefined) throw new RangeError(`unknown effect strength: ${strength}`);
+          return { ...scaleVibrationEffect(self, factor), strength: strength | 0 };
+        },
       },
       staticMethods: {
         'createOneShot(JI)Landroid/os/VibrationEffect;': (_self, [duration, amplitude]) => ({
           duration: Number(duration), timings: [0, Number(duration)], amplitudes: [0, amplitude | 0],
         }),
+        'createPredefined(I)Landroid/os/VibrationEffect;': (_self, [id]) => predefinedVibrationEffect(id),
+        'get(I)Landroid/os/VibrationEffect;': (_self, [id]) => predefinedVibrationEffect(id),
+        'get(IZ)Landroid/os/VibrationEffect;': (_self, [id, fallback]) => {
+          const effect = predefinedVibrationEffect(id);
+          if (effect) return effect;
+          return fallback ? predefinedVibrationEffect(0) : null;
+        },
+        'get(Landroid/net/Uri;Landroid/content/Context;)Landroid/os/VibrationEffect;': () => null,
+        'startComposition()Landroid/os/VibrationEffect$Composition;': (_self, _args, vm) => vibrationBuilderObject(vm, 'composition'),
+        'startWaveform()Landroid/os/VibrationEffect$WaveformBuilder;': (_self, _args, vm) => vibrationBuilderObject(vm, 'waveform'),
+        'scale(FF)F': (_self, [value, scale]) => (Number(value) || 0) * (Number(scale) || 0),
+        'effectIdToString(I)Ljava/lang/String;': (_self, [id]) => VIBRATION_EFFECT_PRESETS[id | 0]?.name ?? 'EFFECT_UNKNOWN',
+        'effectStrengthToString(I)Ljava/lang/String;': (_self, [strength]) =>
+          VIBRATION_STRENGTH_NAMES[strength | 0] ?? 'EFFECT_STRENGTH_UNKNOWN',
         'createWaveform([JI)Landroid/os/VibrationEffect;': (_self, [timings, repeat]) => ({
           timings: Array.from(timings?.$data ?? []).map((v) => Number(BigInt.asIntN(64, BigInt(v)))),
           repeat: repeat | 0,

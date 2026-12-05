@@ -135,7 +135,8 @@ export class Handler {
       return this.enqueue(() => this.vm.runRunnable(callback), delay);
     }
     const what = messageField(message, 'what', 0) | 0;
-    return this.enqueue(() => this.dispatchMessage(message), delay, { what });
+    const obj = messageField(message, 'obj', null);
+    return this.enqueue(() => this.dispatchMessage(message), delay, { what, obj });
   }
 
   sendEmptyMessage(what) {
