@@ -4546,4 +4546,95 @@ assert.equal(cfg.locales, null);
   assert.equal(tstat('getSystemFontMap()Ljava/util/Map;').$peer.map.size, 4);
 }
 
+/* 61. WebSettings 与 Sensor：隐藏开关、上报模式、UUID 与 InputSensorInfo 构造 */
+{
+  const WS = 'Landroid/webkit/WebSettings;';
+  const ws = vm.allocateRawObject(WS);
+  ws.$peer = { vm };
+  const wscall = (key, args = []) => peerCall(WS, key, ws, args);
+
+  assert.equal(wscall('getNavDump()Z'), false);
+  wscall('setNavDump(Z)V', [true]);
+  assert.equal(wscall('getNavDump()Z'), true);
+  assert.equal(wscall('getUseWebViewBackgroundForOverscrollBackground()Z'), false);
+  wscall('setUseWebViewBackgroundForOverscrollBackground(Z)V', [true]);
+  assert.equal(wscall('getUseWebViewBackgroundForOverscrollBackground()Z'), true);
+  wscall('setAcceptThirdPartyCookies(Z)V', [true]);
+  assert.equal(wscall('getAcceptThirdPartyCookies()Z'), true);
+  wscall('setUseDoubleTree(Z)V', [true]);
+  assert.equal(wscall('getUseDoubleTree()Z'), true);
+  assert.equal(wscall('getUserAgent()I'), 0);
+  wscall('setUserAgent(I)V', [3]);
+  assert.equal(wscall('getUserAgent()I'), 3);
+  wscall('setPluginsEnabled(Z)V', [true]);
+  assert.equal(wscall('getPluginsEnabled()Z'), true);
+  assert.equal(wscall('getPluginsPath()Ljava/lang/String;'), '');
+  wscall('setPluginsPath(Ljava/lang/String;)V', ['/system/lib/plugins']);
+  assert.equal(wscall('getPluginsPath()Ljava/lang/String;'), '/system/lib/plugins');
+  wscall('setVideoOverlayForEmbeddedEncryptedVideoEnabled(Z)V', [true]);
+  assert.equal(wscall('getVideoOverlayForEmbeddedEncryptedVideoEnabled()Z'), true);
+
+  const S = 'Landroid/hardware/Sensor;';
+  const sensor = vm.allocateRawObject(S);
+  const flags = 1 | 2 | 8 | 16 | 32768;
+  call(S, '<init>(Landroid/hardware/input/InputSensorInfo;)V', sensor, [{
+    $peer: {
+      name: 'Test Sensor',
+      vendor: 'apk.js',
+      version: 2,
+      handle: 42,
+      id: 7,
+      type: 1,
+      maxRange: 10,
+      resolution: 0.1,
+      power: 0.5,
+      minDelay: 2000,
+      maxDelay: 8000,
+      fifoReservedEventCount: 4,
+      fifoMaxEventCount: 128,
+      stringType: 'android.sensor.accelerometer',
+      requiredPermission: 'android.permission.TEST',
+      flags,
+    },
+  }]);
+  assert.equal(call(S, 'getName()Ljava/lang/String;', sensor), 'Test Sensor');
+  assert.equal(call(S, 'getVersion()I', sensor), 2);
+  assert.equal(call(S, 'getHandle()I', sensor), 42);
+  assert.equal(call(S, 'getId()I', sensor), 7);
+  assert.equal(call(S, 'getMaxDelay()I', sensor), 8000);
+  assert.equal(call(S, 'getFifoReservedEventCount()I', sensor), 4);
+  assert.equal(call(S, 'getFifoMaxEventCount()I', sensor), 128);
+  assert.equal(call(S, 'getRequiredPermission()Ljava/lang/String;', sensor), 'android.permission.TEST');
+  assert.equal(call(S, 'getReportingMode()I', sensor), 1);
+  assert.equal(call(S, 'isWakeUpSensor()Z', sensor), 1);
+  assert.equal(call(S, 'isDynamicSensor()Z', sensor), 1);
+  assert.equal(call(S, 'isAdditionalInfoSupported()Z', sensor), 1);
+  assert.equal(call(S, 'isDataInjectionSupported()Z', sensor), 1);
+  assert.equal(call(S, 'isDirectChannelTypeSupported(I)Z', sensor, [1]), 1);
+  assert.equal(call(S, 'isDirectChannelTypeSupported(I)Z', sensor, [3]), 0);
+  assert.equal(call(S, 'getHighestDirectReportRateLevel()I', sensor), 3);
+  const uuid = call(S, 'getUuid()Ljava/util/UUID;', sensor, [], vm);
+  assert.equal(uuid.$peer.text, '00000000-0000-0000-0000-000000000001');
+  assert.equal(call(S, 'getUuid()Ljava/util/UUID;', sensor, [], vm), uuid);
+
+  const maxLen = (type) => stat(S, 'getMaxLengthValuesArray(Landroid/hardware/Sensor;I)I', [{ type }, 31]);
+  assert.equal(maxLen(11), 5);
+  assert.equal(maxLen(15), 6);
+  assert.equal(maxLen(1), 3);
+
+  // buildSensors 生成的默认传感器带上 flags/id/handle
+  const SM = 'Landroid/hardware/SensorManager;';
+  const sm = vm.allocateRawObject(SM);
+  sm.$peer = { vm };
+  const accel = peerCall(SM, 'getDefaultSensor(I)Landroid/hardware/Sensor;', sm, [1]);
+  assert.equal(accel.id, 1);
+  assert.equal(accel.handle, 1);
+  assert.equal(accel.flags, 0);
+  assert.equal(call(S, 'getReportingMode()I', accel), 0);
+  assert.ok(call(S, 'getUuid()Ljava/util/UUID;', accel, [], vm).$peer.text);
+  const light = peerCall(SM, 'getDefaultSensor(I)Landroid/hardware/Sensor;', sm, [5]);
+  assert.equal(light.flags, 2);
+  assert.equal(call(S, 'getReportingMode()I', light), 1);
+}
+
 console.log('framework state OK');

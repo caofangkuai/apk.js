@@ -1003,6 +1003,13 @@ function buildSensors(vm) {
     object.maxRange = def.maxRange;
     object.minDelay = 10000;
     object.stringType = def.stringType;
+    object.id = def.type;
+    object.handle = def.type;
+    object.maxDelay = 10000;
+    object.fifoReservedEventCount = 0;
+    object.fifoMaxEventCount = 0;
+    object.requiredPermission = '';
+    object.flags = def.type === 5 || def.type === 8 ? 2 : 0;
     return { ...def, version: 1, minDelay: 10000, $object: object };
   });
 }
@@ -13202,6 +13209,26 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         'setRenderPriority(Landroid/webkit/WebSettings$RenderPriority;)V': () => undefined,
         'setDisabledActionModeMenuItems(I)V': (self, [value]) => { if (self.$peer) self.$peer.disabledActionModeMenuItems = value | 0; },
         'getDisabledActionModeMenuItems()I': (self) => self.$peer?.disabledActionModeMenuItems | 0,
+        'setNavDump(Z)V': (self, [value]) => { self.navDump = !!value; },
+        'getNavDump()Z': (self) => !!self.navDump,
+        'setUseWebViewBackgroundForOverscrollBackground(Z)V': (self, [value]) => {
+          self.useWebViewBackgroundForOverscrollBackground = !!value;
+        },
+        'getUseWebViewBackgroundForOverscrollBackground()Z': (self) => !!self.useWebViewBackgroundForOverscrollBackground,
+        'setAcceptThirdPartyCookies(Z)V': (self, [value]) => { self.acceptThirdPartyCookies = !!value; },
+        'getAcceptThirdPartyCookies()Z': (self) => !!self.acceptThirdPartyCookies,
+        'setUseDoubleTree(Z)V': (self, [value]) => { self.useDoubleTree = !!value; },
+        'getUseDoubleTree()Z': (self) => !!self.useDoubleTree,
+        'setUserAgent(I)V': (self, [value]) => { self.userAgent = value | 0; },
+        'getUserAgent()I': (self) => self.userAgent | 0,
+        'setPluginsEnabled(Z)V': (self, [value]) => { self.pluginsEnabled = !!value; },
+        'getPluginsEnabled()Z': (self) => !!self.pluginsEnabled,
+        'setPluginsPath(Ljava/lang/String;)V': (self, [value]) => { self.pluginsPath = jsString(value) ?? ''; },
+        'getPluginsPath()Ljava/lang/String;': (self) => self.pluginsPath ?? '',
+        'setVideoOverlayForEmbeddedEncryptedVideoEnabled(Z)V': (self, [value]) => {
+          self.videoOverlayForEmbeddedEncryptedVideoEnabled = !!value;
+        },
+        'getVideoOverlayForEmbeddedEncryptedVideoEnabled()Z': (self) => !!self.videoOverlayForEmbeddedEncryptedVideoEnabled,
       },
       staticMethods: {
         'getDefaultUserAgent(Landroid/content/Context;)Ljava/lang/String;': (_self, _args, vm) => {
@@ -26926,6 +26953,63 @@ function signalStrengthCell(vm, descriptor, level, dbm) {
         'getMaximumRange()F': (self) => self.maxRange ?? 100,
         'getMinDelay()I': (self) => self.minDelay ?? 0,
         'getStringType()Ljava/lang/String;': (self) => self.stringType ?? 'android.sensor.accelerometer',
+        'getMaxDelay()I': (self) => self.maxDelay ?? 0,
+        'getFifoReservedEventCount()I': (self) => self.fifoReservedEventCount ?? 0,
+        'getFifoMaxEventCount()I': (self) => self.fifoMaxEventCount ?? 0,
+        'getReportingMode()I': (self) => ((self.flags ?? 0) & 6) >> 1,
+        'getHighestDirectReportRateLevel()I': (self) => {
+          if (self.highestDirectReportRateLevel !== undefined) return self.highestDirectReportRateLevel | 0;
+          return self.maxDelay && self.maxDelay <= 10000 ? 3 : 1;
+        },
+        'isDirectChannelTypeSupported(I)Z': (_self, [memoryType]) => {
+          const type = toInt(memoryType);
+          return type === 1 || type === 2 ? 1 : 0;
+        },
+        'getId()I': (self) => self.id ?? 0,
+        'getHandle()I': (self) => self.handle ?? 0,
+        'getRequiredPermission()Ljava/lang/String;': (self) => self.requiredPermission ?? '',
+        'isWakeUpSensor()Z': (self) => ((self.flags ?? 0) & 1 ? 1 : 0),
+        'isDynamicSensor()Z': (self) => ((self.flags ?? 0) & 8 ? 1 : 0),
+        'isAdditionalInfoSupported()Z': (self) => ((self.flags ?? 0) & 16 ? 1 : 0),
+        'isDataInjectionSupported()Z': (self) => ((self.flags ?? 0) & 32768 ? 1 : 0),
+        'getUuid()Ljava/util/UUID;': (self, _args, vm) => {
+          if (self._uuidObject) return self._uuidObject;
+          const text = self.uuid
+            ?? `00000000-0000-0000-0000-${String((self.type | 0) >>> 0).padStart(12, '0')}`;
+          const uuid = vm.allocateRawObject('Ljava/util/UUID;');
+          uuid.$peer = { text };
+          self._uuidObject = uuid;
+          return uuid;
+        },
+        '<init>(Landroid/hardware/input/InputSensorInfo;)V': (self, [info]) => {
+          const src = info?.$peer ?? info ?? {};
+          self.name = src.name ?? '';
+          self.vendor = src.vendor ?? '';
+          self.version = src.version ?? 1;
+          self.handle = src.handle ?? 0;
+          self.type = src.type ?? 0;
+          self.maxRange = src.maxRange ?? 0;
+          self.resolution = src.resolution ?? 0;
+          self.power = src.power ?? 0;
+          self.minDelay = src.minDelay ?? 0;
+          self.fifoReservedEventCount = src.fifoReservedEventCount ?? 0;
+          self.fifoMaxEventCount = src.fifoMaxEventCount ?? 0;
+          self.stringType = src.stringType ?? '';
+          self.requiredPermission = src.requiredPermission ?? '';
+          self.maxDelay = src.maxDelay ?? 0;
+          self.flags = src.flags ?? 0;
+          self.id = src.id ?? 0;
+        },
+      },
+      staticMethods: {
+        'getMaxLengthValuesArray(Landroid/hardware/Sensor;I)I': (_self, [sensor, sdk]) => {
+          void sdk;
+          const type = Number(sensor?.type) | 0;
+          if (type === 11) return 5; // rotation vector
+          if (type === 15 || type === 20) return 6; // game rotation / geomagnetic rotation
+          if (type === 17) return 1; // significant motion
+          return 3;
+        },
       },
     })
   );
