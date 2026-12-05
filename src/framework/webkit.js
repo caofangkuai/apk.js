@@ -485,6 +485,39 @@ const URL_UTIL_STATIC_METHODS = {
       return false;
     }
   },
+  'decode([B)[B': (_self, [data], vm) => {
+    const bytes = data?.$data ?? data ?? [];
+    const parsed = [];
+    const parseHex = (byte) => {
+      const value = byte & 0xff;
+      if (value >= 0x30 && value <= 0x39) return value - 0x30;
+      if (value >= 0x41 && value <= 0x46) return value - 0x41 + 10;
+      if (value >= 0x61 && value <= 0x66) return value - 0x61 + 10;
+      vm.throwException('Ljava/lang/IllegalArgumentException;', `Invalid hex char '${value}'`);
+      return 0;
+    };
+    for (let index = 0; index < bytes.length; index++) {
+      const byte = bytes[index] & 0xff;
+      if (byte !== 0x25) {
+        parsed.push(byte);
+        continue;
+      }
+      if (index + 2 >= bytes.length) {
+        vm.throwException('Ljava/lang/IllegalArgumentException;', 'Invalid format');
+      }
+      parsed.push(((parseHex(bytes[index + 1]) << 4) | parseHex(bytes[index + 2])) & 0xff);
+      index += 2;
+    }
+    return vm.newArray('[B', parsed.length, parsed);
+  },
+  'isResourceUrl(Ljava/lang/String;)Z': (_self, [url]) => {
+    const text = url === null || url === undefined ? null : jsString(url);
+    return text !== null && text.startsWith('file:///android_res/');
+  },
+  'isCookielessProxyUrl(Ljava/lang/String;)Z': (_self, [url]) => {
+    const text = url === null || url === undefined ? null : jsString(url);
+    return text !== null && text.startsWith('file:///cookieless_proxy/');
+  },
   'stripAnchor(Ljava/lang/String;)Ljava/lang/String;': (_self, [url]) => {
     const text = jsString(url);
     const hash = text.indexOf('#');
@@ -734,7 +767,19 @@ const JS_RESULT_METHODS = {
 
 const JS_PROMPT_RESULT_METHODS = {
   ...JS_RESULT_METHODS,
+  '<init>(Landroid/webkit/JsResult$ResultReceiver;)V': (self, [receiver]) => {
+    self.$receiver = receiver ?? null;
+    self.$confirmed = false;
+    self.$done = false;
+    self.$text = '';
+  },
+  'confirm(Ljava/lang/String;)V': (self, [result]) => {
+    self.$text = jsString(result) ?? '';
+    self.$confirmed = true;
+    self.$done = true;
+  },
   'getString()Ljava/lang/String;': (self) => self.$text ?? '',
+  'getStringResult()Ljava/lang/String;': (self) => self.$text ?? '',
 };
 
 const SSL_ERROR_HANDLER_METHODS = {

@@ -12112,6 +12112,39 @@ function inputMethodManagerInstance(vm) {
         'setPrivateFactory(Landroid/view/LayoutInflater$Factory2;)V': (self, [factory]) => {
           self.factory = factory ?? null;
         },
+        'setPrecompiledLayoutsEnabledForTesting(Z)V': (self, [enabled]) => {
+          self.precompiledLayoutsEnabled = !!enabled;
+        },
+        'tryCreateView(Landroid/view/View;Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;': (self, [parent, name, context, attrs], vm) => {
+          const tag = jsString(name);
+          if (tag === 'blink') {
+            const inflater = layoutInflaterFor(self);
+            const view = inflater.createViewFromName('FrameLayout', null, attrs);
+            if (view) view.$blinkLayout = true;
+            return view ? viewObject(self.vm, view) : null;
+          }
+          const factory = self.factory ?? null;
+          if (!factory) return null;
+          let view = null;
+          try {
+            view = vm.invokeInterface(factory,
+              'onCreateView',
+              '(Landroid/view/View;Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;',
+              [parent ?? null, tag, context ?? null, attrs ?? null]);
+          } catch (_error) {
+            view = null;
+          }
+          if (view) return view;
+          try {
+            view = vm.invokeInterface(factory,
+              'onCreateView',
+              '(Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;',
+              [tag, context ?? null, attrs ?? null]);
+          } catch (_error) {
+            view = null;
+          }
+          return view ?? null;
+        },
         'cloneInContext(Landroid/content/Context;)Landroid/view/LayoutInflater;': (self, [context], vm) => {
           const peer = { vm, constructor: { $descriptor: 'Landroid/view/LayoutInflater;' } };
           const object = vm.allocateRawObject('Landroid/view/LayoutInflater;');
@@ -13104,6 +13137,11 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         'hasSubMenu()Z': (self) => !!self.subMenu,
         'getSubMenu()Landroid/view/SubMenu;': (self) => self.subMenu ?? null,
         'getMenuInfo()Landroid/view/ContextMenu$ContextMenuInfo;': (self) => self.menuInfo ?? null,
+        'requiresActionButton()Z': (self) => (((self.showAsAction | 0) & 2) !== 0),
+        'requiresOverflow()Z': (self) => {
+          if (((self.showAsAction | 0) & 2) !== 0) return false;
+          return !(self.actionView && self.actionViewExpanded);
+        },
         'setShowAsActionFlags(I)Landroid/view/MenuItem;': (self, [flags]) => { self.showAsAction = toInt(flags); return self ?? null; },
         'setActionView(Landroid/view/View;)Landroid/view/MenuItem;': (self, [view]) => { self.actionView = view ?? null; return self ?? null; },
         'setActionView(I)Landroid/view/MenuItem;': (self, [resId]) => { self.actionViewRes = toInt(resId); return self ?? null; },
@@ -32839,6 +32877,32 @@ function aesCbcProcess(mode, keyBytes, iv, data) {
   return aesEncryptCbc(key, ivBytes, data);
 }
 
+/** 模拟设备上的编解码器清单（MediaCodecList 的 all/regular 两个视图共用）。 */
+const MEDIA_CODEC_ENTRIES = [
+  { name: 'OMX.google.aac.decoder', encoder: false, types: ['audio/mp4a-latm'] },
+  { name: 'OMX.google.aac.encoder', encoder: true, types: ['audio/mp4a-latm'] },
+  { name: 'OMX.google.h264.decoder', encoder: false, types: ['video/avc'] },
+  { name: 'OMX.google.h264.encoder', encoder: true, types: ['video/avc'] },
+];
+
+/** 按清单项创建 MediaCodecInfo 对象；alias 项在 regular 视图中会被过滤。 */
+function makeMediaCodecInfoObject(vm, entry) {
+  const info = vm.allocateRawObject('Landroid/media/MediaCodecInfo;');
+  info.$peer = { vm, ...entry };
+  info.className = entry.name;
+  info.encoder = entry.encoder;
+  info.types = entry.types;
+  info.alias = !!entry.alias;
+  return info;
+}
+
+/** 按模式（REGULAR_CODECS=0 / ALL_CODECS=1）返回可见的编解码器清单。 */
+function mediaCodecEntriesForMode(mode) {
+  return (toInt(mode) | 0) === 0
+    ? MEDIA_CODEC_ENTRIES.filter((entry) => !entry.alias)
+    : [...MEDIA_CODEC_ENTRIES];
+}
+
 function audioDefs() {
   const outputDevices = () => [
     { type: 2, name: 'Speaker', address: '', sampleRates: [44100, 48000], channelCounts: [2] },
@@ -33832,24 +33896,33 @@ function audioDefs() {
         ['REGULAR_CODECS:I', 0],
       ]),
       methods: {
+        '<init>(I)V': (self, [mode]) => {
+          self.mode = toInt(mode) | 0;
+          self.codecInfos = mediaCodecEntriesForMode(self.mode);
+        },
         'getCodecCount()I': () => 4,
         'getCodecInfoAt(I)Landroid/media/MediaCodecInfo;': (_self, [index], vm) => {
-          const entries = [
-            { name: 'OMX.google.aac.decoder', encoder: false, types: ['audio/mp4a-latm'] },
-            { name: 'OMX.google.aac.encoder', encoder: true, types: ['audio/mp4a-latm'] },
-            { name: 'OMX.google.h264.decoder', encoder: false, types: ['video/avc'] },
-            { name: 'OMX.google.h264.encoder', encoder: true, types: ['video/avc'] },
-          ];
-          const entry = entries[toInt(index)] || entries[0];
-          const info = vm.allocateRawObject('Landroid/media/MediaCodecInfo;');
-          info.$peer = { vm, ...entry };
-          info.className = entry.name;
-          info.encoder = entry.encoder;
-          info.types = entry.types;
-          return info;
+          const entry = MEDIA_CODEC_ENTRIES[toInt(index)] || MEDIA_CODEC_ENTRIES[0];
+          return makeMediaCodecInfoObject(vm, entry);
+        },
+        'getCodecInfos()[Landroid/media/MediaCodecInfo;': (self, _args, vm) => {
+          const entries = Array.isArray(self.codecInfos) ? self.codecInfos : mediaCodecEntriesForMode(self.mode ?? 1);
+          const array = vm.newArray('[Landroid/media/MediaCodecInfo;', entries.length, null);
+          entries.forEach((entry, index) => { array.$data[index] = makeMediaCodecInfoObject(vm, entry); });
+          return array;
         },
         'findDecoderForFormat(Landroid/media/MediaFormat;)Ljava/lang/String;': () => 'OMX.google.aac.decoder',
         'findEncoderForFormat(Landroid/media/MediaFormat;)Ljava/lang/String;': () => 'OMX.google.aac.encoder',
+      },
+      staticMethods: {
+        'getInfoFor(Ljava/lang/String;)Landroid/media/MediaCodecInfo;': (_self, [name], vm) => {
+          const codecName = jsString(name);
+          const entry = MEDIA_CODEC_ENTRIES.find((candidate) => candidate.name === codecName);
+          if (!entry) {
+            vm.throwException('Ljava/lang/IllegalArgumentException;', `Codec not found: ${codecName}`);
+          }
+          return makeMediaCodecInfoObject(vm, entry);
+        },
       },
     }),
   ];
@@ -35604,6 +35677,23 @@ function coreGraphicDefs() {
             && rectFNumber(src?.top) >= rectFNumber(self.top)
             && rectFNumber(src?.right) <= rectFNumber(self.right)
             && rectFNumber(src?.bottom) <= rectFNumber(self.bottom);
+        },
+        'toShortString(Ljava/lang/StringBuilder;)Ljava/lang/String;': (self, [builder]) => {
+          const text = `[${rectFNumber(self.left)},${rectFNumber(self.top)}][${rectFNumber(self.right)},${rectFNumber(self.bottom)}]`;
+          const target = builder?.$peer || builder;
+          if (target && typeof target === 'object') target.parts = [text];
+          return text;
+        },
+        'printShortString(Ljava/io/PrintWriter;)V': (self, [writer], vm) => {
+          const text = `[${rectFNumber(self.left)},${rectFNumber(self.top)}][${rectFNumber(self.right)},${rectFNumber(self.bottom)}]`;
+          vm.invokeByName('print', '(Ljava/lang/String;)V', writer, [text]);
+        },
+        'scale(F)V': (self, [scale]) => {
+          const factor = Number(scale) || 0;
+          self.left = rectFBits(rectFNumber(self.left) * factor);
+          self.top = rectFBits(rectFNumber(self.top) * factor);
+          self.right = rectFBits(rectFNumber(self.right) * factor);
+          self.bottom = rectFBits(rectFNumber(self.bottom) * factor);
         },
         'round(Landroid/graphics/Rect;)V': (self, [out]) => {
           const w = (v) => Math.round(rectFNumber(v));

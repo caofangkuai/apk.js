@@ -5729,6 +5729,20 @@ JAVA_CORE_CLASSES['Landroid/util/SparseArray;'] = nativeDef('Landroid/util/Spars
       return -1;
     },
     'containsKey(I)Z': (self, [key]) => self.entries.has(key | 0),
+    'removeReturnOld(I)Ljava/lang/Object;': (self, [key]) => {
+      const index = key | 0;
+      if (!self.entries.has(index)) return null;
+      const previous = self.entries.get(index);
+      self.entries.delete(index);
+      return previous === undefined ? null : previous;
+    },
+    'indexOfValueByValue(Ljava/lang/Object;)I': (self, [value]) => {
+      const keys = Array.from(self.entries.keys()).sort((a, b) => a - b);
+      for (let i = 0; i < keys.length; i++) {
+        if (self.entries.get(keys[i]) === value) return i;
+      }
+      return -1;
+    },
     'clone()Landroid/util/SparseArray;': (self, _args, vm) => {
       const object = vm.allocateRawObject('Landroid/util/SparseArray;');
       object.$peer = { entries: new Map(self.entries) };
@@ -12869,6 +12883,10 @@ const KEYFRAME_METHODS = {
   'hasValue()Z': (self) => (self.hasValue ? 1 : 0),
   'getInterpolator()Landroid/animation/TimeInterpolator;': (self) => self.interpolator ?? null,
   'setInterpolator(Landroid/animation/TimeInterpolator;)V': (self, [interpolator]) => { self.interpolator = interpolator ?? null; },
+  'getType()Ljava/lang/Class;': (self, _args, vm) => {
+    const type = self.valueType === 'int' ? 'I' : (self.valueType === 'object' ? 'Ljava/lang/Object;' : 'F');
+    return vm.getClassObject(type);
+  },
   'clone()Landroid/animation/Keyframe;': (self, _args, vm) => {
     const object = vm.allocateRawObject('Landroid/animation/Keyframe;');
     object.$peer = { fraction: self.fraction, value: self.value, interpolator: self.interpolator, hasValue: self.hasValue, valueType: self.valueType };
@@ -12889,6 +12907,7 @@ JAVA_CORE_CLASSES['Landroid/animation/Keyframe;'] = nativeDef('Landroid/animatio
   staticMethods: {
     'ofInt(F)Landroid/animation/Keyframe;': (_self, [fraction], vm) => makeKeyframe(vm, fraction, null, false, 'int'),
     'ofInt(FF)Landroid/animation/Keyframe;': (_self, [fraction, value], vm) => makeKeyframe(vm, fraction, toInt(value), true, 'int'),
+    'ofInt(FI)Landroid/animation/Keyframe;': (_self, [fraction, value], vm) => makeKeyframe(vm, fraction, toInt(value), true, 'int'),
     'ofFloat(F)Landroid/animation/Keyframe;': (_self, [fraction], vm) => makeKeyframe(vm, fraction, null, false, 'float'),
     'ofFloat(FF)Landroid/animation/Keyframe;': (_self, [fraction, value], vm) => makeKeyframe(vm, fraction, Number(value) || 0, true, 'float'),
     'ofObject(F)Landroid/animation/Keyframe;': (_self, [fraction], vm) => makeKeyframe(vm, fraction, null, false, 'object'),
@@ -13040,9 +13059,34 @@ JAVA_CORE_CLASSES['Landroid/animation/PropertyValuesHolder;'] = nativeDef('Landr
 /* ---- Evaluator / Property / 插值器 ---- */
 
 JAVA_CORE_CLASSES['Landroid/animation/TypeEvaluator;'] = nativeDef('Landroid/animation/TypeEvaluator;', { super: 'Ljava/lang/Object;' });
-JAVA_CORE_CLASSES['Landroid/animation/TypeConverter;'] = nativeDef('Landroid/animation/TypeConverter;', { super: 'Ljava/lang/Object;' });
+JAVA_CORE_CLASSES['Landroid/animation/TypeConverter;'] = nativeDef('Landroid/animation/TypeConverter;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    '<init>(Ljava/lang/Class;Ljava/lang/Class;)V': (self, [fromClass, toClass]) => {
+      self.fromClass = fromClass ?? null;
+      self.toClass = toClass ?? null;
+      self.sourceType = fromClass?.$peer?.descriptor ?? fromClass?.$descriptor ?? null;
+      self.targetType = toClass?.$peer?.descriptor ?? toClass?.$descriptor ?? null;
+    },
+    'convert(Ljava/lang/Object;)Ljava/lang/Object;': (_self, [value]) => value ?? null,
+    'getSourceType()Ljava/lang/Class;': (self) => self.fromClass ?? null,
+    'getTargetType()Ljava/lang/Class;': (self) => self.toClass ?? null,
+  },
+});
 JAVA_CORE_CLASSES['Landroid/animation/ValueAnimator$AnimatorUpdateListener;'] = nativeDef('Landroid/animation/ValueAnimator$AnimatorUpdateListener;', { super: 'Ljava/lang/Object;' });
-JAVA_CORE_CLASSES['Landroid/animation/Animator$AnimatorPauseListener;'] = nativeDef('Landroid/animation/Animator$AnimatorPauseListener;', { super: 'Ljava/lang/Object;' });
+JAVA_CORE_CLASSES['Landroid/animation/Animator$AnimatorPauseListener;'] = nativeDef('Landroid/animation/Animator$AnimatorPauseListener;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'onAnimationPause(Landroid/animation/Animator;)V': (self, [animator]) => {
+      self.paused = true;
+      self.pausedAnimator = animator ?? null;
+    },
+    'onAnimationResume(Landroid/animation/Animator;)V': (self, [animator]) => {
+      self.paused = false;
+      self.resumedAnimator = animator ?? null;
+    },
+  },
+});
 
 function animationNumber(value, fallback = 0) {
   if (isJavaObject(value) && value.$peer && typeof value.$peer.value === 'number') return value.$peer.value;

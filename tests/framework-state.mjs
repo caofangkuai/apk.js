@@ -7689,6 +7689,150 @@ assert.equal(cfg.locales, null);
   assert.equal(renderer.surfaceChangedCount, 1);
   call(RENDERER, 'onDrawFrame(Ljavax/microedition/khronos/opengles/GL10;)V', renderer, [gl10]);
   assert.equal(renderer.drawFrameCount, 1);
+
+  // URLUtil：百分号解码与资源/无 Cookie 代理 URL 判定
+  const URLU = 'Landroid/webkit/URLUtil;';
+  const encodedUrl = vm.newArray('[B', 5, [0x61, 0x25, 0x32, 0x30, 0x62]);
+  const decodedUrl = stat(URLU, 'decode([B)[B', [encodedUrl]);
+  assert.deepEqual(Array.from(decodedUrl.$data), [0x61, 0x20, 0x62]);
+  const emptyDecoded = stat(URLU, 'decode([B)[B', [vm.newArray('[B', 0, [])]);
+  assert.equal(emptyDecoded.$data.length, 0);
+  assert.throws(() => stat(URLU, 'decode([B)[B', [vm.newArray('[B', 2, [0x61, 0x25])]));
+  assert.throws(() => stat(URLU, 'decode([B)[B', [vm.newArray('[B', 3, [0x25, 0x7a, 0x7a])]));
+  assert.equal(stat(URLU, 'isResourceUrl(Ljava/lang/String;)Z', ['file:///android_res/drawable/icon.png']), true);
+  assert.equal(stat(URLU, 'isResourceUrl(Ljava/lang/String;)Z', ['file:///android_asset/index.html']), false);
+  assert.equal(stat(URLU, 'isResourceUrl(Ljava/lang/String;)Z', [null]), false);
+  assert.equal(stat(URLU, 'isCookielessProxyUrl(Ljava/lang/String;)Z', ['file:///cookieless_proxy/x']), true);
+  assert.equal(stat(URLU, 'isCookielessProxyUrl(Ljava/lang/String;)Z', ['https://example.com']), false);
+
+  // JsPromptResult：ResultReceiver 构造、字符串确认与结果读取
+  const JPR = 'Landroid/webkit/JsPromptResult;';
+  const promptResult = {};
+  const promptReceiver = { $peer: {} };
+  call(JPR, '<init>(Landroid/webkit/JsResult$ResultReceiver;)V', promptResult, [promptReceiver]);
+  assert.equal(promptResult.$receiver, promptReceiver);
+  assert.equal(promptResult.$confirmed, false);
+  assert.equal(promptResult.$done, false);
+  call(JPR, 'confirm(Ljava/lang/String;)V', promptResult, ['typed text']);
+  assert.equal(promptResult.$text, 'typed text');
+  assert.equal(promptResult.$confirmed, true);
+  assert.equal(promptResult.$done, true);
+  assert.equal(call(JPR, 'getStringResult()Ljava/lang/String;', promptResult), 'typed text');
+
+  // RectF：short string、PrintWriter 输出与缩放
+  const RF = 'Landroid/graphics/RectF;';
+  const rectF = {
+    left: numberToFloatBits(1),
+    top: numberToFloatBits(2),
+    right: numberToFloatBits(3),
+    bottom: numberToFloatBits(4),
+  };
+  const rectStringBuilder = { $peer: { parts: ['old'] } };
+  assert.equal(call(RF, 'toShortString(Ljava/lang/StringBuilder;)Ljava/lang/String;', rectF, [rectStringBuilder]),
+    '[1,2][3,4]');
+  assert.deepEqual(rectStringBuilder.$peer.parts, ['[1,2][3,4]']);
+  const rectPrintWriter = vm.allocateRawObject('Ljava/io/PrintWriter;');
+  rectPrintWriter.$peer = { writer: { buffer: '' } };
+  call(RF, 'printShortString(Ljava/io/PrintWriter;)V', rectF, [rectPrintWriter], vm);
+  assert.equal(rectPrintWriter.$peer.writer.buffer, '[1,2][3,4]');
+  call(RF, 'scale(F)V', rectF, [2]);
+  assert.equal(call(RF, 'width()F', rectF), 4);
+  assert.equal(call(RF, 'height()F', rectF), 4);
+
+  // MediaCodecList：模式构造、getCodecInfos 与静态 getInfoFor
+  const MCL = 'Landroid/media/MediaCodecList;';
+  const codecList = {};
+  call(MCL, '<init>(I)V', codecList, [0]);
+  assert.equal(codecList.mode, 0);
+  assert.equal(codecList.codecInfos.length, 4);
+  const codecInfos = call(MCL, 'getCodecInfos()[Landroid/media/MediaCodecInfo;', codecList, [], vm);
+  assert.equal(codecInfos.$data.length, 4);
+  assert.equal(codecInfos.$data[0].className, 'OMX.google.aac.decoder');
+  const h264Info = stat(MCL, 'getInfoFor(Ljava/lang/String;)Landroid/media/MediaCodecInfo;', ['OMX.google.h264.encoder']);
+  assert.equal(h264Info.className, 'OMX.google.h264.encoder');
+  assert.equal(call('Landroid/media/MediaCodecInfo;', 'isEncoder()Z', h264Info), true);
+  assert.throws(() => stat(MCL, 'getInfoFor(Ljava/lang/String;)Landroid/media/MediaCodecInfo;', ['missing.codec']));
+
+  // SparseArray：removeReturnOld 与按值查找（键按升序）
+  const SA = 'Landroid/util/SparseArray;';
+  const sparseArray = { entries: new Map([[1, 'a'], [2, 'b'], [3, 'b']]) };
+  assert.equal(call(SA, 'removeReturnOld(I)Ljava/lang/Object;', sparseArray, [1]), 'a');
+  assert.equal(sparseArray.entries.has(1), false);
+  assert.equal(call(SA, 'removeReturnOld(I)Ljava/lang/Object;', sparseArray, [9]), null);
+  assert.equal(call(SA, 'indexOfValueByValue(Ljava/lang/Object;)I', sparseArray, ['b']), 0);
+  assert.equal(call(SA, 'indexOfValueByValue(Ljava/lang/Object;)I', sparseArray, ['z']), -1);
+
+  // Keyframe：ofInt(FI) 静态构造与 value type
+  const KEYF = 'Landroid/animation/Keyframe;';
+  const intFrame = stat(KEYF, 'ofInt(FI)Landroid/animation/Keyframe;', [0.5, 7], vm);
+  assert.equal(intFrame.$peer.fraction, 0.5);
+  assert.equal(intFrame.$peer.value, 7);
+  assert.equal(intFrame.$peer.hasValue, true);
+  assert.equal(intFrame.$peer.valueType, 'int');
+  const frameType = call(KEYF, 'getType()Ljava/lang/Class;', intFrame.$peer, [], vm);
+  assert.equal(frameType.$peer?.descriptor ?? frameType.$descriptor, 'I');
+
+  // TypeConverter：构造保存源/目标类型，convert 默认恒等
+  const TCONV = 'Landroid/animation/TypeConverter;';
+  const converter = {};
+  const fromClass = { $peer: { descriptor: 'Ljava/lang/Object;' } };
+  const toClass = { $peer: { descriptor: 'Ljava/lang/Integer;' } };
+  call(TCONV, '<init>(Ljava/lang/Class;Ljava/lang/Class;)V', converter, [fromClass, toClass]);
+  assert.equal(converter.fromClass, fromClass);
+  assert.equal(converter.toClass, toClass);
+  assert.equal(converter.sourceType, 'Ljava/lang/Object;');
+  assert.equal(converter.targetType, 'Ljava/lang/Integer;');
+  assert.equal(call(TCONV, 'convert(Ljava/lang/Object;)Ljava/lang/Object;', converter, ['value']), 'value');
+
+  // AnimatorPauseListener：暂停/恢复记录调用参数
+  const APL = 'Landroid/animation/Animator$AnimatorPauseListener;';
+  const pauseListener = {};
+  const animatorRef = { $peer: {} };
+  call(APL, 'onAnimationPause(Landroid/animation/Animator;)V', pauseListener, [animatorRef]);
+  assert.equal(pauseListener.paused, true);
+  assert.equal(pauseListener.pausedAnimator, animatorRef);
+  call(APL, 'onAnimationResume(Landroid/animation/Animator;)V', pauseListener, [animatorRef]);
+  assert.equal(pauseListener.paused, false);
+  assert.equal(pauseListener.resumedAnimator, animatorRef);
+
+  // LayoutInflater：预编译开关、Factory 派发与无工厂返回 null
+  const LI = 'Landroid/view/LayoutInflater;';
+  const inflaterPeer = { vm, context: null, factory: null };
+  call(LI, 'setPrecompiledLayoutsEnabledForTesting(Z)V', inflaterPeer, [true]);
+  assert.equal(inflaterPeer.precompiledLayoutsEnabled, true);
+  assert.equal(call(LI, 'tryCreateView(Landroid/view/View;Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;',
+    inflaterPeer, [null, 'TextView', null, null], vm), null);
+  const factoryDef = new NativeClassDef('Ltest/InflaterFactory;', {
+    interfaces: ['Landroid/view/LayoutInflater$Factory2;'],
+    methods: {
+      'onCreateView(Landroid/view/View;Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;': (factory, [parent, name]) => {
+        factory.lastName = name;
+        const view = vm.allocateRawObject('Ltest/FactoryView;');
+        view.$peer = { factoryName: name };
+        return view;
+      },
+    },
+  });
+  vm.registry.registerNative(factoryDef);
+  const factory = vm.allocateRawObject('Ltest/InflaterFactory;');
+  inflaterPeer.factory = factory;
+  const factoryCreatedView = call(LI, 'tryCreateView(Landroid/view/View;Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;',
+    inflaterPeer, [null, 'com.example.Custom', null, null], vm);
+  assert.equal(factory.lastName, 'com.example.Custom');
+  assert.equal(factoryCreatedView.$peer.factoryName, 'com.example.Custom');
+
+  // MenuItem：action button 与 overflow 判定
+  const MENUITEM = 'Landroid/view/MenuItem;';
+  const menuItem = { showAsAction: 0, actionView: null };
+  assert.equal(call(MENUITEM, 'requiresActionButton()Z', menuItem), false);
+  assert.equal(call(MENUITEM, 'requiresOverflow()Z', menuItem), true);
+  menuItem.showAsAction = 2;
+  assert.equal(call(MENUITEM, 'requiresActionButton()Z', menuItem), true);
+  assert.equal(call(MENUITEM, 'requiresOverflow()Z', menuItem), false);
+  menuItem.showAsAction = 0;
+  menuItem.actionView = { $peer: {} };
+  menuItem.actionViewExpanded = true;
+  assert.equal(call(MENUITEM, 'requiresOverflow()Z', menuItem), false);
 }
 
 console.log('framework state OK');
