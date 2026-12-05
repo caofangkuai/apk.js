@@ -21454,9 +21454,56 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         'getWidth()I': (self) => Math.round(self.canvas?.width || 0),
         'getHeight()I': (self) => Math.round(self.canvas?.height || 0),
         'getDensity()I': () => 160,
+        'getNativeCanvasWrapper()J': (self) => {
+          if (self.$nativeId === undefined) self.$nativeId = 1n;
+          return self.$nativeId;
+        },
+        '<init>(J)V': (self, [nativeId]) => {
+          self.$nativeId = BigInt.asUintN(64, BigInt(nativeId ?? 0));
+          self.canvas = null;
+          self.$saveDepth = 0;
+        },
+        'setScreenDensity(I)V': (self, [density]) => { self.$screenDensity = toInt(density); },
         'save()I': (self) => {
           self.canvas?.save();
           return (self.$saveDepth = (self.$saveDepth || 0) + 1);
+        },
+        'save(I)I': (self) => {
+          self.canvas?.save();
+          return (self.$saveDepth = (self.$saveDepth || 0) + 1);
+        },
+        'saveUnclippedLayer(IIII)I': (self, [l, t, r, b]) => {
+          self.canvas?.saveLayer?.([l, t, r, b], null);
+          return (self.$saveDepth = (self.$saveDepth || 0) + 1);
+        },
+        'restoreUnclippedLayer(ILandroid/graphics/Paint;)V': (self, [count]) => {
+          while ((self.$saveDepth || 0) > (count | 0)) {
+            self.$saveDepth--;
+            self.canvas?.restore();
+          }
+        },
+        'clipRectUnion(Landroid/graphics/Rect;)Z': (self, [rect]) => {
+          if (!rect) return false;
+          const peer = rect.$peer || rect;
+          self.canvas?.clipRect?.(peer.left | 0, peer.top | 0, peer.right | 0, peer.bottom | 0);
+          return true;
+        },
+        'clipRegion(Landroid/graphics/Region;Landroid/graphics/Region$Op;)Z': (self, [region]) => {
+          const rect = region?.$peer?.bounds ?? region?.bounds;
+          if (!rect) return false;
+          self.canvas?.clipRect?.(rect.left | 0, rect.top | 0, rect.right | 0, rect.bottom | 0);
+          return true;
+        },
+        'clipRegion(Landroid/graphics/Region;)Z': (self, [region]) => {
+          const rect = region?.$peer?.bounds ?? region?.bounds;
+          if (!rect) return false;
+          self.canvas?.clipRect?.(rect.left | 0, rect.top | 0, rect.right | 0, rect.bottom | 0);
+          return true;
+        },
+        'release()V': (self) => {
+          self.canvas = null;
+          self.bitmap = null;
+          self.$saveDepth = 0;
         },
         'restore()V': (self) => {
           if (self.$saveDepth > 0) self.$saveDepth--;
@@ -21657,6 +21704,14 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         'drawTextRun(Landroid/graphics/text/MeasuredText;IIIIFFZLandroid/graphics/Paint;)V': () => undefined,
         'drawVertices(Landroid/graphics/Canvas$VertexMode;I[FI[FI[II[SIILandroid/graphics/Paint;)V': () => undefined,
         'drawRenderNode(Landroid/graphics/RenderNode;)V': () => undefined,
+      },
+      staticMethods: {
+        'freeCaches()V': (_self, _args, vm) => {
+          if (vm) vm.__canvasCachesFreedAt = Date.now();
+        },
+        'freeTextLayoutCaches()V': (_self, _args, vm) => {
+          if (vm) vm.__textLayoutCachesFreedAt = Date.now();
+        },
       },
     })
   );
@@ -30553,6 +30608,58 @@ function audioDefs() {
           array.$data[0] = 1;
           return array;
         },
+        'getPort()Landroid/media/AudioDevicePort;': (self, _args, vm) => {
+          const object = vm.allocateRawObject('Landroid/media/AudioDevicePort;');
+          object.$peer = {
+            vm,
+            type: self.type | 0,
+            name: String(self.productName ?? ''),
+            address: String(self.address ?? ''),
+          };
+          return object;
+        },
+        'getInternalType()I': (self) => self.internalType | 0,
+        'getChannelIndexMasks()[I': (self, _args, vm) => {
+          const masks = self.channelIndexMasks || [0];
+          const array = vm.newArray('[I', masks.length);
+          masks.forEach((mask, index) => { array.$data[index] = mask | 0; });
+          return array;
+        },
+        'getAudioProfiles()Ljava/util/List;': (self, _args, vm) => {
+          const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+          list.$peer = { items: self.audioProfiles ?? [] };
+          return list;
+        },
+        'getAudioDescriptors()Ljava/util/List;': (self, _args, vm) => {
+          const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+          list.$peer = { items: self.audioDescriptors ?? [] };
+          return list;
+        },
+        'getEncapsulationModes()[I': (self, _args, vm) => {
+          const modes = self.encapsulationModes || [0];
+          const array = vm.newArray('[I', modes.length);
+          modes.forEach((mode, index) => { array.$data[index] = mode | 0; });
+          return array;
+        },
+        'getEncapsulationMetadataTypes()[I': (self, _args, vm) => {
+          const types = self.encapsulationMetadataTypes || [0];
+          const array = vm.newArray('[I', types.length);
+          types.forEach((type, index) => { array.$data[index] = type | 0; });
+          return array;
+        },
+      },
+      staticMethods: {
+        'enforceValidAudioDeviceTypeOut(I)V': (_self, [type]) => {
+          const value = type | 0;
+          if (!(value >= 0 && value <= 40)) throw new RangeError(`invalid output device type: ${value}`);
+        },
+        'enforceValidAudioDeviceTypeIn(I)V': (_self, [type]) => {
+          const value = type | 0;
+          if (!(value >= 0 && value <= 40)) throw new RangeError(`invalid input device type: ${value}`);
+        },
+        'convertDeviceTypeToInternalDevice(I)I': (_self, [type]) => audioDeviceTypeToInternal(type | 0, false),
+        'convertDeviceTypeToInternalInputDevice(I)I': (_self, [type]) => audioDeviceTypeToInternal(type | 0, true),
+        'convertInternalDeviceToDeviceType(I)I': (_self, [device]) => internalDeviceToAudioType(device | 0),
       },
     }),
     nativeDef('Landroid/media/AudioManager;', {
@@ -31322,6 +31429,27 @@ function audioDefs() {
   ];
 }
 
+/** AudioDeviceInfo.TYPE_* → 内部 AUDIO_DEVICE_* 位（输出/输入两套）。 */
+function audioDeviceTypeToInternal(type, input) {
+  const output = {
+    2: 0x2, 3: 0x4, 4: 0x8, 5: 0x400, 7: 0x1000000, 8: 0x1000, 9: 0x1000,
+    11: 0x4000000, 12: 0x8000000, 13: 0x2000000, 14: 0x2000, 18: 0x40000000, 19: 0x80000000,
+  };
+  const inputBits = { 1: 0x10, 3: 0x4, 6: 0x20, 7: 0x1000000, 8: 0x1000, 9: 0x1000, 11: 0x4000000, 13: 0x2000000, 14: 0x2000 };
+  return (input ? inputBits : output)[type] ?? 0;
+}
+
+/** 内部 AUDIO_DEVICE_* 位 → AudioDeviceInfo.TYPE_*（优先输出映射）。 */
+function internalDeviceToAudioType(device) {
+  const pairs = [
+    [0x2, 2], [0x4, 3], [0x8, 4], [0x400, 5], [0x1000000, 7], [0x1000, 8],
+    [0x4000000, 11], [0x8000000, 12], [0x2000000, 13], [0x2000, 14], [0x40000000, 18],
+    [0x80000000, 19], [0x10, 1], [0x20, 6],
+  ];
+  for (const [bit, type] of pairs) if ((device & bit) !== 0) return type;
+  return 0;
+}
+
 function settingsDefs() {
   const settingsValues = () => {
     const nav = readNavigator();
@@ -31526,6 +31654,44 @@ function settingsDefs() {
         for (const name of ['screen_brightness', 'screen_off_timeout', 'font_scale']) putMapValue(map, name, true);
       },
     } : {};
+    const globalStatics = namespace === 'global' ? {
+      'zenModeToString(I)Ljava/lang/String;': (_self, [mode]) => {
+        const names = { 0: 'ZEN_MODE_OFF', 1: 'ZEN_MODE_IMPORTANT_INTERRUPTIONS', 2: 'ZEN_MODE_NO_INTERRUPTIONS', 3: 'ZEN_MODE_ALARMS', 4: 'ZEN_MODE_OFF' };
+        return names[mode | 0] ?? 'ZEN_MODE_UNKNOWN';
+      },
+      'isValidZenMode(I)Z': (_self, [mode]) => ((mode | 0) >= 0 && (mode | 0) <= 3 ? 1 : 0),
+      'getMovedToSecureSettings(Ljava/util/Set;)V': (_self, [set]) => {
+        for (const name of movedToSecure) pushSetValue(set, name);
+      },
+      'clearProviderForTest()V': () => {
+        settingsWriteStore(descriptor).clear();
+        settingsTagMap(descriptor).clear();
+      },
+      'getPublicSettings(Ljava/util/Set;Ljava/util/Set;Landroid/util/ArrayMap;)V': (_self, [publicKeys, privateKeys, map]) => {
+        for (const name of publicSettingNames) {
+          pushSetValue(publicKeys, name);
+          const value = settingValue(name);
+          if (value !== null) putMapValue(map, name, value);
+        }
+        for (const name of ['android_id', 'bluetooth_address', 'device_provisioned']) pushSetValue(privateKeys, name);
+      },
+      'getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;': (_self, [_resolver, name, userId]) =>
+        readUserSetting(name, userId),
+      'putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZ)Z': (_self, [_resolver, name, value, tag, _makeDefault, userId]) =>
+        writeTaggedSetting(name, jsString(value), jsString(tag), userId),
+      'putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Z': (_self, [_resolver, name, value, tag]) =>
+        writeTaggedSetting(name, jsString(value), jsString(tag), 0),
+      'resetToDefaults(Landroid/content/ContentResolver;Ljava/lang/String;)V': (_self, [_resolver, tag]) => {
+        resetTaggedSettings(jsString(tag));
+      },
+      'resetToDefaultsAsUser(Landroid/content/ContentResolver;Ljava/lang/String;II)V': (_self, [_resolver, tag, _userSerial, userId]) => {
+        resetTaggedSettings(jsString(tag), userId);
+      },
+      'putStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;I)Z': (_self, [_resolver, name, value, userId]) =>
+        writeUserSetting(name, jsString(value), userId),
+      'putStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIZ)Z': (_self, [_resolver, name, value, tag, _makeDefault, userId]) =>
+        writeTaggedSetting(name, jsString(value), jsString(tag), userId),
+    } : {};
     const securePublicNames = ['mock_location', 'install_non_market_apps', 'location_providers_allowed', 'parental_control_enabled'];
     const secureStatics = namespace === 'secure' ? {
       'getMovedToGlobalSettings(Ljava/util/Set;)V': (_self, [set]) => {
@@ -31607,7 +31773,7 @@ function settingsDefs() {
     } : {};
     return nativeDef(descriptor, {
       super: 'Ljava/lang/Object;',
-      staticMethods: secureStatics,
+      staticMethods: { ...globalStatics, ...secureStatics },
       staticFields: new Map([
         ['ACTION_ACCESSIBILITY_SETTINGS:Ljava/lang/String;', 'android.settings.ACCESSIBILITY_SETTINGS'],
         ['ACTION_SETTINGS:Ljava/lang/String;', 'android.settings.SETTINGS'],

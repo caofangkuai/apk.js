@@ -5100,4 +5100,129 @@ assert.equal(cfg.locales, null);
   assert.deepEqual(events, ['startDocument', ['start', 'r', 'r', 0], ['text', 't'], ['end', 'r'], 'endDocument']);
 }
 
+/* 66. Settings$Global / Canvas / AudioDeviceInfo：设置别名、画布句柄与音频设备换算 */
+{
+  const G = 'Landroid/provider/Settings$Global;';
+  const g = (key, args = []) => stat(G, key, args);
+  assert.equal(g('zenModeToString(I)Ljava/lang/String;', [0]), 'ZEN_MODE_OFF');
+  assert.equal(g('zenModeToString(I)Ljava/lang/String;', [3]), 'ZEN_MODE_ALARMS');
+  assert.equal(g('zenModeToString(I)Ljava/lang/String;', [9]), 'ZEN_MODE_UNKNOWN');
+  assert.equal(g('isValidZenMode(I)Z', [0]), 1);
+  assert.equal(g('isValidZenMode(I)Z', [3]), 1);
+  assert.equal(g('isValidZenMode(I)Z', [4]), 0);
+  assert.equal(g('isValidZenMode(I)Z', [-1]), 0);
+
+  const movedSet = { $peer: { setItems: [] } };
+  g('getMovedToSecureSettings(Ljava/util/Set;)V', [movedSet]);
+  assert.ok(movedSet.$peer.setItems.includes('android_id'));
+  const publicKeys = { $peer: { setItems: [] } };
+  const privateKeys = { $peer: { setItems: [] } };
+  const publicMap = { $peer: { map: new Map() } };
+  g('getPublicSettings(Ljava/util/Set;Ljava/util/Set;Landroid/util/ArrayMap;)V', [publicKeys, privateKeys, publicMap]);
+  assert.ok(publicKeys.$peer.setItems.includes('screen_brightness'));
+  assert.equal(publicMap.$peer.map.get('screen_brightness'), '120');
+  assert.ok(privateKeys.$peer.setItems.includes('android_id'));
+
+  assert.equal(g('putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Z',
+    [null, 'global_test_a', 'v1', 'tag1']), true);
+  assert.equal(g('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;',
+    [null, 'global_test_a', 0]), 'v1');
+  assert.equal(g('putStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;I)Z',
+    [null, 'global_test_b', 'v2', 10]), true);
+  assert.equal(g('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;',
+    [null, 'global_test_b', 10]), 'v2');
+  assert.equal(g('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;',
+    [null, 'global_test_b', 0]), null);
+  assert.equal(g('putStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIZ)Z',
+    [null, 'global_test_c', 'v3', 'tag3', true, 10, true]), true);
+  assert.equal(g('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;',
+    [null, 'global_test_c', 10]), 'v3');
+  assert.equal(g('putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZ)Z',
+    [null, 'global_test_d', 'v4', 'tag4', true, 0]), true);
+  assert.equal(g('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;',
+    [null, 'global_test_d', 0]), 'v4');
+
+  g('resetToDefaults(Landroid/content/ContentResolver;Ljava/lang/String;)V', [null, 'tag1']);
+  assert.equal(g('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;',
+    [null, 'global_test_a', 0]), null);
+  assert.equal(g('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;',
+    [null, 'global_test_d', 0]), 'v4');
+  g('resetToDefaultsAsUser(Landroid/content/ContentResolver;Ljava/lang/String;II)V', [null, 'tag3', 0, 10]);
+  assert.equal(g('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;',
+    [null, 'global_test_c', 10]), null);
+  g('clearProviderForTest()V');
+  assert.equal(g('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;',
+    [null, 'global_test_d', 0]), null);
+
+  // Canvas 原生句柄、图层与裁剪
+  const CV = 'Landroid/graphics/Canvas;';
+  const canvas = vm.allocateRawObject(CV);
+  const backend = {
+    saved: 0,
+    restored: 0,
+    clips: [],
+    save() { this.saved++; },
+    restore() { this.restored++; },
+    clipRect(l, t, r, b) { this.clips.push([l, t, r, b]); },
+  };
+  const cc = (key, args = []) => call(CV, key, canvas, args);
+  cc('<init>(J)V', [42n]);
+  canvas.canvas = backend;
+  assert.equal(cc('getNativeCanvasWrapper()J'), 42n);
+  cc('setScreenDensity(I)V', [480]);
+  assert.equal(canvas.$screenDensity, 480);
+  assert.equal(cc('save()I'), 1);
+  assert.equal(cc('save(I)I', [1]), 2);
+  assert.equal(cc('saveUnclippedLayer(IIII)I', [0, 0, 100, 50]), 3);
+  cc('restoreUnclippedLayer(ILandroid/graphics/Paint;)V', [1, null]);
+  assert.equal(canvas.$saveDepth, 1);
+  assert.equal(cc('clipRectUnion(Landroid/graphics/Rect;)Z', [{ left: 1, top: 2, right: 3, bottom: 4 }]), true);
+  assert.deepEqual(backend.clips, [[1, 2, 3, 4]]);
+  assert.equal(cc('clipRegion(Landroid/graphics/Region;)Z', [{ $peer: { bounds: { left: 5, top: 6, right: 7, bottom: 8 } } }]), true);
+  assert.deepEqual(backend.clips[1], [5, 6, 7, 8]);
+  assert.equal(cc('clipRegion(Landroid/graphics/Region;Landroid/graphics/Region$Op;)Z',
+    [{ $peer: { bounds: { left: 9, top: 10, right: 11, bottom: 12 } } }, null]), true);
+  assert.deepEqual(backend.clips[2], [9, 10, 11, 12]);
+  cc('release()V');
+  assert.equal(canvas.canvas, null);
+  stat(CV, 'freeCaches()V');
+  stat(CV, 'freeTextLayoutCaches()V');
+  assert.ok(vm.__canvasCachesFreedAt > 0);
+  assert.ok(vm.__textLayoutCachesFreedAt > 0);
+
+  // AudioDeviceInfo
+  const AD = 'Landroid/media/AudioDeviceInfo;';
+  const device = {
+    type: 3,
+    productName: 'Headset',
+    address: 'addr',
+    internalType: 7,
+    channelIndexMasks: [1, 2],
+    encapsulationModes: [2, 3],
+    encapsulationMetadataTypes: [4],
+    audioProfiles: ['a'],
+    audioDescriptors: ['b'],
+  };
+  const adc = (key, args = []) => call(AD, key, device, args);
+  const port = adc('getPort()Landroid/media/AudioDevicePort;');
+  assert.equal(port.$peer.type, 3);
+  assert.equal(port.$peer.name, 'Headset');
+  assert.equal(adc('getInternalType()I'), 7);
+  assert.deepEqual(Array.from(adc('getChannelIndexMasks()[I').$data), [1, 2]);
+  assert.deepEqual(adc('getAudioProfiles()Ljava/util/List;').$peer.items, ['a']);
+  assert.deepEqual(adc('getAudioDescriptors()Ljava/util/List;').$peer.items, ['b']);
+  assert.deepEqual(Array.from(adc('getEncapsulationModes()[I').$data), [2, 3]);
+  assert.deepEqual(Array.from(adc('getEncapsulationMetadataTypes()[I').$data), [4]);
+  assert.throws(() => stat(AD, 'enforceValidAudioDeviceTypeOut(I)V', [99]));
+  assert.throws(() => stat(AD, 'enforceValidAudioDeviceTypeIn(I)V', [-1]));
+  stat(AD, 'enforceValidAudioDeviceTypeOut(I)V', [3]);
+  assert.equal(stat(AD, 'convertDeviceTypeToInternalDevice(I)I', [2]), 0x2);
+  assert.equal(stat(AD, 'convertDeviceTypeToInternalDevice(I)I', [3]), 0x4);
+  assert.equal(stat(AD, 'convertDeviceTypeToInternalDevice(I)I', [9]), 0x1000);
+  assert.equal(stat(AD, 'convertDeviceTypeToInternalInputDevice(I)I', [1]), 0x10);
+  assert.equal(stat(AD, 'convertInternalDeviceToDeviceType(I)I', [0x1000]), 8);
+  assert.equal(stat(AD, 'convertInternalDeviceToDeviceType(I)I', [0x10]), 1);
+  assert.equal(stat(AD, 'convertInternalDeviceToDeviceType(I)I', [0]), 0);
+}
+
 console.log('framework state OK');
