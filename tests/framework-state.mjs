@@ -5568,4 +5568,101 @@ assert.equal(cfg.locales, null);
   assert.equal(np3.srcName, 'six');
 }
 
+/* 71. LinkMovementMethod / LongSparseArray / Looper：链接导航、稀疏长整型表与主循环状态 */
+{
+  const LM = 'Landroid/text/method/LinkMovementMethod;';
+  const lm = {};
+  assert.equal(call(LM, 'canSelectArbitrarily()Z', lm), 1);
+  let clicked = null;
+  const spannable = {
+    $peer: {
+      spans: [
+        { span: { $peer: { url: 'u1', onClick: () => { clicked = 'u1'; } } }, start: 0, end: 3 },
+        { span: { $peer: { url: 'u2' } }, start: 5, end: 8 },
+      ],
+      linkSelection: -1,
+    },
+  };
+  call(LM, 'initialize(Landroid/widget/TextView;Landroid/text/Spannable;)V', lm, [null, spannable]);
+  assert.equal(spannable.$peer.linkSelection, -1);
+  assert.equal(call(LM, 'right(Landroid/widget/TextView;Landroid/text/Spannable;)Z', lm, [null, spannable]), 1);
+  assert.equal(spannable.$peer.linkSelection, 0);
+  assert.equal(spannable.$peer.selectionStart, 0);
+  assert.equal(call(LM, 'right(Landroid/widget/TextView;Landroid/text/Spannable;)Z', lm, [null, spannable]), 1);
+  assert.equal(spannable.$peer.linkSelection, 1);
+  assert.equal(spannable.$peer.selectionStart, 5);
+  call(LM, 'right(Landroid/widget/TextView;Landroid/text/Spannable;)Z', lm, [null, spannable]);
+  assert.equal(spannable.$peer.linkSelection, 1);
+  assert.equal(call(LM, 'left(Landroid/widget/TextView;Landroid/text/Spannable;)Z', lm, [null, spannable]), 1);
+  assert.equal(spannable.$peer.linkSelection, 0);
+  assert.equal(call(LM, 'up(Landroid/widget/TextView;Landroid/text/Spannable;)Z', lm, [null, spannable]), 0);
+  assert.equal(call(LM, 'down(Landroid/widget/TextView;Landroid/text/Spannable;)Z', lm, [null, spannable]), 0);
+  const enter = { $peer: { action: 0, repeatCount: 0 } };
+  assert.equal(call(LM, 'handleMovementKey(Landroid/widget/TextView;Landroid/text/Spannable;IILandroid/view/KeyEvent;)Z',
+    lm, [null, spannable, 66, 0, enter]), 1);
+  assert.equal(clicked, 'u1');
+  assert.equal(call(LM, 'handleMovementKey(Landroid/widget/TextView;Landroid/text/Spannable;IILandroid/view/KeyEvent;)Z',
+    lm, [null, spannable, 19, 0, enter]), 0);
+  assert.equal(call(LM, 'onTouchEvent(Landroid/widget/TextView;Landroid/text/Spannable;Landroid/view/MotionEvent;)Z',
+    lm, [null, spannable, { $peer: { action: 0 } }]), 1);
+  call(LM, 'onTakeFocus(Landroid/widget/TextView;Landroid/text/Spannable;I)V', lm, [null, spannable, 1]);
+  assert.equal(spannable.$peer.linkSelection, -1);
+
+  // LongSparseArray
+  const LSA = 'Landroid/util/LongSparseArray;';
+  const arr = { entries: new Map(), initialCapacity: 0 };
+  call(LSA, '<init>(I)V', arr, [4]);
+  assert.equal(arr.initialCapacity, 4);
+  call(LSA, 'put(JLjava/lang/Object;)V', arr, [1n, 'a']);
+  call(LSA, 'append(JLjava/lang/Object;)V', arr, [9n, 'z']);
+  call(LSA, 'put(JLjava/lang/Object;)V', arr, [2n, 'b']);
+  assert.equal(call(LSA, 'get(JLjava/lang/Object;)Ljava/lang/Object;', arr, [9n, null]), 'z');
+  assert.equal(call(LSA, 'get(JLjava/lang/Object;)Ljava/lang/Object;', arr, [5n, 'fallback']), 'fallback');
+  const clone = call(LSA, 'clone()Landroid/util/LongSparseArray;', arr);
+  assert.equal(clone.$peer.entries.size, 3);
+  clone.$peer.entries.set(1, 'changed');
+  assert.equal(arr.entries.get(1), 'a');
+  assert.equal(call(LSA, 'indexOfValue(Ljava/lang/Object;)I', arr, ['b']), 1);
+  assert.equal(call(LSA, 'indexOfValueByValue(Ljava/lang/Object;)I', arr, ['z']), 2);
+  call(LSA, 'setValueAt(ILjava/lang/Object;)V', arr, [0, 'A']);
+  assert.equal(call(LSA, 'valueAt(I)Ljava/lang/Object;', arr, [0]), 'A');
+  assert.equal(call(LSA, 'keyAt(I)J', arr, [0]), 1n);
+  call(LSA, 'removeIf(Lcom/android/internal/util/function/LongObjPredicate;)V', arr, [(key, value) => value === 'b']);
+  assert.equal(arr.entries.has(2), false);
+  call(LSA, 'removeAt(I)V', arr, [0]);
+  assert.equal(arr.entries.size, 1);
+  assert.equal(call(LSA, 'size()I', arr), 1);
+
+  // Looper
+  const LO = 'Landroid/os/Looper;';
+  vm.mainLooper = null;
+  vm.messageQueue = null;
+  stat(LO, 'prepareMainLooper()V');
+  const mainLooper = stat(LO, 'getMainLooper()Landroid/os/Looper;');
+  assert.equal(vm.mainLooper, mainLooper);
+  assert.equal(stat(LO, 'myQueue()Landroid/os/MessageQueue;'), mainLooper.$peer.queue);
+  const observer = { $peer: { kind: 'observer' } };
+  stat(LO, 'setObserver(Landroid/os/Looper$Observer;)V', [observer]);
+  assert.equal(vm.$looperObserver, observer);
+  const looper = { vm, queue: { tasks: new Set(['task']) } };
+  const printer = { $peer: { println: () => {} } };
+  call(LO, 'setMessageLogging(Landroid/util/Printer;)V', looper, [printer]);
+  assert.equal(looper.messageLogging, printer);
+  call(LO, 'setTraceTag(J)V', looper, [7n]);
+  assert.equal(looper.traceTag, 7);
+  call(LO, 'setSlowLogThresholdMs(JJ)V', looper, [10n, 20n]);
+  assert.equal(looper.slowDispatchThresholdMs, 10);
+  assert.equal(looper.slowDeliveryThresholdMs, 20);
+  const lines = [];
+  call(LO, 'dump(Landroid/util/Printer;Ljava/lang/String;)V', looper, [{ $peer: { println: (line) => lines.push(line) } }, '> ']);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /Looper\{queueSize=1/);
+  call(LO, 'dump(Landroid/util/Printer;Ljava/lang/String;Landroid/os/Handler;)V', looper, [{ $peer: { println: (line) => lines.push(line) } }, '', null]);
+  assert.equal(lines.length, 2);
+  const proto = { $peer: {} };
+  call(LO, 'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V', looper, [proto, 123n]);
+  assert.equal(looper.lastProtoToken, 123);
+  assert.equal(proto.$peer.written[0].fieldId, 123);
+}
+
 console.log('framework state OK');

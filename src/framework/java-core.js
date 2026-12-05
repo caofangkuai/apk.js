@@ -3186,9 +3186,110 @@ JAVA_CORE_CLASSES['Landroid/text/style/BackgroundColorSpan;'] = nativeDef('Landr
   },
 });
 
+/** 取出 Spannable 中可点击的 span（URLSpan/ClickableSpan 或带 url/onClick 的宿主 span）。 */
+function linkSpanEntries(spannable) {
+  const spans = spannable?.$peer?.spans ?? spannable?.spans ?? [];
+  return spans
+    .filter((entry) => {
+      const span = entry?.span ?? entry;
+      const descriptor = span?.$descriptor || span?.$peer?.descriptor || '';
+      return /URLSpan|ClickableSpan/.test(descriptor) || !!(span?.$peer?.url || span?.$peer?.onClick);
+    })
+    .sort((left, right) => (left.start | 0) - (right.start | 0));
+}
+
+/** 在可点击 span 之间移动选区，返回是否发生移动（对应 AOSP 的 Selection 更新）。 */
+function moveLinkSelection(spannable, delta) {
+  const entries = linkSpanEntries(spannable);
+  if (!entries.length) return false;
+  const peer = spannable?.$peer ?? spannable;
+  if (!peer || typeof peer !== 'object') return false;
+  const current = Number(peer.linkSelection ?? -1);
+  let next;
+  if (current < 0 || current >= entries.length) next = delta > 0 ? 0 : entries.length - 1;
+  else next = Math.max(0, Math.min(entries.length - 1, current + delta));
+  peer.linkSelection = next;
+  peer.selectionStart = entries[next].start | 0;
+  peer.selectionEnd = entries[next].end | 0;
+  return true;
+}
+
+/** 触发当前选中链接的点击回调。 */
+function clickSelectedLink(textview, spannable, vm) {
+  const entries = linkSpanEntries(spannable);
+  const peer = spannable?.$peer ?? spannable;
+  const index = Number(peer?.linkSelection ?? -1);
+  if (index < 0 || index >= entries.length) return false;
+  const span = entries[index].span ?? entries[index];
+  if (typeof span?.$peer?.onClick === 'function') {
+    span.$peer.onClick(textview);
+    return true;
+  }
+  try {
+    vm.invokeInterface(span, 'onClick', '(Landroid/view/View;)V', [textview ?? null]);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function keyEventNumbers(event) {
+  const peer = event?.$peer ?? event ?? {};
+  return { action: Number(peer.action ?? 0), repeatCount: Number(peer.repeatCount ?? 0) };
+}
+
 JAVA_CORE_CLASSES['Landroid/text/method/LinkMovementMethod;'] = nativeDef('Landroid/text/method/LinkMovementMethod;', {
   super: 'Ljava/lang/Object;',
   ctor: peerClass(function () {}, {}),
+  methods: {
+    'canSelectArbitrarily()Z': () => 1,
+    'initialize(Landroid/widget/TextView;Landroid/text/Spannable;)V': (_self, [_textview, spannable]) => {
+      const peer = spannable?.$peer ?? spannable;
+      if (peer && typeof peer === 'object') {
+        peer.linkSelection = -1;
+        peer.selectionStart = -1;
+        peer.selectionEnd = -1;
+      }
+    },
+    'onTakeFocus(Landroid/widget/TextView;Landroid/text/Spannable;I)V': (_self, [_textview, spannable]) => {
+      const peer = spannable?.$peer ?? spannable;
+      if (peer && typeof peer === 'object') {
+        peer.linkSelection = -1;
+        peer.selectionStart = -1;
+        peer.selectionEnd = -1;
+      }
+    },
+    'handleMovementKey(Landroid/widget/TextView;Landroid/text/Spannable;IILandroid/view/KeyEvent;)Z': (_self, [textview, spannable, keyCode, _metaState, event], vm) => {
+      const code = toInt(keyCode);
+      const movement = {
+        21: () => moveLinkSelection(spannable, -1),
+        22: () => moveLinkSelection(spannable, 1),
+        19: () => false,
+        20: () => false,
+      };
+      if (movement[code]) return movement[code]() ? 1 : 0;
+      if (code === 23 || code === 66 || code === 62) {
+        const { action, repeatCount } = keyEventNumbers(event);
+        if (action === 0 && repeatCount === 0 && clickSelectedLink(textview, spannable, vm)) return 1;
+      }
+      return 0;
+    },
+    'up(Landroid/widget/TextView;Landroid/text/Spannable;)Z': () => 0,
+    'down(Landroid/widget/TextView;Landroid/text/Spannable;)Z': () => 0,
+    'left(Landroid/widget/TextView;Landroid/text/Spannable;)Z': (_self, [_textview, spannable]) => (moveLinkSelection(spannable, -1) ? 1 : 0),
+    'right(Landroid/widget/TextView;Landroid/text/Spannable;)Z': (_self, [_textview, spannable]) => (moveLinkSelection(spannable, 1) ? 1 : 0),
+    'onTouchEvent(Landroid/widget/TextView;Landroid/text/Spannable;Landroid/view/MotionEvent;)Z': (_self, [textview, spannable, event], vm) => {
+      if (!linkSpanEntries(spannable).length) return 0;
+      const { action } = keyEventNumbers(event);
+      if (action === 0) {
+        const peer = spannable?.$peer ?? spannable;
+        if (Number(peer?.linkSelection ?? -1) < 0) moveLinkSelection(spannable, 1);
+        return 1;
+      }
+      if (action === 1) return clickSelectedLink(textview, spannable, vm) ? 1 : 0;
+      return 1;
+    },
+  },
   staticFields: new Map([['instance:Landroid/text/method/MovementMethod;', null]]),
   staticMethods: {
     'getInstance()Landroid/text/method/MovementMethod;': (_self, _args, vm) => {
@@ -5462,14 +5563,88 @@ JAVA_CORE_CLASSES['Landroid/util/SparseIntArray;'] = nativeDef('Landroid/util/Sp
   },
 });
 
+/** LongSparseArray 的升序键列表（插入顺序与 AOSP 的排序语义对齐）。 */
+function longSparseKeys(self) {
+  return Array.from(self.entries.keys()).sort((a, b) => a - b);
+}
+
+/** 按对象相等性查找：优先走 Java equals，退化时用严格相等。 */
+function longSparseValueEquals(vm, candidate, value) {
+  if (candidate === value) return true;
+  if (!candidate || !value) return false;
+  try {
+    return !!vm.invokeByName('equals', '(Ljava/lang/Object;)Z', candidate, [value]);
+  } catch (_) {
+    return false;
+  }
+}
+
 JAVA_CORE_CLASSES['Landroid/util/LongSparseArray;'] = nativeDef('Landroid/util/LongSparseArray;', {
   super: 'Ljava/lang/Object;',
   ctor: peerClass(function () {
     this.entries = new Map();
+    this.initialCapacity = 0;
   }, { entries: new Map() }),
   methods: {
+    '<init>(I)V': (self, [capacity]) => {
+      self.initialCapacity = toInt(capacity);
+    },
+    'clone()Landroid/util/LongSparseArray;': (self, _args, vm) => {
+      const copy = vm.allocateRawObject('Landroid/util/LongSparseArray;');
+      copy.$peer = {
+        entries: new Map(self.entries),
+        initialCapacity: self.initialCapacity | 0,
+      };
+      return copy;
+    },
     'put(JLjava/lang/Object;)V': (self, [key, value]) => {
       self.entries.set(Number(key), value);
+    },
+    'append(JLjava/lang/Object;)V': (self, [key, value]) => {
+      self.entries.set(Number(key), value);
+    },
+    'get(JLjava/lang/Object;)Ljava/lang/Object;': (self, [key, fallback]) => {
+      const numeric = Number(key);
+      return self.entries.has(numeric) ? self.entries.get(numeric) : (fallback ?? null);
+    },
+    'removeIf(Lcom/android/internal/util/function/LongObjPredicate;)V': (self, [predicate], vm) => {
+      for (const [key, value] of [...self.entries.entries()]) {
+        let matched = false;
+        if (typeof predicate === 'function') {
+          matched = !!predicate(key, value);
+        } else {
+          try {
+            matched = !!vm.invokeInterface(predicate, 'test', '(JLjava/lang/Object;)Z', [BigInt(key), value]);
+          } catch (_) {
+            matched = false;
+          }
+        }
+        if (matched) self.entries.delete(key);
+      }
+    },
+    'removeAt(I)V': (self, [index]) => {
+      const keys = longSparseKeys(self);
+      const at = toInt(index);
+      if (at >= 0 && at < keys.length) self.entries.delete(keys[at]);
+    },
+    'setValueAt(ILjava/lang/Object;)V': (self, [index, value]) => {
+      const keys = longSparseKeys(self);
+      const at = toInt(index);
+      if (at >= 0 && at < keys.length) self.entries.set(keys[at], value);
+    },
+    'indexOfValue(Ljava/lang/Object;)I': (self, [value]) => {
+      const keys = longSparseKeys(self);
+      for (let index = 0; index < keys.length; index += 1) {
+        if (self.entries.get(keys[index]) === value) return index;
+      }
+      return -1;
+    },
+    'indexOfValueByValue(Ljava/lang/Object;)I': (self, [value], vm) => {
+      const keys = longSparseKeys(self);
+      for (let index = 0; index < keys.length; index += 1) {
+        if (longSparseValueEquals(vm, self.entries.get(keys[index]), value)) return index;
+      }
+      return -1;
     },
     'get(J)Ljava/lang/Object;': (self, [key]) => {
       const v = self.entries.get(Number(key));

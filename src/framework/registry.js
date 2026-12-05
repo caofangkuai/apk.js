@@ -226,6 +226,31 @@ function systemClockObject(vm, kind) {
   return object;
 }
 
+/** 确保主线程 Looper 与消息队列存在（对应 Looper.prepareMainLooper）。 */
+function ensureMainLooper(vm) {
+  if (vm.mainLooper) return vm.mainLooper;
+  let queue = vm.messageQueue;
+  if (!queue) {
+    queue = vm.allocateRawObject('Landroid/os/MessageQueue;');
+    queue.$peer = { vm, tasks: new Set() };
+    vm.messageQueue = queue;
+  }
+  const looper = vm.allocateRawObject('Landroid/os/Looper;');
+  looper.$peer = { vm, queue };
+  vm.mainLooper = looper;
+  return looper;
+}
+
+/** 把 Looper 队列状态写入 Printer（对应 AOSP Looper.dump）。 */
+function writeLooperDump(self, printer, prefix) {
+  const target = printer?.$peer ?? printer;
+  const queue = self?.queue;
+  const size = queue?.tasks?.size ?? queue?.$peer?.tasks?.size ?? 0;
+  const label = prefix === null || prefix === undefined ? '' : jsString(prefix);
+  const text = `${label}Looper{queueSize=${size}, logging=${self?.messageLogging ? 'on' : 'off'}}`;
+  target?.println?.(text);
+}
+
 /** Trace 模块的进程级状态：开关、tag、同步/异步区间与计数器。 */
 function traceState(vm) {
   if (!vm.$trace) {
@@ -7224,10 +7249,30 @@ export function buildFrameworkDefinitions(vm) {
         'isMainThread()Z': () => true,
         'quit()V': (self) => self.quit?.(),
         'quitSafely()V': (self) => self.quit?.(),
+        'setMessageLogging(Landroid/util/Printer;)V': (self, [printer]) => { self.messageLogging = printer ?? null; },
+        'setTraceTag(J)V': (self, [tag]) => { self.traceTag = Number(tag); },
+        'setSlowLogThresholdMs(JJ)V': (self, [dispatch, delivery]) => {
+          self.slowDispatchThresholdMs = Number(dispatch);
+          self.slowDeliveryThresholdMs = Number(delivery);
+        },
+        'dump(Landroid/util/Printer;Ljava/lang/String;)V': (self, [printer, prefix]) => {
+          writeLooperDump(self, printer, prefix);
+        },
+        'dump(Landroid/util/Printer;Ljava/lang/String;Landroid/os/Handler;)V': (self, [printer, prefix]) => {
+          writeLooperDump(self, printer, prefix);
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V': (self, [proto, fieldId]) => {
+          self.lastProtoToken = Number(fieldId);
+          const peer = proto?.$peer ?? proto;
+          if (peer && typeof peer === 'object') (peer.written ||= []).push({ fieldId: Number(fieldId), looper: true });
+        },
       },
       staticMethods: {
         'getMainLooper()Landroid/os/Looper;': (_self, _args, vm) => vm.mainLooper,
         'myLooper()Landroid/os/Looper;': (_self, _args, vm) => vm.mainLooper,
+        'prepareMainLooper()V': (_self, _args, vm) => { ensureMainLooper(vm); },
+        'setObserver(Landroid/os/Looper$Observer;)V': (_self, [observer], vm) => { vm.$looperObserver = observer ?? null; },
+        'myQueue()Landroid/os/MessageQueue;': (_self, _args, vm) => vm.mainLooper?.queue ?? vm.messageQueue ?? null,
         'prepare()V': () => undefined,
         'loop()V': (_self, _args, vm) => {
           const depth = (vm.__loopDepth = (vm.__loopDepth || 0) + 1);
