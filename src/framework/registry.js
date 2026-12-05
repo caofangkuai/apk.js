@@ -2719,6 +2719,13 @@ function emptyJavaList(vm) {
   return list;
 }
 
+/** 生成 ArrayList/HashSet 宿主对象并填入给定元素。 */
+function cameraItemList(vm, descriptor, items) {
+  const list = vm.allocateRawObject(descriptor);
+  list.$peer = { items: items.slice() };
+  return list;
+}
+
 function javaListFrom(vm, items) {
   const list = vm.allocateRawObject('Ljava/util/ArrayList;');
   list.$peer = { items: [...items] };
@@ -19573,6 +19580,37 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           list.$peer = { items: CAMERA_KEY_NAMES.map((name) => cameraKey(name)) };
           return list;
         },
+        '<init>(Landroid/hardware/camera2/impl/CameraMetadataNative;)V': (self, [native]) => {
+          const peer = native?.$peer ?? native;
+          self.id = String(peer?.id ?? '0');
+          self.native = peer ?? null;
+        },
+        'getNativeCopy()Landroid/hardware/camera2/impl/CameraMetadataNative;': (self, _args, vm) => {
+          const copy = vm.allocateRawObject('Landroid/hardware/camera2/impl/CameraMetadataNative;');
+          copy.$peer = { id: self.id, copiedFrom: self.id };
+          return copy;
+        },
+        'getProtected(Landroid/hardware/camera2/CameraCharacteristics$Key;)Ljava/lang/Object;': (self, [key], vm) =>
+          cameraCharacteristicValue(vm, key, self),
+        'getKeyClass()Ljava/lang/Class;': (_self, _args, vm) => {
+          const klass = vm.allocateRawObject('Ljava/lang/Class;');
+          klass.$peer = { descriptor: 'Landroid/hardware/camera2/CameraCharacteristics$Key;' };
+          return klass;
+        },
+        'getKeysNeedingPermission()Ljava/util/List;': (_self, _args, vm) => cameraItemList(vm, 'Ljava/util/ArrayList;', []),
+        'getRecommendedStreamConfigurationMap(I)Landroid/hardware/camera2/params/RecommendedStreamConfigurationMap;': (self, [useCase], vm) => {
+          const map = vm.allocateRawObject('Landroid/hardware/camera2/params/RecommendedStreamConfigurationMap;');
+          map.$peer = { cameraId: self.id, useCase: useCase | 0 };
+          return map;
+        },
+        'getAvailableSessionKeys()Ljava/util/List;': (_self, _args, vm) =>
+          cameraItemList(vm, 'Ljava/util/ArrayList;', ['CONTROL_AF_AVAILABLE_MODES', 'SCALER_STREAM_CONFIGURATION_MAP'].map((name) => cameraKey(name))),
+        'getAvailablePhysicalCameraRequestKeys()Ljava/util/List;': (_self, _args, vm) => cameraItemList(vm, 'Ljava/util/ArrayList;', []),
+        'getAvailableCaptureRequestKeys()Ljava/util/List;': (_self, _args, vm) =>
+          cameraItemList(vm, 'Ljava/util/ArrayList;', CAMERA_KEY_NAMES.map((name) => cameraKey(name))),
+        'getAvailableCaptureResultKeys()Ljava/util/List;': (_self, _args, vm) =>
+          cameraItemList(vm, 'Ljava/util/ArrayList;', CAMERA_KEY_NAMES.map((name) => cameraKey(name))),
+        'getPhysicalCameraIds()Ljava/util/Set;': (_self, _args, vm) => cameraItemList(vm, 'Ljava/util/HashSet;', []),
       },
     })
   );
@@ -31856,9 +31894,49 @@ function settingsDefs() {
         writeUserSetting('location_providers_allowed', next.join(','), 0);
       },
     } : {};
+    const baseStatics = descriptor === 'Landroid/provider/Settings;' ? {
+      'setInSystemServer()V': (_self, _args, vm) => { vm.$settingsInSystemServer = true; },
+      'isInSystemServer()Z': (_self, _args, vm) => (vm.$settingsInSystemServer === true ? 1 : 0),
+      'canDrawOverlays(Landroid/content/Context;)Z': () => 1,
+      'isCallingPackageAllowedToWriteSettings(Landroid/content/Context;ILjava/lang/String;Z)Z': (_self, [_context, _uid, _pkg, _logging], vm) => {
+        vm.$lastWriteSettingsCheck = { allowed: true };
+        return 1;
+      },
+      'checkAndNoteWriteSettingsOperation(Landroid/content/Context;ILjava/lang/String;Z)Z': (_self, [context, uid, pkg, logging], vm) => {
+        vm.$lastWriteSettingsCheck = { uid: uid | 0, pkg: jsString(pkg), logging: !!logging };
+        return 1;
+      },
+      'checkAndNoteWriteSettingsOperation(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Z)Z': (_self, [_context, uid, pkg, _callingPkg, logging], vm) => {
+        vm.$lastWriteSettingsCheck = { uid: uid | 0, pkg: jsString(pkg), logging: !!logging };
+        return 1;
+      },
+      'isCallingPackageAllowedToDrawOverlays(Landroid/content/Context;ILjava/lang/String;Z)Z': (_self, [_context, _uid, _pkg, _logging], vm) => {
+        vm.$lastDrawOverlaysCheck = { allowed: true };
+        return 1;
+      },
+      'checkAndNoteDrawOverlaysOperation(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Z)Z': (_self, [_context, uid, pkg, _callingPkg, logging], vm) => {
+        vm.$lastDrawOverlaysCheck = { uid: uid | 0, pkg: jsString(pkg), logging: !!logging };
+        return 1;
+      },
+      'isCallingPackageAllowedToPerformAppOpsProtectedOperation(Landroid/content/Context;ILjava/lang/String;ZI[Ljava/lang/String;Z)Z': (_self, [_context, _uid, _pkg, _default, _ops, _logging], vm) => {
+        vm.$lastAppOpsCheck = { allowed: true };
+        return 1;
+      },
+      'isCallingPackageAllowedToPerformAppOpsProtectedOperation(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;ZI[Ljava/lang/String;Z)Z': (_self, [_context, uid, pkg, _callingPkg, _default, _ops, _logging], vm) => {
+        vm.$lastAppOpsCheck = { uid: uid | 0, pkg: jsString(pkg), allowed: true };
+        return 1;
+      },
+      'getPackageNameForUid(Landroid/content/Context;I)Ljava/lang/String;': (_self, [_context, uid], vm) => {
+        const key = uid | 0;
+        if (vm.$uidPackages instanceof Map && vm.$uidPackages.has(key)) return vm.$uidPackages.get(key);
+        if (key === 1000) return 'android';
+        if (key === (PROCESS_SELF_UID | 0)) return vm.packageName ?? null;
+        return null;
+      },
+    } : {};
     return nativeDef(descriptor, {
       super: 'Ljava/lang/Object;',
-      staticMethods: { ...globalStatics, ...secureStatics },
+      staticMethods: { ...baseStatics, ...globalStatics, ...secureStatics },
       staticFields: new Map([
         ['ACTION_ACCESSIBILITY_SETTINGS:Ljava/lang/String;', 'android.settings.ACCESSIBILITY_SETTINGS'],
         ['ACTION_SETTINGS:Ljava/lang/String;', 'android.settings.SETTINGS'],

@@ -12412,7 +12412,45 @@ const PVH_METHODS = {
     keyframes: self.keyframes ? self.keyframes.slice() : null,
   }),
   'toString()Ljava/lang/String;': (self) => `PropertyValuesHolder: ${self.propertyName ?? ''}`,
+  'setKeyframes([Landroid/animation/Keyframe;)V': (self, [frames]) => {
+    const list = readKeyframeArray(frames);
+    self.keyframes = list;
+    self.values = list.map((frame) => frame?.$peer?.value ?? null);
+    const type = list.find((frame) => frame?.$peer?.valueType)?.$peer?.valueType;
+    if (type) self.valueType = type;
+  },
+  'getPropertyValues(Landroid/animation/PropertyValuesHolder$PropertyValues;)V': (self, [target]) => {
+    if (!target) return;
+    const peer = target.$peer ?? target;
+    peer.propertyName = self.propertyName ?? peer.propertyName ?? null;
+    peer.property = self.property ?? peer.property ?? null;
+    peer.valueType = self.valueType;
+    peer.values = (self.values || []).slice();
+    peer.keyframes = self.keyframes ? self.keyframes.slice() : null;
+  },
 };
+
+/** 把 Path 命令展开成可插值的点序列（用于 ofMulti* / ofObject(Path)）。 */
+function animationPathPoints(path) {
+  const peer = path?.$peer ?? path;
+  const points = [];
+  let x = 0;
+  let y = 0;
+  for (const command of peer?.commands || []) {
+    switch (command.type) {
+      case 'moveTo': x = command.x; y = command.y; break;
+      case 'rMoveTo': x += command.dx; y += command.dy; break;
+      case 'lineTo': x = command.x; y = command.y; points.push([x, y]); break;
+      case 'rLineTo': x += command.dx; y += command.dy; points.push([x, y]); break;
+      case 'quadTo': x = command.x2; y = command.y2; points.push([x, y]); break;
+      case 'rQuadTo': x += command.dx2; y += command.dy2; points.push([x, y]); break;
+      case 'cubicTo': x = command.x3; y = command.y3; points.push([x, y]); break;
+      case 'rCubicTo': x += command.dx3; y += command.dy3; points.push([x, y]); break;
+      default: break;
+    }
+  }
+  return points;
+}
 
 function readKeyframeArray(array) {
   return Array.from(array?.$data || []).filter(Boolean);
@@ -12449,6 +12487,36 @@ JAVA_CORE_CLASSES['Landroid/animation/PropertyValuesHolder;'] = nativeDef('Landr
       const groups = (values?.$data || []).map((entry) => readAnimationInts(entry));
       return createAnimationHolder(vm, { propertyName: jsString(name), valueType: 'multiInt', values: groups });
     },
+    'ofMultiInt(Ljava/lang/String;Landroid/graphics/Path;)Landroid/animation/PropertyValuesHolder;': (_self, [name, path], vm) => {
+      const groups = animationPathPoints(path).map((point) => point.map((value) => Math.round(value)));
+      return createAnimationHolder(vm, { propertyName: jsString(name), valueType: 'multiInt', values: groups, path });
+    },
+    'ofMultiInt(Ljava/lang/String;Landroid/animation/TypeConverter;Landroid/animation/TypeEvaluator;[Ljava/lang/Object;)Landroid/animation/PropertyValuesHolder;': (_self, [name, converter, evaluator, values], vm) =>
+      createAnimationHolder(vm, { propertyName: jsString(name), valueType: 'multiInt', converter, evaluator, values: readAnimationObjects(values) }),
+    'ofMultiInt(Ljava/lang/String;Landroid/animation/TypeConverter;Landroid/animation/TypeEvaluator;[Landroid/animation/Keyframe;)Landroid/animation/PropertyValuesHolder;': (_self, [name, converter, evaluator, frames], vm) => {
+      const list = readKeyframeArray(frames);
+      return createAnimationHolder(vm, { propertyName: jsString(name), valueType: 'multiInt', converter, evaluator, keyframes: list, values: list.map((frame) => frame?.$peer?.value ?? null) });
+    },
+    'ofMultiFloat(Ljava/lang/String;Landroid/graphics/Path;)Landroid/animation/PropertyValuesHolder;': (_self, [name, path], vm) => {
+      const groups = animationPathPoints(path);
+      return createAnimationHolder(vm, { propertyName: jsString(name), valueType: 'multiFloat', values: groups, path });
+    },
+    'ofMultiFloat(Ljava/lang/String;Landroid/animation/TypeConverter;Landroid/animation/TypeEvaluator;[Ljava/lang/Object;)Landroid/animation/PropertyValuesHolder;': (_self, [name, converter, evaluator, values], vm) =>
+      createAnimationHolder(vm, { propertyName: jsString(name), valueType: 'multiFloat', converter, evaluator, values: readAnimationObjects(values) }),
+    'ofMultiFloat(Ljava/lang/String;Landroid/animation/TypeConverter;Landroid/animation/TypeEvaluator;[Landroid/animation/Keyframe;)Landroid/animation/PropertyValuesHolder;': (_self, [name, converter, evaluator, frames], vm) => {
+      const list = readKeyframeArray(frames);
+      return createAnimationHolder(vm, { propertyName: jsString(name), valueType: 'multiFloat', converter, evaluator, keyframes: list, values: list.map((frame) => frame?.$peer?.value ?? null) });
+    },
+    'ofObject(Ljava/lang/String;Landroid/animation/TypeConverter;Landroid/graphics/Path;)Landroid/animation/PropertyValuesHolder;': (_self, [name, converter, path], vm) => {
+      const values = animationPathPoints(path).map((point) => point.slice());
+      return createAnimationHolder(vm, { propertyName: jsString(name), valueType: 'object', converter, values, path });
+    },
+    'ofObject(Landroid/util/Property;Landroid/animation/TypeConverter;Landroid/graphics/Path;)Landroid/animation/PropertyValuesHolder;': (_self, [property, converter, path], vm) => {
+      const values = animationPathPoints(path).map((point) => point.slice());
+      return createAnimationHolder(vm, { property, valueType: 'object', converter, values, path });
+    },
+    'ofObject(Landroid/util/Property;Landroid/animation/TypeConverter;Landroid/animation/TypeEvaluator;[Ljava/lang/Object;)Landroid/animation/PropertyValuesHolder;': (_self, [property, converter, evaluator, values], vm) =>
+      createAnimationHolder(vm, { property, valueType: 'object', converter, evaluator, values: readAnimationObjects(values) }),
   },
 });
 

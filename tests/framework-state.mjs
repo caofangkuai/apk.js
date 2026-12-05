@@ -5307,4 +5307,94 @@ assert.equal(cfg.locales, null);
   assert.equal(cmc('allowFileSchemeCookiesImpl()Z'), 0);
 }
 
+/* 68. PropertyValuesHolder / CameraCharacteristics / Settings：路径动画、相机元数据与系统服务器判定 */
+{
+  const PVH = 'Landroid/animation/PropertyValuesHolder;';
+  const KF = 'Landroid/animation/Keyframe;';
+  const path = { $peer: { commands: [
+    { type: 'moveTo', x: 0, y: 0 },
+    { type: 'lineTo', x: 2, y: 4 },
+    { type: 'lineTo', x: 6, y: 8 },
+  ] } };
+  const multiInt = stat(PVH, 'ofMultiInt(Ljava/lang/String;Landroid/graphics/Path;)Landroid/animation/PropertyValuesHolder;', ['p', path]);
+  assert.deepEqual(multiInt.$peer.values, [[2, 4], [6, 8]]);
+  assert.equal(multiInt.$peer.valueType, 'multiInt');
+  const multiFloat = stat(PVH, 'ofMultiFloat(Ljava/lang/String;Landroid/graphics/Path;)Landroid/animation/PropertyValuesHolder;', ['p', path]);
+  assert.deepEqual(multiFloat.$peer.values, [[2, 4], [6, 8]]);
+  assert.equal(multiFloat.$peer.valueType, 'multiFloat');
+  const objectPath = stat(PVH, 'ofObject(Ljava/lang/String;Landroid/animation/TypeConverter;Landroid/graphics/Path;)Landroid/animation/PropertyValuesHolder;', ['p', null, path]);
+  assert.equal(objectPath.$peer.values.length, 2);
+  assert.equal(objectPath.$peer.path, path);
+  const propertyPath = stat(PVH, 'ofObject(Landroid/util/Property;Landroid/animation/TypeConverter;Landroid/graphics/Path;)Landroid/animation/PropertyValuesHolder;',
+    [{ $peer: { name: 'x' } }, null, path]);
+  assert.equal(propertyPath.$peer.values.length, 2);
+  const objects = vm.newArray('[Ljava/lang/Object;', 2, [1, 2]);
+  const multiIntObjects = stat(PVH, 'ofMultiInt(Ljava/lang/String;Landroid/animation/TypeConverter;Landroid/animation/TypeEvaluator;[Ljava/lang/Object;)Landroid/animation/PropertyValuesHolder;',
+    ['p', null, null, objects]);
+  assert.deepEqual(multiIntObjects.$peer.values, [1, 2]);
+  const k1 = stat(KF, 'ofFloat(FF)Landroid/animation/Keyframe;', [0, 1]);
+  const k2 = stat(KF, 'ofFloat(FF)Landroid/animation/Keyframe;', [1, 2]);
+  const frameArray = vm.newArray('[Landroid/animation/Keyframe;', 2, [k1, k2]);
+  const multiFloatFrames = stat(PVH, 'ofMultiFloat(Ljava/lang/String;Landroid/animation/TypeConverter;Landroid/animation/TypeEvaluator;[Landroid/animation/Keyframe;)Landroid/animation/PropertyValuesHolder;',
+    ['p', null, null, frameArray]);
+  assert.equal(multiFloatFrames.$peer.keyframes.length, 2);
+  assert.deepEqual(multiFloatFrames.$peer.values, [1, 2]);
+  const multiIntFrames = stat(PVH, 'ofMultiInt(Ljava/lang/String;Landroid/animation/TypeConverter;Landroid/animation/TypeEvaluator;[Landroid/animation/Keyframe;)Landroid/animation/PropertyValuesHolder;',
+    ['p', null, null, frameArray]);
+  assert.equal(multiIntFrames.$peer.keyframes.length, 2);
+  const objectProperty = stat(PVH, 'ofObject(Landroid/util/Property;Landroid/animation/TypeConverter;Landroid/animation/TypeEvaluator;[Ljava/lang/Object;)Landroid/animation/PropertyValuesHolder;',
+    [{ $peer: { name: 'x' } }, null, null, objects]);
+  assert.deepEqual(objectProperty.$peer.values, [1, 2]);
+  const holder = vm.allocateRawObject(PVH);
+  holder.$peer = { values: [], valueType: 'float', propertyName: 'alpha', vm };
+  peerCall(PVH, 'setKeyframes([Landroid/animation/Keyframe;)V', holder, [frameArray]);
+  assert.equal(holder.$peer.keyframes.length, 2);
+  assert.deepEqual(holder.$peer.values, [1, 2]);
+  const pvTarget = { $peer: {} };
+  peerCall(PVH, 'getPropertyValues(Landroid/animation/PropertyValuesHolder$PropertyValues;)V', holder, [pvTarget]);
+  assert.equal(pvTarget.$peer.propertyName, 'alpha');
+  assert.deepEqual(pvTarget.$peer.values, [1, 2]);
+
+  // CameraCharacteristics
+  const CC = 'Landroid/hardware/camera2/CameraCharacteristics;';
+  const cc = { id: '5', facing: 0 };
+  call(CC, '<init>(Landroid/hardware/camera2/impl/CameraMetadataNative;)V', cc, [{ $peer: { id: '7' } }]);
+  assert.equal(cc.id, '7');
+  assert.equal(peerCall(CC, 'getNativeCopy()Landroid/hardware/camera2/impl/CameraMetadataNative;', cc).$peer.copiedFrom, '7');
+  const lensKey = defOf(CC).staticFields.get('LENS_FACING:Landroid/hardware/camera2/CameraCharacteristics$Key;');
+  assert.equal(peerCall(CC, 'getProtected(Landroid/hardware/camera2/CameraCharacteristics$Key;)Ljava/lang/Object;', cc, [lensKey]).$peer.value, 1);
+  assert.equal(peerCall(CC, 'getKeyClass()Ljava/lang/Class;', cc).$peer.descriptor, 'Landroid/hardware/camera2/CameraCharacteristics$Key;');
+  assert.equal(peerCall(CC, 'getKeysNeedingPermission()Ljava/util/List;', cc).$peer.items.length, 0);
+  assert.equal(peerCall(CC, 'getRecommendedStreamConfigurationMap(I)Landroid/hardware/camera2/params/RecommendedStreamConfigurationMap;', cc, [2]).$peer.useCase, 2);
+  assert.equal(peerCall(CC, 'getAvailableSessionKeys()Ljava/util/List;', cc).$peer.items.length, 2);
+  assert.equal(peerCall(CC, 'getAvailablePhysicalCameraRequestKeys()Ljava/util/List;', cc).$peer.items.length, 0);
+  assert.equal(peerCall(CC, 'getAvailableCaptureRequestKeys()Ljava/util/List;', cc).$peer.items.length, 15);
+  assert.equal(peerCall(CC, 'getAvailableCaptureResultKeys()Ljava/util/List;', cc).$peer.items.length, 15);
+  assert.equal(peerCall(CC, 'getPhysicalCameraIds()Ljava/util/Set;', cc).$peer.items.length, 0);
+
+  // Settings 基类
+  const ST = 'Landroid/provider/Settings;';
+  assert.equal(stat(ST, 'isInSystemServer()Z'), 0);
+  stat(ST, 'setInSystemServer()V');
+  assert.equal(stat(ST, 'isInSystemServer()Z'), 1);
+  assert.equal(stat(ST, 'canDrawOverlays(Landroid/content/Context;)Z', [null]), 1);
+  assert.equal(stat(ST, 'isCallingPackageAllowedToWriteSettings(Landroid/content/Context;ILjava/lang/String;Z)Z', [null, 1000, 'pkg', true]), 1);
+  assert.equal(stat(ST, 'checkAndNoteWriteSettingsOperation(Landroid/content/Context;ILjava/lang/String;Z)Z', [null, 1000, 'pkg', true]), 1);
+  assert.deepEqual(vm.$lastWriteSettingsCheck, { uid: 1000, pkg: 'pkg', logging: true });
+  stat(ST, 'checkAndNoteWriteSettingsOperation(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Z)Z', [null, 1001, 'other', 'caller', false]);
+  assert.deepEqual(vm.$lastWriteSettingsCheck, { uid: 1001, pkg: 'other', logging: false });
+  assert.equal(stat(ST, 'isCallingPackageAllowedToDrawOverlays(Landroid/content/Context;ILjava/lang/String;Z)Z', [null, 1000, 'pkg', true]), 1);
+  stat(ST, 'checkAndNoteDrawOverlaysOperation(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Z)Z', [null, 1002, 'draw', 'caller', true]);
+  assert.deepEqual(vm.$lastDrawOverlaysCheck, { uid: 1002, pkg: 'draw', logging: true });
+  assert.equal(stat(ST, 'isCallingPackageAllowedToPerformAppOpsProtectedOperation(Landroid/content/Context;ILjava/lang/String;ZI[Ljava/lang/String;Z)Z',
+    [null, 1000, 'pkg', false, intArray([]), true]), 1);
+  const ops = vm.newArray('[Ljava/lang/String;', 1, ['OP_CAMERA']);
+  assert.equal(stat(ST, 'isCallingPackageAllowedToPerformAppOpsProtectedOperation(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;ZI[Ljava/lang/String;Z)Z',
+    [null, 1003, 'ops', 'caller', false, ops, true]), 1);
+  assert.deepEqual(vm.$lastAppOpsCheck, { uid: 1003, pkg: 'ops', allowed: true });
+  assert.equal(stat(ST, 'getPackageNameForUid(Landroid/content/Context;I)Ljava/lang/String;', [null, 1000]), 'android');
+  vm.$uidPackages = new Map([[10777, 'com.example.uid']]);
+  assert.equal(stat(ST, 'getPackageNameForUid(Landroid/content/Context;I)Ljava/lang/String;', [null, 10777]), 'com.example.uid');
+}
+
 console.log('framework state OK');

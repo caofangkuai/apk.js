@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第六十六轮 SystemClock/Log/CookieManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources、`ea05419` UsbManager、`34089cf` SignalStrength、`80d5041` TextUtils、`4f40b9c` Settings$System、`e9f06b9` PopupWindow、`0d4b68e` Settings$Secure、`8ed8093` Configuration、`9efd568` ViewConfiguration、`2e654fb` ViewGroup、`793cc92` DownloadManager、`6fd0f25` CameraManager、`df7f910` SensorManager、`ce68af6` Rect、`5533e16` WindowManager、`2591e49` Typeface、`a21beb7` WebSettings/Sensor、`7628bc3` Bundle/ColorStateList、`38f5da4` Handler/VibrationEffect、`8575c7c` Camera/MediaStore/OverScroller、`6f71975` Theme/Xml、`09f899a` Settings$Global/Canvas/AudioDeviceInfo、`2ec174d` SystemClock/Log/CookieManager；本轮 SystemClock/Log/CookieManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 484 个类 / 12406 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11982/12748，缺失 766（`--json=/tmp/sdk25.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：`SystemClock`、`Log`、`CookieManager` 及此前批次均已 0 缺失。按最新缺口排序，下一批最大缺口是 `android.animation/PropertyValuesHolder`（11）、`android.hardware.camera2/CameraCharacteristics`（11）、`android.provider/Settings`（11）、`android.animation/ValueAnimator`（10）、`android.view/InputDevice`（10）。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第六十七轮 PropertyValuesHolder/CameraCharacteristics/Settings 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources、`ea05419` UsbManager、`34089cf` SignalStrength、`80d5041` TextUtils、`4f40b9c` Settings$System、`e9f06b9` PopupWindow、`0d4b68e` Settings$Secure、`8ed8093` Configuration、`9efd568` ViewConfiguration、`2e654fb` ViewGroup、`793cc92` DownloadManager、`6fd0f25` CameraManager、`df7f910` SensorManager、`ce68af6` Rect、`5533e16` WindowManager、`2591e49` Typeface、`a21beb7` WebSettings/Sensor、`7628bc3` Bundle/ColorStateList、`38f5da4` Handler/VibrationEffect、`8575c7c` Camera/MediaStore/OverScroller、`6f71975` Theme/Xml、`09f899a` Settings$Global/Canvas/AudioDeviceInfo、`2ec174d` SystemClock/Log/CookieManager；本轮 PropertyValuesHolder/CameraCharacteristics/Settings 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 484 个类 / 12439 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 12015/12748，缺失 733（`--json=/tmp/sdk25.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：`PropertyValuesHolder`、`CameraCharacteristics`、`Settings` 及此前批次均已 0 缺失。按最新缺口排序，下一批最大缺口是 `android.animation/ValueAnimator`（10）、`android.view/InputDevice`（10）、`android.os/Trace`（10）、`android.widget/AutoCompleteTextView`（10）、`android.widget/TimePicker`（10）。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=3000` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,22 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-05 第六十七轮：PropertyValuesHolder/CameraCharacteristics/Settings 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.animation.PropertyValuesHolder`（11）、`android.hardware.camera2.CameraCharacteristics`（11）、`android.provider.Settings`（11），均已 0 缺失：
+
+1. **PVH 路径动画**：`ofMultiInt`/`ofMultiFloat` 的 Path 重载按命令序列展开点并生成多值组；`ofObject` 的两个 Path 重载生成点数组。
+2. **PVH 转换器重载**：多值与对象版本的 `(TypeConverter,TypeEvaluator,Object[])`、`(...,Keyframe[])` 全部落地，保存 converter/evaluator/values/keyframes。
+3. **PVH 实例**：`setKeyframes` 同步 values 与 valueType；`getPropertyValues` 把名称/属性/值写入目标 PropertyValues。
+4. **CameraCharacteristics 构造**：`<init>(CameraMetadataNative)` 读取 id 与原生元数据；`getNativeCopy` 复制同一 id；`getProtected` 复用真实特征值。
+5. **CameraCharacteristics 查询**：`getKeyClass`、`getKeysNeedingPermission`、`getRecommendedStreamConfigurationMap` 返回真实对象。
+6. **CameraCharacteristics 键集**：`getAvailableSessionKeys` 返回 2 个会话键，capture request/result 返回完整 15 键，physical 请求键与物理相机 id 为空。
+7. **Settings 系统服务器**：`setInSystemServer`/`isInSystemServer` 维护真实标志；`canDrawOverlays` 返回宿主授权结果。
+8. **Settings 权限检查**：写入/悬浮窗/AppOps 的 isAllowed 与 checkAndNote 共 7 个重载返回授权并记录 uid/pkg/logging；`getPackageNameForUid` 支持 `$uidPackages` 映射、android 与当前包名。
+9. **回归**：`tests/framework-state.mjs` 新增第 68 段，覆盖 PVH 全部新重载与路径展开、相机元数据查询、Settings 权限与会话状态。
+10. **全流程**：`docs:coverage`（484 类 / 12439 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+11. **覆盖率**：`check-sdk` 缺失 766 → 733（三个类 0 缺失），方法覆盖 11982/12748 → 12015/12748。
 
 ### 本轮已完成（2026-12-05 第六十六轮：SystemClock/Log/CookieManager 隐藏 API）
 
