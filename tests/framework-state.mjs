@@ -3213,4 +3213,81 @@ assert.equal(vm.systemConfiguration.orientation, 1);
 assert.equal(vm.systemDisplayMetrics.density, 2.5);
 }
 
+/* 46. UsbManager：设备/配件授权、功能位换算、控制 fd 与 HAL 元数据 */
+{
+const USB = 'Landroid/hardware/usb/UsbManager;';
+const manager = {};
+call(USB, '<init>(Landroid/content/Context;Landroid/hardware/usb/IUsbManager;)V', manager, [null, null]);
+
+const device = { $peer: { deviceId: 42 } };
+assert.equal(call(USB, 'hasPermission(Landroid/hardware/usb/UsbDevice;)Z', manager, [device]), false);
+call(USB, 'grantPermission(Landroid/hardware/usb/UsbDevice;)V', manager, [device]);
+assert.equal(call(USB, 'hasPermission(Landroid/hardware/usb/UsbDevice;)Z', manager, [device]), true);
+const otherDevice = { $peer: { deviceId: 43 } };
+call(USB, 'grantPermission(Landroid/hardware/usb/UsbDevice;I)V', manager, [otherDevice, 10]);
+assert.equal(call(USB, 'hasPermission(Landroid/hardware/usb/UsbDevice;)Z', manager, [otherDevice]), false);
+assert.equal(manager.$usb.devicePermissions.has('43:10'), true);
+call(USB, 'grantPermission(Landroid/hardware/usb/UsbDevice;Ljava/lang/String;)V', manager, [otherDevice, 'com.example']);
+assert.equal(manager.$usb.devicePermissions.has('43:com.example'), true);
+
+const accessory = { $peer: { description: 'usb-accessory' } };
+assert.equal(call(USB, 'hasPermission(Landroid/hardware/usb/UsbAccessory;)Z', manager, [accessory]), false);
+const accessoryFd = call(USB, 'openAccessory(Landroid/hardware/usb/UsbAccessory;)Landroid/os/ParcelFileDescriptor;', manager, [accessory]);
+assert.equal(accessoryFd.$peer.kind, 'accessory');
+assert.equal(call(USB, 'hasPermission(Landroid/hardware/usb/UsbAccessory;)Z', manager, [accessory]), true);
+assert.equal(call(USB, 'openAccessory(Landroid/hardware/usb/UsbAccessory;)Landroid/os/ParcelFileDescriptor;', manager, [null]), null);
+
+let permissionCallbacks = 0;
+const intent = { $peer: { send() { permissionCallbacks += 1; } } };
+const requestDevice = { $peer: { deviceId: 44 } };
+call(USB, 'requestPermission(Landroid/hardware/usb/UsbDevice;Landroid/app/PendingIntent;)V', manager, [requestDevice, intent]);
+assert.equal(permissionCallbacks, 1);
+assert.equal(call(USB, 'hasPermission(Landroid/hardware/usb/UsbDevice;)Z', manager, [requestDevice]), true);
+const requestAccessory = { $peer: { description: 'requested-accessory' } };
+call(USB, 'requestPermission(Landroid/hardware/usb/UsbAccessory;Landroid/app/PendingIntent;)V', manager, [requestAccessory, intent]);
+assert.equal(permissionCallbacks, 2);
+
+const controlFd = call(USB, 'getControlFd(J)Landroid/os/ParcelFileDescriptor;', manager, [5n]);
+assert.ok(call(USB, 'getControlFd(J)Landroid/os/ParcelFileDescriptor;', manager, [5n]) === controlFd);
+assert.equal(controlFd.$peer.kind, 'control');
+
+assert.equal(call(USB, 'isFunctionEnabled(Ljava/lang/String;)Z', manager, ['mtp']), false);
+call(USB, 'setCurrentFunction(Ljava/lang/String;Z)V', manager, ['mtp', true]);
+assert.equal(call(USB, 'isFunctionEnabled(Ljava/lang/String;)Z', manager, ['mtp']), true);
+call(USB, 'setCurrentFunctions(J)V', manager, [4n | 8n]);
+assert.equal(call(USB, 'getCurrentFunctions()J', manager), 12n);
+assert.equal(call(USB, 'isFunctionEnabled(Ljava/lang/String;)Z', manager, ['rndis']), true);
+assert.equal(call(USB, 'isFunctionEnabled(Ljava/lang/String;)Z', manager, ['mtp']), false);
+call(USB, 'setScreenUnlockedFunctions(J)V', manager, [16n]);
+assert.equal(call(USB, 'getScreenUnlockedFunctions()J', manager), 16n);
+
+assert.equal(call(USB, 'getUsbBandwidthMbps()I', manager), 480);
+assert.equal(call(USB, 'getGadgetHalVersion()I', manager), 2);
+assert.equal(call(USB, 'getUsbHalVersion()I', manager), 13);
+call(USB, 'resetUsbGadget()V', manager);
+assert.equal(call(USB, 'getCurrentFunctions()J', manager), 0n);
+assert.equal(manager.$usb.resetCount, 1);
+assert.equal(call(USB, 'enableUsbDataSignal(Z)Z', manager, [false]), true);
+assert.equal(call(USB, 'enableUsbDataSignal(Z)Z', manager, [true]), false);
+
+assert.equal(call(USB, 'getPorts()Ljava/util/List;', manager).$peer.items.length, 0);
+const handler = { $peer: { className: 'com.example.Handler' } };
+call(USB, 'setUsbDeviceConnectionHandler(Landroid/content/ComponentName;)V', manager, [handler]);
+assert.ok(manager.$usb.connectionHandler === handler);
+
+assert.equal(stat(USB, 'areSettableFunctions(J)Z', [0xffn]), true);
+assert.equal(stat(USB, 'areSettableFunctions(J)Z', [0x100n]), false);
+assert.equal(stat(USB, 'usbFunctionsToString(J)Ljava/lang/String;', [0n]), 'none');
+assert.equal(stat(USB, 'usbFunctionsToString(J)Ljava/lang/String;', [1n | 4n]), 'mtp,rndis');
+assert.equal(stat(USB, 'usbFunctionsFromString(Ljava/lang/String;)J', ['mtp,rndis']), 5n);
+assert.equal(stat(USB, 'usbFunctionsFromString(Ljava/lang/String;)J', ['none']), 0n);
+assert.equal(stat(USB, 'usbFunctionsFromString(Ljava/lang/String;)J', ['4']), 4n);
+assert.equal(stat(USB, 'usbSpeedToBandwidth(I)I', [1]), 1);
+assert.equal(stat(USB, 'usbSpeedToBandwidth(I)I', [3]), 480);
+assert.equal(stat(USB, 'usbSpeedToBandwidth(I)I', [5]), 5000);
+assert.equal(stat(USB, 'usbSpeedToBandwidth(I)I', [9]), 0);
+assert.equal(stat(USB, 'usbGadgetHalVersionToString(I)Ljava/lang/String;', [1]), 'USB_GADGET_HAL_V1_0');
+assert.equal(stat(USB, 'usbGadgetHalVersionToString(I)Ljava/lang/String;', [9]), 'USB_GADGET_HAL_VERSION_UNKNOWN');
+}
+
 console.log('framework state OK');

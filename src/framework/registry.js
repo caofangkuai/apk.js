@@ -22564,6 +22564,46 @@ function vmShowChild(self, index) {
     })
   );
 
+/** UsbManager 宿主状态：设备/配件授权、功能位、HAL 版本与端口。 */
+function usbManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return manager;
+  if (manager.$usb && typeof manager.$usb === 'object') return manager.$usb;
+  manager.$usb = {
+    devicePermissions: new Set(),
+    accessoryPermissions: new Set(),
+    functions: 0n,
+    screenUnlockedFunctions: 0n,
+    bandwidthMbps: 480,
+    gadgetHalVersion: 2,
+    usbHalVersion: 13,
+    dataSignalEnabled: true,
+    ports: [],
+    connectionHandler: null,
+    controlFds: new Map(),
+    resetCount: 0,
+  };
+  return manager.$usb;
+}
+
+const USB_FUNCTION_BITS = [
+  ['mtp', 1n], ['ptp', 2n], ['rndis', 4n], ['midi', 8n],
+  ['accessory', 16n], ['audio_source', 32n], ['ncm', 64n], ['adb', 128n],
+];
+
+function usbDeviceKey(device) {
+  const peer = device?.$peer ?? device ?? {};
+  return String(peer.deviceId ?? peer.deviceName ?? peer.id ?? 'usb-device');
+}
+
+function usbDeliverPermission(vm, intent) {
+  const peer = intent?.$peer ?? intent;
+  if (peer && typeof peer.send === 'function') {
+    try { peer.send(); } catch (_) { /* 忽略回调异常 */ }
+    return;
+  }
+  try { vm.invokeByName('send', '()V', intent, []); } catch (_) { /* 无宿主实现时忽略 */ }
+}
+
     defs.push(
     nativeDef('Landroid/os/BatteryManager;', {
       super: 'Ljava/lang/Object;',
@@ -22602,14 +22642,126 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/hardware/usb/UsbManager;', {
       super: 'Ljava/lang/Object;',
       methods: {
+        '<init>(Landroid/content/Context;Landroid/hardware/usb/IUsbManager;)V': (self) => { usbManagerState(self); },
         'getDeviceList()Ljava/util/HashMap;': (_self, _args, vm) => {
           const map = vm.allocateRawObject('Ljava/util/HashMap;');
           map.$peer = { map: new Map() };
           return map;
         },
         'getAccessoryList()[Landroid/hardware/usb/UsbAccessory;': () => null,
-        'hasPermission(Landroid/hardware/usb/UsbDevice;)Z': () => false,
+        'hasPermission(Landroid/hardware/usb/UsbDevice;)Z': (self, [device]) =>
+          usbManagerState(self).devicePermissions.has(usbDeviceKey(device)),
+        'hasPermission(Landroid/hardware/usb/UsbAccessory;)Z': (self, [accessory]) =>
+          usbManagerState(self).accessoryPermissions.has(String(accessory?.$peer?.description ?? accessory?.description ?? 'accessory')),
         'openDevice(Landroid/hardware/usb/UsbDevice;)Landroid/hardware/usb/UsbDeviceConnection;': () => null,
+        'openAccessory(Landroid/hardware/usb/UsbAccessory;)Landroid/os/ParcelFileDescriptor;': (self, [accessory], vm) => {
+          if (!accessory) return null;
+          const state = usbManagerState(self);
+          const descriptor = String(accessory?.$peer?.description ?? accessory?.description ?? 'accessory');
+          state.accessoryPermissions.add(descriptor);
+          const file = vm.allocateRawObject('Landroid/os/ParcelFileDescriptor;');
+          file.$peer = { vm, fd: 100 + state.accessoryPermissions.size, kind: 'accessory', accessory };
+          return file;
+        },
+        'getControlFd(J)Landroid/os/ParcelFileDescriptor;': (self, [handle], vm) => {
+          const state = usbManagerState(self);
+          const key = BigInt.asIntN(64, BigInt(handle ?? 0)).toString();
+          if (!state.controlFds.has(key)) {
+            const file = vm.allocateRawObject('Landroid/os/ParcelFileDescriptor;');
+            file.$peer = { vm, fd: 200 + state.controlFds.size, kind: 'control', handle: key };
+            state.controlFds.set(key, file);
+          }
+          return state.controlFds.get(key);
+        },
+        'requestPermission(Landroid/hardware/usb/UsbDevice;Landroid/app/PendingIntent;)V': (self, [device, intent], vm) => {
+          usbManagerState(self).devicePermissions.add(usbDeviceKey(device));
+          usbDeliverPermission(vm, intent);
+        },
+        'requestPermission(Landroid/hardware/usb/UsbAccessory;Landroid/app/PendingIntent;)V': (self, [accessory, intent], vm) => {
+          const descriptor = String(accessory?.$peer?.description ?? accessory?.description ?? 'accessory');
+          usbManagerState(self).accessoryPermissions.add(descriptor);
+          usbDeliverPermission(vm, intent);
+        },
+        'grantPermission(Landroid/hardware/usb/UsbDevice;)V': (self, [device]) => {
+          usbManagerState(self).devicePermissions.add(usbDeviceKey(device));
+        },
+        'grantPermission(Landroid/hardware/usb/UsbDevice;I)V': (self, [device, userId]) => {
+          usbManagerState(self).devicePermissions.add(`${usbDeviceKey(device)}:${toInt(userId)}`);
+        },
+        'grantPermission(Landroid/hardware/usb/UsbDevice;Ljava/lang/String;)V': (self, [device, packageName]) => {
+          usbManagerState(self).devicePermissions.add(`${usbDeviceKey(device)}:${jsString(packageName) ?? ''}`);
+        },
+        'isFunctionEnabled(Ljava/lang/String;)Z': (self, [name]) => {
+          const functionName = String(jsString(name) ?? '');
+          const entry = USB_FUNCTION_BITS.find(([label]) => label === functionName);
+          return entry ? (usbManagerState(self).functions & entry[1]) !== 0n : false;
+        },
+        'setCurrentFunctions(J)V': (self, [functions]) => {
+          usbManagerState(self).functions = BigInt.asUintN(64, BigInt(functions ?? 0));
+        },
+        'setCurrentFunction(Ljava/lang/String;Z)V': (self, [name, enabled]) => {
+          const state = usbManagerState(self);
+          const entry = USB_FUNCTION_BITS.find(([label]) => label === String(jsString(name) ?? ''));
+          if (!entry) return;
+          state.functions = enabled ? (state.functions | entry[1]) : (state.functions & ~entry[1]);
+        },
+        'getCurrentFunctions()J': (self) => usbManagerState(self).functions,
+        'setScreenUnlockedFunctions(J)V': (self, [functions]) => {
+          usbManagerState(self).screenUnlockedFunctions = BigInt.asUintN(64, BigInt(functions ?? 0));
+        },
+        'getScreenUnlockedFunctions()J': (self) => usbManagerState(self).screenUnlockedFunctions,
+        'getUsbBandwidthMbps()I': (self) => usbManagerState(self).bandwidthMbps | 0,
+        'getGadgetHalVersion()I': (self) => usbManagerState(self).gadgetHalVersion | 0,
+        'getUsbHalVersion()I': (self) => usbManagerState(self).usbHalVersion | 0,
+        'resetUsbGadget()V': (self) => {
+          const state = usbManagerState(self);
+          state.functions = 0n;
+          state.resetCount += 1;
+        },
+        'enableUsbDataSignal(Z)Z': (self, [enabled]) => {
+          const state = usbManagerState(self);
+          const previous = state.dataSignalEnabled;
+          state.dataSignalEnabled = !!enabled;
+          return previous;
+        },
+        'getPorts()Ljava/util/List;': (self, _args, vm) => {
+          const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+          list.$peer = { vm, items: [...usbManagerState(self).ports] };
+          return list;
+        },
+        'setUsbDeviceConnectionHandler(Landroid/content/ComponentName;)V': (self, [handler]) => {
+          usbManagerState(self).connectionHandler = handler ?? null;
+        },
+      },
+      staticMethods: {
+        'areSettableFunctions(J)Z': (_self, [functions]) => {
+          const value = BigInt.asUintN(64, BigInt(functions ?? 0));
+          return (value & ~0xffn) === 0n;
+        },
+        'usbFunctionsToString(J)Ljava/lang/String;': (_self, [functions]) => {
+          const value = BigInt.asUintN(64, BigInt(functions ?? 0));
+          if (value === 0n) return 'none';
+          return USB_FUNCTION_BITS.filter(([, bit]) => (value & bit) !== 0n).map(([label]) => label).join(',');
+        },
+        'usbFunctionsFromString(Ljava/lang/String;)J': (_self, [text]) => {
+          const raw = String(jsString(text) ?? '').trim().toLowerCase();
+          if (!raw || raw === 'none') return 0n;
+          if (/^\d+$/.test(raw)) return BigInt.asUintN(64, BigInt(raw));
+          let value = 0n;
+          for (const part of raw.split(/[,|]/).map((item) => item.trim()).filter(Boolean)) {
+            const entry = USB_FUNCTION_BITS.find(([label]) => label === part);
+            if (entry) value |= entry[1];
+          }
+          return value;
+        },
+        'usbSpeedToBandwidth(I)I': (_self, [speed]) => {
+          const bandwidth = { 1: 1, 2: 12, 3: 480, 4: 480, 5: 5000, 6: 10000 };
+          return bandwidth[toInt(speed)] ?? 0;
+        },
+        'usbGadgetHalVersionToString(I)Ljava/lang/String;': (_self, [version]) =>
+          ['USB_GADGET_HAL_VERSION_UNKNOWN', 'USB_GADGET_HAL_V1_0', 'USB_GADGET_HAL_V1_1',
+            'USB_GADGET_HAL_V1_2', 'USB_GADGET_HAL_V2_0'][toInt(version)]
+          ?? 'USB_GADGET_HAL_VERSION_UNKNOWN',
       },
     }),
     nativeDef('Landroid/os/UserHandle;', {
