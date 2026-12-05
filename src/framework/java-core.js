@@ -2886,7 +2886,25 @@ JAVA_CORE_CLASSES['Landroid/view/animation/LinearInterpolator;'] = nativeDef('La
   interfaces: ['Landroid/view/animation/Interpolator;'],
   ctor: peerClass(function () {}, {}),
 });
-JAVA_CORE_CLASSES['Landroid/animation/Animator$AnimatorListener;'] = nativeDef('Landroid/animation/Animator$AnimatorListener;', { super: 'Ljava/lang/Object;' });
+JAVA_CORE_CLASSES['Landroid/animation/Animator$AnimatorListener;'] = nativeDef('Landroid/animation/Animator$AnimatorListener;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'onAnimationStart(Landroid/animation/Animator;Z)V': () => undefined,
+    'onAnimationEnd(Landroid/animation/Animator;Z)V': () => undefined,
+    'onAnimationStart(Landroid/animation/Animator;)V': (self, [animator], vm) => {
+      vm.invokeByName('onAnimationStart', '(Landroid/animation/Animator;Z)V', self.$object ?? self, [animator, false]);
+    },
+    'onAnimationEnd(Landroid/animation/Animator;)V': (self, [animator], vm) => {
+      vm.invokeByName('onAnimationEnd', '(Landroid/animation/Animator;Z)V', self.$object ?? self, [animator, false]);
+    },
+    'onAnimationCancel(Landroid/animation/Animator;)V': (self, [animator]) => {
+      self.cancelledAnimator = animator ?? null;
+    },
+    'onAnimationRepeat(Landroid/animation/Animator;)V': (self, [animator]) => {
+      self.repeatedAnimator = animator ?? null;
+    },
+  },
+});
 
 JAVA_CORE_CLASSES['Ljava/util/Locale;'] = nativeDef('Ljava/util/Locale;', {
   super: 'Ljava/lang/Object;',
@@ -3194,7 +3212,26 @@ JAVA_CORE_CLASSES['Landroid/text/style/ForegroundColorSpan;'] = nativeDef('Landr
     '<init>(I)V': (self, [color]) => {
       self.color = toInt(color) >>> 0;
     },
+    '<init>(Landroid/os/Parcel;)V': (self, [parcel]) => {
+      const peer = parcel?.$peer ?? parcel ?? {};
+      self.color = Number(peer.color ?? peer.int ?? peer.readIntResult ?? 0) >>> 0;
+    },
     'getForegroundColor()I': (self) => self.color | 0,
+    'getSpanTypeId()I': () => 2,
+    'getSpanTypeIdInternal()I': () => 2,
+    'describeContents()I': () => 0,
+    'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+      const peer = parcel?.$peer ?? parcel;
+      if (!peer) return;
+      peer.int = self.color | 0;
+      if (Array.isArray(peer.written)) peer.written.push({ kind: 'ForegroundColorSpan', color: self.color | 0 });
+    },
+    'writeToParcelInternal(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+      const peer = parcel?.$peer ?? parcel;
+      if (!peer) return;
+      peer.int = self.color | 0;
+      if (Array.isArray(peer.written)) peer.written.push({ kind: 'int', value: self.color | 0 });
+    },
     'updateDrawState(Landroid/text/TextPaint;)V': () => undefined,
   },
 });
@@ -17290,6 +17327,37 @@ PREFERENCE_MANAGER_METHODS.set('getSharedPreferences()Landroid/content/SharedPre
   return makeSharedPreferences(self.vm ?? vm, state.preferencesName);
 });
 PREFERENCE_MANAGER_METHODS.set('findPreference(Ljava/lang/CharSequence;)Landroid/preference/Preference;', () => null);
+PREFERENCE_MANAGER_METHODS.set('getActivity()Landroid/app/Activity;', (self) => self.activity ?? null);
+PREFERENCE_MANAGER_METHODS.set('<init>(Landroid/app/Activity;I)V', (self, [activity, mode]) => {
+  self.activity = activity ?? null;
+  self.vm = activity?.$peer?.vm ?? self.vm ?? null;
+  self.preferencesMode = toInt(mode);
+});
+PREFERENCE_MANAGER_METHODS.set('inflateFromResource(Landroid/content/Context;ILandroid/preference/PreferenceScreen;)Landroid/preference/PreferenceScreen;',
+  (self, [context, resId, screen]) => {
+    const target = screen ?? null;
+    if (target) {
+      const peer = target.$peer ?? target;
+      peer.xmlResId = toInt(resId);
+      peer.context = context ?? peer.context ?? null;
+      peer.manager = self.$object ?? peer.manager ?? null;
+      peer.$items ||= [];
+    }
+    return target;
+  });
+PREFERENCE_MANAGER_METHODS.set('setStorageCredentialProtected()V', (self) => {
+  preferenceManagerState(self).storageType = 'credential_protected';
+});
+PREFERENCE_MANAGER_METHODS.set('isStorageCredentialProtected()Z', (self) =>
+  (preferenceManagerState(self).storageType === 'credential_protected' ? 1 : 0));
+PREFERENCE_MANAGER_METHODS.set('registerOnActivityStopListener(Landroid/preference/PreferenceManager$OnActivityStopListener;)V', (self, [listener]) => {
+  if (!listener) return;
+  (self.stopListeners ||= []).push(listener);
+});
+PREFERENCE_MANAGER_METHODS.set('unregisterOnActivityStopListener(Landroid/preference/PreferenceManager$OnActivityStopListener;)V', (self, [listener]) => {
+  const index = (self.stopListeners || []).indexOf(listener);
+  if (index >= 0) self.stopListeners.splice(index, 1);
+});
 PREFERENCE_MANAGER_METHODS.set('createPreferenceScreen(Landroid/content/Context;)Landroid/preference/PreferenceScreen;',
   (self, [context], vm) => {
     const object = vm.allocateRawObject('Landroid/preference/PreferenceScreen;');

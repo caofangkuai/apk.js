@@ -6355,4 +6355,118 @@ assert.equal(cfg.locales, null);
   assert.deepEqual(filled.$data, [0x01010000, 0]);
 }
 
+/* 77. Display$Mode / RelativeLayout / AdapterView / PreferenceManager / Animator$AnimatorListener / ForegroundColorSpan */
+{
+  // Display$Mode：构造、倍率匹配、替代刷新率与 Parcel
+  const DM = 'Landroid/view/Display$Mode;';
+  const displayMode = new (defOf(DM).ctor)(vm, vm.allocateRawObject(DM));
+  call(DM, '<init>(IIIF)V', displayMode, [3, 1080, 2400, 90]);
+  assert.equal(call(DM, 'getModeId()I', displayMode), 3);
+  assert.equal(call(DM, 'getPhysicalWidth()I', displayMode), 1080);
+  assert.equal(call(DM, 'getPhysicalHeight()I', displayMode), 2400);
+  assert.equal(call(DM, 'getRefreshRate()F', displayMode), 90);
+  assert.equal(call(DM, 'matches(IIF)Z', displayMode, [1080, 2400, 90]), 1);
+  assert.equal(call(DM, 'matches(IIF)Z', displayMode, [1080, 2400, 60]), 0);
+  assert.equal(call(DM, 'equalsExceptRefreshRate(Landroid/view/Display$Mode;)Z', displayMode,
+    [{ $peer: { modeId: 3, physicalWidth: 1080, physicalHeight: 2400, refreshRate: 60 } }]), 1);
+  const altMode = new (defOf(DM).ctor)(vm, vm.allocateRawObject(DM));
+  call(DM, '<init>(IIIF[F)V', altMode, [4, 1080, 2400, 120, vm.newArray('[F', 2, [60, 90])]);
+  assert.deepEqual(call(DM, 'getAlternativeRefreshRates()[F', altMode).$data, [60, 90]);
+  assert.equal(call(DM, 'describeContents()I', displayMode), 0);
+  const modeParcel = { $peer: { written: [] } };
+  call(DM, 'writeToParcel(Landroid/os/Parcel;I)V', displayMode, [modeParcel, 0]);
+  assert.equal(modeParcel.$peer.mode.modeId, 3);
+  assert.equal(modeParcel.$peer.mode.refreshRate, 90);
+
+  // RelativeLayout：忽略重力、重力组合与 LayoutParams 生成
+  const RL = 'Landroid/widget/RelativeLayout;';
+  const relative = new (defOf(RL).ctor)(vm, vm.allocateRawObject(RL));
+  call(RL, 'setIgnoreGravity(I)V', relative, [5]);
+  assert.equal(call(RL, 'getIgnoreGravity()I', relative), 5);
+  call(RL, 'setGravity(I)V', relative, [0x11]);
+  assert.equal(call(RL, 'getGravity()I', relative), 0x11);
+  call(RL, 'setHorizontalGravity(I)V', relative, [1]);
+  assert.equal(call(RL, 'getGravity()I', relative) & 0x00800007, 1);
+  call(RL, 'setVerticalGravity(I)V', relative, [0x10]);
+  assert.equal(call(RL, 'getGravity()I', relative) & 0x00700070, 0x10);
+  const relativeParams = call(RL, 'generateLayoutParams(Landroid/util/AttributeSet;)Landroid/widget/RelativeLayout$LayoutParams;', relative, [null]);
+  assert.equal(vm.registry.classNameOf(relativeParams), 'Landroid/widget/RelativeLayout$LayoutParams;');
+
+  // AdapterView：长按监听、空视图、选中项与选中视图
+  const AV = 'Landroid/widget/AdapterView;';
+  const adapterView = new (defOf(AV).ctor)(vm, vm.allocateRawObject(AV));
+  const longClickListener = { $peer: {} };
+  call(AV, 'setOnItemLongClickListener(Landroid/widget/AdapterView$OnItemLongClickListener;)V', adapterView, [longClickListener]);
+  assert.equal(call(AV, 'getOnItemLongClickListener()Landroid/widget/AdapterView$OnItemLongClickListener;', adapterView), longClickListener);
+  const emptyView = { $peer: {} };
+  call(AV, 'setEmptyView(Landroid/view/View;)V', adapterView, [emptyView]);
+  assert.equal(call(AV, 'getEmptyView()Landroid/view/View;', adapterView), emptyView);
+  assert.equal(call(AV, 'getSelectedView()Landroid/view/View;', adapterView), null);
+  assert.equal(call(AV, 'getSelectedItem()Ljava/lang/Object;', adapterView), null);
+  adapterView.view.$selectedPosition = 0;
+  const selectedObject = { $peer: { kind: 'selected' } };
+  adapterView.view.$items = [{ $javaObject: selectedObject }];
+  assert.equal(call(AV, 'getSelectedView()Landroid/view/View;', adapterView), selectedObject);
+  adapterView.view.adapter = null;
+  assert.equal(call(AV, 'getSelectedItem()Ljava/lang/Object;', adapterView), null);
+
+  // PreferenceManager：构造、凭据存储、资源填充与 Activity 停止监听
+  const PM = 'Landroid/preference/PreferenceManager;';
+  const activity = { $peer: { vm } };
+  const manager = new (defOf(PM).ctor)(vm, vm.allocateRawObject(PM));
+  call(PM, '<init>(Landroid/app/Activity;I)V', manager, [activity, 3]);
+  assert.equal(manager.activity, activity);
+  assert.equal(manager.preferencesMode, 3);
+  call(PM, 'setStorageCredentialProtected()V', manager);
+  assert.equal(call(PM, 'isStorageCredentialProtected()Z', manager), 1);
+  assert.equal(call(PM, 'isStorageDefault()Z', manager), 0);
+  const screen = { $peer: {} };
+  const inflated = call(PM, 'inflateFromResource(Landroid/content/Context;ILandroid/preference/PreferenceScreen;)Landroid/preference/PreferenceScreen;',
+    manager, [{ $peer: {} }, 0x7f050001, screen]);
+  assert.equal(inflated, screen);
+  assert.equal(screen.$peer.xmlResId, 0x7f050001);
+  const stopListener = { $peer: {} };
+  call(PM, 'registerOnActivityStopListener(Landroid/preference/PreferenceManager$OnActivityStopListener;)V', manager, [stopListener]);
+  assert.equal(manager.stopListeners.length, 1);
+  call(PM, 'unregisterOnActivityStopListener(Landroid/preference/PreferenceManager$OnActivityStopListener;)V', manager, [stopListener]);
+  assert.equal(manager.stopListeners.length, 0);
+
+  // Animator$AnimatorListener：单参默认实现转发到双参默认实现
+  const AL = 'Landroid/animation/Animator$AnimatorListener;';
+  const animListenerDef = new NativeClassDef('Lcom/example/AnimListener;', {
+    methods: {
+      'onAnimationStart(Landroid/animation/Animator;Z)V': (self) => { self.started = (self.started || 0) + 1; },
+      'onAnimationEnd(Landroid/animation/Animator;Z)V': (self) => { self.ended = (self.ended || 0) + 1; },
+    },
+  });
+  vm.registry.registerNative(animListenerDef);
+  const animListener = vm.allocateRawObject('Lcom/example/AnimListener;');
+  const dummyAnimator = { $peer: {} };
+  call(AL, 'onAnimationStart(Landroid/animation/Animator;)V', animListener, [dummyAnimator]);
+  call(AL, 'onAnimationEnd(Landroid/animation/Animator;)V', animListener, [dummyAnimator]);
+  assert.equal(animListener.started, 1);
+  assert.equal(animListener.ended, 1);
+  call(AL, 'onAnimationCancel(Landroid/animation/Animator;)V', animListener, [dummyAnimator]);
+  assert.equal(animListener.cancelledAnimator, dummyAnimator);
+  call(AL, 'onAnimationRepeat(Landroid/animation/Animator;)V', animListener, [dummyAnimator]);
+  assert.equal(animListener.repeatedAnimator, dummyAnimator);
+
+  // ForegroundColorSpan：Parcel 构造、类型 id 与读写
+  const FCS = 'Landroid/text/style/ForegroundColorSpan;';
+  const span = new (defOf(FCS).ctor)(vm, vm.allocateRawObject(FCS));
+  call(FCS, '<init>(I)V', span, [0xff00ff00]);
+  assert.equal(call(FCS, 'getForegroundColor()I', span), (0xff00ff00 | 0));
+  assert.equal(call(FCS, 'getSpanTypeId()I', span), 2);
+  assert.equal(call(FCS, 'getSpanTypeIdInternal()I', span), 2);
+  assert.equal(call(FCS, 'describeContents()I', span), 0);
+  const spanParcel = { $peer: { written: [] } };
+  call(FCS, 'writeToParcel(Landroid/os/Parcel;I)V', span, [spanParcel, 0]);
+  assert.equal(spanParcel.$peer.int, (0xff00ff00 | 0));
+  const spanFromParcel = {};
+  call(FCS, '<init>(Landroid/os/Parcel;)V', spanFromParcel, [spanParcel]);
+  assert.equal(spanFromParcel.color >>> 0, 0xff00ff00);
+  call(FCS, 'writeToParcelInternal(Landroid/os/Parcel;I)V', span, [spanParcel, 0]);
+  assert.equal(spanParcel.$peer.written.at(-1).kind, 'int');
+}
+
 console.log('framework state OK');

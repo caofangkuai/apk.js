@@ -12227,11 +12227,64 @@ function inputMethodManagerInstance(vm) {
   }));
   defs.push(nativeDef('Landroid/view/Display$Mode;', {
     super: 'Ljava/lang/Object;',
+    ctor: class DisplayModePeer {
+      constructor(vm, object) {
+        this.vm = vm;
+        this.$object = object;
+        this.modeId = 0;
+        this.physicalWidth = 0;
+        this.physicalHeight = 0;
+        this.refreshRate = 60;
+        this.alternativeRefreshRates = [];
+      }
+    },
     methods: {
-      'getPhysicalWidth()I': (_self, _args, vm) => vm.screen?.width || 360,
-      'getPhysicalHeight()I': (_self, _args, vm) => vm.screen?.height || 720,
-      'getRefreshRate()F': () => 60.0,
-      'getModeId()I': () => 1,
+      '<init>(IIIF)V': (self, [modeId, width, height, refreshRate]) => {
+        self.modeId = toInt(modeId);
+        self.physicalWidth = toInt(width);
+        self.physicalHeight = toInt(height);
+        self.refreshRate = Number(refreshRate) || 0;
+      },
+      '<init>(IIIF[F)V': (self, [modeId, width, height, refreshRate, alternatives]) => {
+        self.modeId = toInt(modeId);
+        self.physicalWidth = toInt(width);
+        self.physicalHeight = toInt(height);
+        self.refreshRate = Number(refreshRate) || 0;
+        self.alternativeRefreshRates = Array.from(alternatives?.$data ?? [], (value) => Number(value) || 0);
+      },
+      'getPhysicalWidth()I': (self, _args, vm) => (self.physicalWidth || vm.screen?.width || 360),
+      'getPhysicalHeight()I': (self, _args, vm) => (self.physicalHeight || vm.screen?.height || 720),
+      'getRefreshRate()F': (self) => (self.refreshRate === undefined ? 60 : Number(self.refreshRate)),
+      'getModeId()I': (self) => toInt(self.modeId ?? 1),
+      'getAlternativeRefreshRates()[F': (self, _args, vm) => {
+        const rates = self.alternativeRefreshRates || [];
+        return vm.newArray('[F', rates.length, rates);
+      },
+      'matches(IIF)Z': (self, [width, height, refreshRate]) => (
+        (self.physicalWidth | 0) === (width | 0)
+        && (self.physicalHeight | 0) === (height | 0)
+        && Math.abs(Number(self.refreshRate) - (Number(refreshRate) || 0)) < 1e-3 ? 1 : 0
+      ),
+      'equalsExceptRefreshRate(Landroid/view/Display$Mode;)Z': (self, [other]) => {
+        const peer = other?.$peer ?? other ?? {};
+        return (self.modeId | 0) === (peer.modeId | 0)
+          && (self.physicalWidth | 0) === (peer.physicalWidth | 0)
+          && (self.physicalHeight | 0) === (peer.physicalHeight | 0) ? 1 : 0;
+      },
+      'describeContents()I': () => 0,
+      'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+        const peer = parcel?.$peer ?? parcel;
+        if (!peer) return;
+        const value = {
+          modeId: self.modeId | 0,
+          physicalWidth: self.physicalWidth | 0,
+          physicalHeight: self.physicalHeight | 0,
+          refreshRate: Number(self.refreshRate) || 0,
+          alternativeRefreshRates: [...(self.alternativeRefreshRates || [])],
+        };
+        peer.mode = value;
+        if (Array.isArray(peer.written)) peer.written.push({ kind: 'Mode', value });
+      },
     },
   }));
 /** Display 宿主状态：唯一 id、层叠、颜色模式、亮度与访问控制。 */
@@ -16024,6 +16077,25 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/widget/RelativeLayout;', {
       super: 'Landroid/view/ViewGroup;',
       ctor: viewPeerConstructor('Landroid/widget/RelativeLayout;'),
+      methods: {
+        'setIgnoreGravity(I)V': (self, [value]) => { self.ignoreGravity = toInt(value); },
+        'getIgnoreGravity()I': (self) => toInt(self.ignoreGravity ?? 0),
+        'setGravity(I)V': (self, [value]) => {
+          self.gravity = toInt(value);
+          self.view?.requestLayout?.();
+        },
+        'getGravity()I': (self) => toInt(self.gravity ?? 0),
+        'setHorizontalGravity(I)V': (self, [value]) => {
+          self.gravity = (toInt(self.gravity ?? 0) & ~0x00800007) | (toInt(value) & 0x00800007);
+          self.view?.requestLayout?.();
+        },
+        'setVerticalGravity(I)V': (self, [value]) => {
+          self.gravity = (toInt(self.gravity ?? 0) & ~0x00700070) | (toInt(value) & 0x00700070);
+          self.view?.requestLayout?.();
+        },
+        'generateLayoutParams(Landroid/util/AttributeSet;)Landroid/widget/RelativeLayout$LayoutParams;': (_self, _args, vm) =>
+          vm.instantiate('Landroid/widget/RelativeLayout$LayoutParams;', [-2, -2]),
+      },
     })
   );
 
@@ -17592,6 +17664,25 @@ function vmShowChild(self, index) {
           if (self.view) self.view.$onItemSelectedListener = listener;
         },
         'getOnItemSelectedListener()Landroid/widget/AdapterView$OnItemSelectedListener;': (self) => self.view?.$onItemSelectedListener ?? null,
+        'setOnItemLongClickListener(Landroid/widget/AdapterView$OnItemLongClickListener;)V': (self, [listener]) => {
+          if (self.view) self.view.$onItemLongClickListener = listener;
+        },
+        'getOnItemLongClickListener()Landroid/widget/AdapterView$OnItemLongClickListener;': (self) => self.view?.$onItemLongClickListener ?? null,
+        'getSelectedView()Landroid/view/View;': (self) => {
+          const position = self.view?.$selectedPosition ?? -1;
+          if (position < 0) return null;
+          return self.view?.$items?.[position]?.$javaObject ?? null;
+        },
+        'getSelectedItem()Ljava/lang/Object;': (self, _args, vm) => {
+          const position = self.view?.$selectedPosition ?? -1;
+          if (position < 0 || !self.view?.adapter) return null;
+          return vm.invokeByName('getItem', '(I)Ljava/lang/Object;', self.view.adapter, [position]);
+        },
+        'setSelection(I)V': (self, [position]) => { self.view?.setSelection?.(position | 0); },
+        'setEmptyView(Landroid/view/View;)V': (self, [view]) => {
+          if (self.view) self.view.$emptyView = view ?? null;
+        },
+        'getEmptyView()Landroid/view/View;': (self) => self.view?.$emptyView ?? null,
         'getSelectedItemPosition()I': () => -1,
         'getSelectedItemId()J': () => 0,
         'getFirstVisiblePosition()I': (self) => self.view?.firstVisiblePosition?.() ?? 0,
