@@ -2842,7 +2842,7 @@ assert.equal(linger.$peer.linger, 30);
 const ucred = os('getsockoptUcred(Ljava/io/FileDescriptor;II)Landroid/system/StructUcred;', [fd, 1, 7]);
 assert.equal(ucred.$peer.uid, 1001);
 assert.equal(ucred.$peer.gid, 1001);
-assert.equal(os('getsockoptInAddr(Ljava/io/FileDescriptor;II)Ljava/net/InetAddress;', [fd, 1, 2]),
+assert.equal(os('getsockoptInAddr(Ljava/io/FileDescriptor;II)Ljava/net/InetAddress;', [fd, 1, 9]),
   null);
 
 assert.equal(os('ioctlInt(Ljava/io/FileDescriptor;I)I', [fd, 1]), 0);

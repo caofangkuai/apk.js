@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第三十九轮 Vibrator 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager；本轮 Vibrator 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11704 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11276/12733，缺失 1457（`--json=/tmp/sdk13.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：`Vibrator` 已 0 缺失。按 `/tmp/sdk13.json` 重新排序，下一批最大缺口是 `android.system.Os`（31）、`InputMethodManager`（30）、`Display`（30）、`ActivityInfo`（30）。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第四十轮 android.system.Os 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator；本轮 `android.system.Os` 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11735 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11307/12733，缺失 1426（`--json=/tmp/sdk14.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：`android.system.Os` 已 0 缺失。按 `/tmp/sdk14.json` 重新排序，下一批最大缺口是 `InputMethodManager`（30）、`Display`（30）、`ActivityInfo`（30）。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=3000` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,19 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-05 第四十轮：android.system.Os 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.system.Os`（31），已 0 缺失：
+
+1. **状态容器**：新增 `OS_HOST_STATE`，保存 fd 表、socket 选项、ioctl、进程组、uid/gid、能力集与 passwd 表；`osAllocateFd` 真实分配 fd 并挂到 `FileDescriptor.$peer`。
+2. **进程 / 用户 / 资源**：`getpgid`/`setpgid` 维护进程组；`setreuid`/`setregid` 更新 uid/gid；`getpwnam`/`getpwuid` 查询真实 passwd 条目；`getrlimit` 返回 `StructRlimit`；`waitpid` 回写 `Int32Ref`；`capget`/`capset` 读写能力集。
+3. **文件与 fd**：`realpath` 走 `VIRTUAL_FS.normalize`；`unlink` 真删虚拟文件/目录；`pipe2` 创建两个新 fd；`splice` 搬运长度并更新两个 `Int64Ref` 偏移。
+4. **socket / ioctl**：`accept` 生成带远端地址的新 fd；`getsockopt*`/`setsockopt*`（byte/int/inAddr/Ifreq/IpMreqn/GroupReq/Linger）共用 key 化的真实选项表；`ioctlInt`/`ioctlInetAddress`/`fcntlVoid` 返回状态并支持地址映射。
+5. **网络信息**：`getifaddrs` 返回 `wlan0` 接口；`android_getaddrinfo` 对 IP/localhost 真实解析、其余主机名确定性映射；`getnameinfo` 回读地址文本。
+6. **回归**：`tests/framework-state.mjs` 新增第 41 段，覆盖上述全部路径。调试中发现对含 `$peer.vm` 的对象做失败断言会触发超大对象 inspect（表现为卡死），已改为只断言 `$peer` 字段。
+7. **全流程**：`docs:coverage`（483 类 / 11735 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+8. **覆盖率**：`check-sdk` 缺失 1457 → 1426（Os 0 缺失），方法覆盖 11276/12733 → 11307/12733。
 
 ### 本轮已完成（2026-12-05 第三十九轮：Vibrator 隐藏 API）
 
