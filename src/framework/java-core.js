@@ -5183,6 +5183,53 @@ function mapEntryPeer(self) {
   return self.$peer ?? null;
 }
 
+/** 从 XmlPullParser（或它携带的 resId）构造 ColorStateList。 */
+function colorStateListFromXml(vm, resources, parser) {
+  const source = parser?.$peer ?? parser;
+  const resId = source?.resId ?? source?.resourceId ?? null;
+  const info = resId ? resources?.getColorStateList?.(resId >>> 0) : null;
+  const resolved = info || { states: [[]], colors: [0], color: 0 };
+  const object = vm.allocateRawObject('Landroid/content/res/ColorStateList;');
+  const peer = vm.registry.getPeer(object, 'Landroid/content/res/ColorStateList;');
+  peer.states = resolved.states || [[]];
+  peer.colors = resolved.colors || [resolved.color ?? 0];
+  if (resolved.color !== undefined) object.color = resolved.color;
+  return object;
+}
+
+/** 把 ColorStateList 的 states/colors 复制到新的 Java 对象。 */
+function cloneColorStateList(vm, self) {
+  const object = vm.allocateRawObject('Landroid/content/res/ColorStateList;');
+  const peer = vm.registry.getPeer(object, 'Landroid/content/res/ColorStateList;');
+  if (peer) {
+    peer.states = self.states || [];
+    peer.colors = [...(self.colors || [])];
+  }
+  return object;
+}
+
+/** 按 CIE L* 调整颜色亮度，保持色相与透明度。 */
+function colorWithLStar(argb, lstar) {
+  const color = argb >>> 0;
+  const alpha = (color >>> 24) & 0xff;
+  const channel = (value) => {
+    const c = value / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  const encode = (value) => {
+    const c = Math.max(0, Math.min(1, value));
+    const v = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+    return Math.round(v * 255);
+  };
+  const red = channel((color >>> 16) & 0xff);
+  const green = channel((color >>> 8) & 0xff);
+  const blue = channel(color & 0xff);
+  const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  const target = lstar > 8 ? Math.pow((lstar + 16) / 116, 3) : lstar / 903.3;
+  const scale = luminance > 0 ? target / luminance : 0;
+  return ((alpha << 24) | (encode(red * scale) << 16) | (encode(green * scale) << 8) | encode(blue * scale)) >>> 0;
+}
+
 JAVA_CORE_CLASSES['Landroid/content/res/ColorStateList;'] = nativeDef('Landroid/content/res/ColorStateList;', {
   super: 'Ljava/lang/Object;',
   ctor: peerClass(function () {
@@ -5226,8 +5273,63 @@ JAVA_CORE_CLASSES['Landroid/content/res/ColorStateList;'] = nativeDef('Landroid/
       }
       return object;
     },
+    'withLStar(F)Landroid/content/res/ColorStateList;': (self, [lstar], vm) => {
+      const value = Number(lstar) || 0;
+      const object = cloneColorStateList(vm, self);
+      const peer = object.$peer || {};
+      peer.colors = (self.colors || []).map((color) => colorWithLStar(toInt(color), value));
+      peer.lStar = value;
+      return object;
+    },
+    'canApplyTheme()Z': (self) => (self.theme ? 1 : 0),
+    'obtainForTheme(Landroid/content/res/Resources$Theme;)Landroid/content/res/ColorStateList;': (self, [_theme], vm) => cloneColorStateList(vm, self),
+    'getChangingConfigurations()I': () => 0,
+    'hasFocusStateSpecified()Z': (self) => {
+      const focus = 0x01010020;
+      return (self.states || []).some((spec) => {
+        const values = spec?.$data || spec || [];
+        return Array.from(values).includes(focus);
+      }) ? 1 : 0;
+    },
+    'isOpaque()Z': (self) => {
+      const colors = self.colors || [];
+      return colors.length > 0 && (((toInt(colors[0]) >>> 24) & 0xff) === 0xff) ? 1 : 0;
+    },
+    'getStates()[[I': (self, _args, vm) => {
+      const states = self.states || [];
+      const out = vm.newArray('[[I', states.length, null);
+      for (let i = 0; i < states.length; i++) {
+        const values = Array.from(states[i]?.$data || states[i] || [], (value) => toInt(value));
+        out.$data[i] = vm.newArray('[I', values.length, values);
+      }
+      return out;
+    },
+    'getColors()[I': (self, _args, vm) => {
+      const colors = Array.from(self.colors || [], (value) => toInt(value) >>> 0);
+      return vm.newArray('[I', colors.length, colors);
+    },
+    'hasState(I)Z': (self, [state]) => {
+      const wanted = toInt(state);
+      return (self.states || []).some((spec) => Array.from(spec?.$data || spec || []).includes(wanted)) ? 1 : 0;
+    },
+    'getConstantState()Landroid/content/res/ConstantState;': (self, _args, vm) => {
+      const object = vm.allocateRawObject('Landroid/content/res/ColorStateList$ConstantState;');
+      object.$peer = {
+        vm,
+        getChangingConfigurations: () => 0,
+        canApplyTheme: () => false,
+        newInstance: () => cloneColorStateList(vm, self),
+      };
+      return object;
+    },
+    'describeContents()I': () => 0,
+    'writeToParcel(Landroid/os/Parcel;I)V': () => undefined,
   },
   staticMethods: {
+    'createFromXml(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;)Landroid/content/res/ColorStateList;': (_self, [resources, parser], vm) =>
+      colorStateListFromXml(vm, resources, parser),
+    'createFromXml(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/content/res/Resources$Theme;)Landroid/content/res/ColorStateList;': (_self, [resources, parser], vm) =>
+      colorStateListFromXml(vm, resources, parser),
     'valueOf(I)Landroid/content/res/ColorStateList;': (self, [color], vm) => {
       const value = toInt(color) >>> 0;
       const existing = vm?._colorStateListCache?.get?.(value);

@@ -6744,6 +6744,67 @@ export function buildFrameworkDefinitions(vm) {
           const entries = [...self.map.entries()].map(([key, value]) => `${key}=${String(value)}`);
           return `Bundle[{${entries.join(', ')}}]`;
         },
+        '<init>(Landroid/os/Parcel;)V': (self, [parcel]) => {
+          self.map = new Map();
+          self.parcelData = { dataSize: parcel?.$peer?.dataSize ?? 0 };
+        },
+        '<init>(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+          self.map = new Map();
+          self.parcelData = { dataSize: parcel?.$peer?.dataSize ?? 0 };
+        },
+        'setAllowFds(Z)Z': (self, [allow]) => {
+          const previous = !!self.allowFds;
+          self.allowFds = !!allow;
+          return previous;
+        },
+        'setDefusable(Z)V': (self, [defusable]) => { self.defusable = !!defusable; },
+        'getSize()I': (self) => self.parcelData?.dataSize ?? 0,
+        'filterValues()Landroid/os/Bundle;': (self, _args, vm) => {
+          const copy = vm.allocateRawObject('Landroid/os/Bundle;');
+          copy.$peer = { map: new Map(self.map), classLoader: self.classLoader ?? null };
+          return copy;
+        },
+        'putObject(Ljava/lang/String;Ljava/lang/Object;)V': (self, [key, value]) => {
+          self.map.set(jsString(key), value ?? null);
+        },
+        'putParcelableList(Ljava/lang/String;Ljava/util/List;)V': (self, [key, value]) => {
+          self.map.set(jsString(key), value ?? null);
+        },
+        'putIBinder(Ljava/lang/String;Landroid/os/IBinder;)V': (self, [key, value]) => {
+          self.map.set(jsString(key), value ?? null);
+        },
+        'getChar(Ljava/lang/String;C)C': (self, [key, fallback]) => {
+          const name = jsString(key);
+          return Number(self.map.has(name) ? self.map.get(name) : fallback) | 0;
+        },
+        'getIBinder(Ljava/lang/String;)Landroid/os/IBinder;': (self, [key]) => self.map.get(jsString(key)) ?? null,
+        'toShortString()Ljava/lang/String;': (self) => {
+          if (self.map.size === 0) return 'Bundle[EMPTY]';
+          const entries = [...self.map.entries()].map(([key, value]) => `${key}=${String(value)}`);
+          return `Bundle[{${entries.join(', ')}}]`;
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V': (self, [proto, fieldId]) => {
+          const peer = proto?.$peer ?? proto;
+          if (!peer || typeof peer !== 'object') return;
+          (peer.written ||= []).push({
+            fieldId: Number(fieldId ?? 0),
+            bundle: [...self.map.entries()].map(([key, value]) => [key, value]),
+          });
+        },
+      },
+      staticMethods: {
+        'forPair(Ljava/lang/String;Ljava/lang/String;)Landroid/os/Bundle;': (_self, [key, value], vm) => {
+          const bundle = vm.allocateRawObject('Landroid/os/Bundle;');
+          bundle.$peer = { map: new Map([[jsString(key), value ?? null]]) };
+          return bundle;
+        },
+        'setDefusable(Landroid/os/Bundle;Z)Landroid/os/Bundle;': (_self, [bundle, defusable]) => {
+          if (bundle) {
+            const peer = bundle.$peer ?? bundle;
+            peer.defusable = !!defusable;
+          }
+          return bundle ?? null;
+        },
       },
     })
   );

@@ -4637,4 +4637,89 @@ assert.equal(cfg.locales, null);
   assert.equal(call(S, 'getReportingMode()I', light), 1);
 }
 
+/* 62. Bundle 与 ColorStateList：配对构造、Parcel 尺寸、过滤、XML 与状态查询 */
+{
+  const B = 'Landroid/os/Bundle;';
+  const bstat = (key, args = []) => stat(B, key, args);
+  const bcall = (key, self, args = []) => peerCall(B, key, self, args);
+
+  const pair = bstat('forPair(Ljava/lang/String;Ljava/lang/String;)Landroid/os/Bundle;', ['key', 'value']);
+  assert.equal(bcall('getString(Ljava/lang/String;)Ljava/lang/String;', pair, ['key']), 'value');
+  const bundle = vm.instantiate(B, []);
+  assert.equal(bcall('setAllowFds(Z)Z', bundle, [true]), false);
+  assert.equal(bcall('setAllowFds(Z)Z', bundle, [false]), true);
+  bcall('setDefusable(Z)V', bundle, [true]);
+  assert.equal(bundle.$peer.defusable, true);
+  assert.equal(bstat('setDefusable(Landroid/os/Bundle;Z)Landroid/os/Bundle;', [bundle, false]), bundle);
+  assert.equal(bundle.$peer.defusable, false);
+  assert.equal(bcall('getSize()I', bundle), 0);
+  const parcelBundle = vm.allocateRawObject(B);
+  parcelBundle.$peer = { map: new Map() };
+  bcall('<init>(Landroid/os/Parcel;)V', parcelBundle, [{ $peer: { dataSize: 16 } }]);
+  assert.equal(bcall('getSize()I', parcelBundle), 16);
+
+  bcall('putString(Ljava/lang/String;Ljava/lang/String;)V', bundle, ['name', 'apk.js']);
+  bcall('putObject(Ljava/lang/String;Ljava/lang/Object;)V', bundle, ['object', { id: 1 }]);
+  bcall('putIBinder(Ljava/lang/String;Landroid/os/IBinder;)V', bundle, ['binder', { binder: true }]);
+  bcall('putParcelableList(Ljava/lang/String;Ljava/util/List;)V', bundle, ['list', { $data: [1, 2] }]);
+  bcall('putChar(Ljava/lang/String;C)V', bundle, ['letter', 65]);
+  assert.equal(bcall('getChar(Ljava/lang/String;C)C', bundle, ['letter', 66]), 65);
+  assert.equal(bcall('getChar(Ljava/lang/String;C)C', bundle, ['missing', 66]), 66);
+  assert.deepEqual(bcall('getIBinder(Ljava/lang/String;)Landroid/os/IBinder;', bundle, ['binder']), { binder: true });
+  const filtered = bcall('filterValues()Landroid/os/Bundle;', bundle);
+  assert.notEqual(filtered.$peer.map, bundle.$peer.map);
+  assert.equal(filtered.$peer.map.get('name'), 'apk.js');
+  assert.equal(bcall('toShortString()Ljava/lang/String;', vm.instantiate(B, [])), 'Bundle[EMPTY]');
+  assert.ok(bcall('toShortString()Ljava/lang/String;', bundle).startsWith('Bundle[{'));
+  const proto = { $peer: {} };
+  bcall('dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V', bundle, [proto, 9n]);
+  assert.equal(proto.$peer.written[0].fieldId, 9);
+  assert.ok(Array.isArray(proto.$peer.written[0].bundle));
+
+  // ColorStateList
+  const CSL = 'Landroid/content/res/ColorStateList;';
+  const focus = 0x01010020;
+  const stateSpecs = [[focus], []];
+  const stateArray = vm.newArray('[[I', 2, null);
+  stateArray.$data[0] = vm.newArray('[I', 1, [focus]);
+  stateArray.$data[1] = vm.newArray('[I', 0, []);
+  const colorArray = vm.newArray('[I', 2, [0xff112233, 0xff445566]);
+  const csl = vm.instantiate(CSL, [stateArray, colorArray]);
+  const ccall = (key, args = []) => peerCall(CSL, key, csl, args);
+  const cstat = (key, args = []) => stat(CSL, key, args);
+  assert.equal(ccall('hasFocusStateSpecified()Z'), 1);
+  assert.equal(ccall('isOpaque()Z'), 1);
+  assert.equal(ccall('getChangingConfigurations()I'), 0);
+  assert.equal(ccall('canApplyTheme()Z'), 0);
+  assert.equal(ccall('hasState(I)Z', [focus]), 1);
+  assert.equal(ccall('hasState(I)Z', [123]), 0);
+  assert.deepEqual(Array.from(ccall('getColors()[I').$data), [0xff112233, 0xff445566]);
+  const states = ccall('getStates()[[I');
+  assert.equal(states.$data.length, 2);
+  assert.deepEqual(Array.from(states.$data[0].$data), [focus]);
+
+  const shifted = ccall('withLStar(F)Landroid/content/res/ColorStateList;', [50]);
+  assert.equal(shifted.$peer.lStar, 50);
+  assert.equal(shifted.$peer.colors.length, 2);
+  assert.equal(((shifted.$peer.colors[0] >>> 24) & 0xff), 0xff);
+  const themed = ccall('obtainForTheme(Landroid/content/res/Resources$Theme;)Landroid/content/res/ColorStateList;', [null]);
+  assert.notEqual(themed, csl);
+  assert.notEqual(themed.$peer.colors, csl.$peer.colors);
+  assert.deepEqual(themed.$peer.colors, csl.$peer.colors);
+  const constantState = ccall('getConstantState()Landroid/content/res/ConstantState;');
+  const recreated = constantState.$peer.newInstance();
+  assert.deepEqual(recreated.$peer.colors, csl.$peer.colors);
+  assert.equal(ccall('describeContents()I'), 0);
+  ccall('writeToParcel(Landroid/os/Parcel;I)V', [null, 0]);
+
+  const resources = { getColorStateList(id) { return id === 7 ? { states: [[]], colors: [0xff000000], color: 0xff000000 } : null; } };
+  const fromXml = cstat('createFromXml(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;)Landroid/content/res/ColorStateList;',
+    [resources, { $peer: { resId: 7 } }]);
+  assert.deepEqual(Array.from(fromXml.$peer.colors), [0xff000000]);
+  assert.equal(fromXml.$peer.states.length, 1);
+  const emptyXml = cstat('createFromXml(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/content/res/Resources$Theme;)Landroid/content/res/ColorStateList;',
+    [null, {}, null]);
+  assert.deepEqual(Array.from(emptyXml.$peer.colors), [0]);
+}
+
 console.log('framework state OK');

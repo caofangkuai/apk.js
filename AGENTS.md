@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第六十轮 WebSettings/Sensor 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources、`ea05419` UsbManager、`34089cf` SignalStrength、`80d5041` TextUtils、`4f40b9c` Settings$System、`e9f06b9` PopupWindow、`0d4b68e` Settings$Secure、`8ed8093` Configuration、`9efd568` ViewConfiguration、`2e654fb` ViewGroup、`793cc92` DownloadManager、`6fd0f25` CameraManager、`df7f910` SensorManager、`ce68af6` Rect、`5533e16` WindowManager、`2591e49` Typeface；本轮 WebSettings/Sensor 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 484 个类 / 12205 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11780/12736，缺失 956（`--json=/tmp/sdk25.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：`Configuration`、`ViewConfiguration`、`ViewGroup`、`DownloadManager`、`CameraManager`、`SensorManager`、`Rect`、`WindowManager`、`WindowMetrics`、`Typeface`、`WebSettings`、`Sensor` 均已 0 缺失。按最新缺口排序，下一批最大缺口是 `android.os/Bundle`（15）、`android.content.res/ColorStateList`（14）、`android.os/Handler`（14）、`android.hardware/Camera`（14）。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第六十一轮 Bundle/ColorStateList 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources、`ea05419` UsbManager、`34089cf` SignalStrength、`80d5041` TextUtils、`4f40b9c` Settings$System、`e9f06b9` PopupWindow、`0d4b68e` Settings$Secure、`8ed8093` Configuration、`9efd568` ViewConfiguration、`2e654fb` ViewGroup、`793cc92` DownloadManager、`6fd0f25` CameraManager、`df7f910` SensorManager、`ce68af6` Rect、`5533e16` WindowManager、`2591e49` Typeface、`a21beb7` WebSettings/Sensor；本轮 Bundle/ColorStateList 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 484 个类 / 12234 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11809/12736，缺失 927（`--json=/tmp/sdk25.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：`Configuration`、`ViewConfiguration`、`ViewGroup`、`DownloadManager`、`CameraManager`、`SensorManager`、`Rect`、`WindowManager`、`WindowMetrics`、`Typeface`、`WebSettings`、`Sensor`、`Bundle`、`ColorStateList` 均已 0 缺失。按最新缺口排序，下一批最大缺口是 `android.os/Handler`（14）、`android.hardware/Camera`（14）、`android.os/VibrationEffect`（14）、`android.provider/MediaStore`（13）。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=3000` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,21 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-05 第六十一轮：Bundle/ColorStateList 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.os.Bundle`（15）与 `android.content.res.ColorStateList`（14），均已 0 缺失：
+
+1. **Bundle 构造**：新增 `Bundle(Parcel)` / `Bundle(Parcel,int)` 记录 parcel dataSize；静态 `forPair` 生成单键 Bundle。
+2. **Bundle 策略**：`setAllowFds` 返回旧值并保存；实例/静态 `setDefusable` 写入 defusable；`getSize` 返回 Parcel 尺寸。
+3. **Bundle 读写**：`filterValues` 返回独立副本；`putObject`/`putParcelableList`/`putIBinder` 与 `getIBinder` 走真实 Map；`getChar(String,C)` 支持默认值。
+4. **Bundle 输出**：`toShortString` 空表返回 `Bundle[EMPTY]`；`dumpDebug` 写入带 fieldId 的键值快照。
+5. **ColorStateList 构造**：两个 `createFromXml` 重载从 parser 的 resId 委托 Resources 解析，缺失时返回空状态表。
+6. **ColorStateList 查询**：`canApplyTheme`、`getChangingConfigurations`、`hasFocusStateSpecified`、`isOpaque`、`hasState`、`getStates`、`getColors`、`getConstantState`（含 newInstance）全部基于真实 states/colors。
+7. **ColorStateList 变换**：`withLStar` 按 CIE L* 调整线性 RGB 亮度并保留 alpha；`obtainForTheme` 返回独立副本。
+8. **回归**：`tests/framework-state.mjs` 新增第 62 段，覆盖 Bundle 构造/策略/读写/输出与 ColorStateList 查询/变换/XML。
+9. **全流程**：`docs:coverage`（484 类 / 12234 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+10. **覆盖率**：`check-sdk` 缺失 956 → 927（Bundle/ColorStateList 0 缺失），方法覆盖 11780/12736 → 11809/12736。
 
 ### 本轮已完成（2026-12-05 第六十轮：WebSettings/Sensor 隐藏 API）
 
