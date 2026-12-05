@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第四十五轮 UsbManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources；本轮 UsbManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11881 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11452/12733，缺失 1281（`--json=/tmp/sdk19.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：`UsbManager` 已 0 缺失。按 `/tmp/sdk19.json` 重新排序，下一批最大缺口是 `android.telephony.SignalStrength`（27）、`android.text.TextUtils`（25）。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第四十六轮 SignalStrength 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources、`ea05419` UsbManager；本轮 SignalStrength 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11909 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11479/12733，缺失 1254（`--json=/tmp/sdk20.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：`SignalStrength` 已 0 缺失。按 `/tmp/sdk20.json` 重新排序，下一批最大缺口是 `android.text.TextUtils`（25）、`android.provider.Settings$System`（25）。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=3000` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,20 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-05 第四十六轮：SignalStrength 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.telephony.SignalStrength`（27），已 0 缺失：
+
+1. **状态容器**：新增 `signalStrengthDefaults()`/`signalStrengthState(peer)`（`peer.$ss`），保存 GSM/CDMA/EVDO/LTE/NR/TD-SCDMA/WCDMA 的电平、dBm、ASU、误码率及时间戳。
+2. **构造**：无参、六制式 `CellSignalStrength`、V1_0/V1_2/V1_4/V1_6 HIDL 结构、拷贝构造与 Parcel 构造全部解析进真实状态；`newFromBundle` 从 Bundle 还原。
+3. **写回**：`copyFrom`、`writeToParcel`、`fillInNotifierBundle` 序列化完整状态。
+4. **电平重算**：`updateLevel` 依据 dBm/RSRP/RSCP 阈值重算各制式 level 并刷新时间戳。
+5. **查询**：全部 legacy getter（GSM/CDMA/EVDO/LTE/NR/TD-SCDMA/WCDMA 的 level/dBm/ASU/RSRP/RSRQ/RSSNR/CQI/RSCP/ECIO 等）、`getLevel` 取各制式最大值、ASU 缺失时按公式回算。
+6. **多制式列表**：`getCellSignalStrengths(Class)` 按类描述符过滤，返回带 level/dBm 的 `CellSignalStrength*` 对象。
+7. **回归**：`tests/framework-state.mjs` 新增第 47 段，覆盖默认值、构造、Parcel/Bundle 往返、level 重算与按类过滤。
+8. **全流程**：`docs:coverage`（483 类 / 11909 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+9. **覆盖率**：`check-sdk` 缺失 1281 → 1254（SignalStrength 0 缺失），方法覆盖 11452/12733 → 11479/12733。
 
 ### 本轮已完成（2026-12-05 第四十五轮：UsbManager 隐藏 API）
 

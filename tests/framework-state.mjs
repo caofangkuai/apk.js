@@ -3290,4 +3290,118 @@ assert.equal(stat(USB, 'usbGadgetHalVersionToString(I)Ljava/lang/String;', [1]),
 assert.equal(stat(USB, 'usbGadgetHalVersionToString(I)Ljava/lang/String;', [9]), 'USB_GADGET_HAL_VERSION_UNKNOWN');
 }
 
+/* 47. SignalStrength：各制式状态、构造/Parcel/Bundle 往返与 level 重算 */
+{
+const SIG = 'Landroid/telephony/SignalStrength;';
+const strength = {};
+call(SIG, '<init>()V', strength);
+assert.equal(call(SIG, 'getLevel()I', strength), 4);
+assert.equal(call(SIG, 'getAsuLevel()I', strength), 97);
+assert.equal(call(SIG, 'getDbm()I', strength), -50);
+assert.equal(call(SIG, 'getGsmLevel()I', strength), 4);
+assert.equal(call(SIG, 'getGsmAsuLevel()I', strength), 97);
+assert.equal(call(SIG, 'getGsmSignalStrength()I', strength), 31);
+assert.equal(call(SIG, 'getCdmaLevel()I', strength), 0);
+assert.equal(call(SIG, 'getCdmaDbm()I', strength), -1);
+assert.equal(call(SIG, 'getCdmaAsuLevel()I', strength), 16);
+assert.equal(call(SIG, 'getEvdoLevel()I', strength), 0);
+assert.equal(call(SIG, 'getEvdoAsuLevel()I', strength), 16);
+assert.equal(call(SIG, 'getLteLevel()I', strength), 4);
+assert.equal(call(SIG, 'getLteDbm()I', strength), -50);
+assert.equal(call(SIG, 'getLteAsuLevel()I', strength), 97);
+assert.equal(call(SIG, 'getLteSignalStrength()I', strength), 31);
+assert.equal(call(SIG, 'getLteRsrp()I', strength), -50);
+assert.equal(call(SIG, 'getLteRsrq()I', strength), -10);
+assert.equal(call(SIG, 'getLteRssnr()I', strength), 300);
+assert.equal(call(SIG, 'getLteCqi()I', strength), 15);
+assert.equal(call(SIG, 'getNrLevel()I', strength), 4);
+assert.equal(call(SIG, 'getTdScdmaDbm()I', strength), -50);
+assert.equal(call(SIG, 'getTdScdmaLevel()I', strength), 4);
+assert.equal(call(SIG, 'getTdScdmaAsuLevel()I', strength), 97);
+assert.equal(call(SIG, 'getWcdmaRscp()I', strength), -50);
+assert.equal(call(SIG, 'getWcdmaDbm()I', strength), -50);
+assert.equal(call(SIG, 'getWcdmaLevel()I', strength), 4);
+assert.equal(call(SIG, 'getWcdmaAsuLevel()I', strength), 97);
+assert.equal(call(SIG, 'isGsm()Z', strength), true);
+assert.equal(call(SIG, 'describeContents()I', strength), 0);
+assert.ok(call(SIG, 'getTimestampMillis()J', strength) > 0n);
+
+strength.$ss.lte.rsrp = -120;
+strength.$ss.lte.rsrq = -25;
+strength.$ss.gsm.dbm = -110;
+call(SIG, 'updateLevel(Landroid/os/PersistableBundle;Landroid/telephony/ServiceState;)V', strength, [null, null]);
+assert.equal(call(SIG, 'getLteLevel()I', strength), 1);
+assert.equal(call(SIG, 'getGsmLevel()I', strength), 0);
+assert.equal(call(SIG, 'getLevel()I', strength), 4);
+
+const composite = {};
+call(SIG, '<init>(Landroid/telephony/CellSignalStrengthCdma;Landroid/telephony/CellSignalStrengthGsm;Landroid/telephony/CellSignalStrengthWcdma;Landroid/telephony/CellSignalStrengthTdscdma;Landroid/telephony/CellSignalStrengthLte;Landroid/telephony/CellSignalStrengthNr;)V',
+  composite, [
+    { $peer: { level: 2, dbm: -90, ecio: -5, asu: 8 } },
+    { $peer: { level: 3, dbm: -80, asu: 20, signalStrength: 20, bitErrorRate: 1 } },
+    { $peer: { level: 2, dbm: -100, rscp: -100, asu: 16 } },
+    { $peer: { level: 3, dbm: -85 } },
+    { $peer: { level: 1, rsrp: -120, rsrq: -20 } },
+    { $peer: { level: 2, dbm: -90 } },
+  ]);
+assert.equal(call(SIG, 'getCdmaLevel()I', composite), 2);
+assert.equal(call(SIG, 'getGsmLevel()I', composite), 3);
+assert.equal(call(SIG, 'getGsmSignalStrength()I', composite), 20);
+assert.equal(call(SIG, 'getWcdmaLevel()I', composite), 2);
+assert.equal(call(SIG, 'getTdScdmaLevel()I', composite), 3);
+assert.equal(call(SIG, 'getLteLevel()I', composite), 1);
+assert.equal(call(SIG, 'getNrLevel()I', composite), 2);
+
+const hidl1 = {};
+call(SIG, '<init>(Landroid/hardware/radio/V1_0/SignalStrength;)V', hidl1,
+  [{ $peer: { gw: { signalStrength: 20, bitErrorRate: 2 } } }]);
+assert.equal(call(SIG, 'getGsmSignalStrength()I', hidl1), 20);
+assert.equal(call(SIG, 'getGsmDbm()I', hidl1), -73);
+assert.equal(call(SIG, 'getGsmLevel()I', hidl1), 4);
+const hidl2 = {};
+call(SIG, '<init>(Landroid/hardware/radio/V1_2/SignalStrength;)V', hidl2,
+  [{ $peer: { gsm: { signalStrength: 10 }, lte: { rsrp: -100 } } }]);
+assert.equal(call(SIG, 'getGsmDbm()I', hidl2), -93);
+assert.equal(call(SIG, 'getGsmLevel()I', hidl2), 2);
+assert.equal(call(SIG, 'getLteLevel()I', hidl2), 3);
+const hidl4 = {};
+call(SIG, '<init>(Landroid/hardware/radio/V1_4/SignalStrength;)V', hidl4,
+  [{ $peer: { lte: { rsrp: -118, rsrq: -22 } } }]);
+assert.equal(call(SIG, 'getLteLevel()I', hidl4), 1);
+const hidl6 = {};
+call(SIG, '<init>(Landroid/hardware/radio/V1_6/SignalStrength;)V', hidl6,
+  [{ $peer: { nr: { ssRsrp: -95 }, lte: { rsrp: -90 } } }]);
+assert.equal(call(SIG, 'getNrLevel()I', hidl6), 2);
+assert.equal(call(SIG, 'getLteLevel()I', hidl6), 4);
+
+const copied = {};
+call(SIG, '<init>(Landroid/telephony/SignalStrength;)V', copied, [composite]);
+assert.equal(call(SIG, 'getLteLevel()I', copied), 1);
+const copiedAgain = {};
+call(SIG, 'copyFrom(Landroid/telephony/SignalStrength;)V', copiedAgain, [composite]);
+assert.equal(call(SIG, 'getNrLevel()I', copiedAgain), 2);
+
+composite.$ss.timestampMillis = 123456789;
+const parcel = { $peer: {} };
+call(SIG, 'writeToParcel(Landroid/os/Parcel;I)V', composite, [parcel, 0]);
+const restored = {};
+call(SIG, '<init>(Landroid/os/Parcel;)V', restored, [parcel]);
+assert.equal(call(SIG, 'getLteLevel()I', restored), 1);
+assert.equal(call(SIG, 'getTimestampMillis()J', restored), 123456789n);
+
+const bundle = { $peer: {} };
+call(SIG, 'fillInNotifierBundle(Landroid/os/Bundle;)V', composite, [bundle]);
+assert.equal(bundle.$peer.SignalStrength.lte.level, 1);
+assert.equal(bundle.$peer.timestampMillis, 123456789);
+const fromBundle = stat(SIG, 'newFromBundle(Landroid/os/Bundle;)Landroid/telephony/SignalStrength;', [bundle]);
+assert.equal(fromBundle.$peer.$ss.lte.level, 1);
+
+const lteCells = call(SIG, 'getCellSignalStrengths(Ljava/lang/Class;)Ljava/util/List;', composite,
+  [{ $descriptor: 'Landroid/telephony/CellSignalStrengthLte;' }]);
+assert.equal(lteCells.$peer.items.length, 1);
+assert.equal(lteCells.$peer.items[0].$peer.level, 1);
+const allCells = call(SIG, 'getCellSignalStrengths(Ljava/lang/Class;)Ljava/util/List;', composite, [null]);
+assert.equal(allCells.$peer.items.length, 6);
+}
+
 console.log('framework state OK');

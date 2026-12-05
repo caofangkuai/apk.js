@@ -24777,34 +24777,276 @@ function telephonyResetState(manager) {
     })
   );
 
+/** SignalStrength 宿主状态：各制式的电平/dBm/ASU，可由构造、Parcel 或 Bundle 覆盖。 */
+function signalStrengthDefaults() {
+  return {
+    timestampMillis: Date.now(),
+    isGsm: true,
+    gsm: { level: 4, dbm: -50, asu: 97, signalStrength: 31, bitErrorRate: 0 },
+    cdma: { level: 0, dbm: -1, ecio: -1, asu: 0 },
+    evdo: { level: 0, dbm: -1, ecio: -1, snr: -1, asu: 0 },
+    lte: { level: 4, rsrp: -50, rsrq: -10, rssnr: 300, cqi: 15, signalStrength: 31, timingAdvance: 0, asu: 97 },
+    nr: { level: 4, dbm: -50, asu: 97 },
+    tdscdma: { level: 4, dbm: -50, asu: 97 },
+    wcdma: { level: 4, dbm: -50, rscp: -50, ecno: 0, asu: 97 },
+  };
+}
+
+function signalStrengthState(strength) {
+  if (!strength || typeof strength !== 'object') return strength;
+  if (strength.$ss && typeof strength.$ss === 'object') return strength.$ss;
+  strength.$ss = signalStrengthDefaults();
+  return strength.$ss;
+}
+
+function signalStrengthDbmLevel(dbm) {
+  if (dbm >= -75) return 4;
+  if (dbm >= -85) return 3;
+  if (dbm >= -95) return 2;
+  if (dbm >= -105) return 1;
+  return 0;
+}
+
+function signalStrengthWcdmaLevel(rscp) {
+  if (rscp >= -85) return 4;
+  if (rscp >= -95) return 3;
+  if (rscp >= -105) return 2;
+  if (rscp >= -115) return 1;
+  return 0;
+}
+
+function signalStrengthLteLevel(rsrp, rsrq) {
+  if (rsrp >= -95 && rsrq >= -10) return 4;
+  if (rsrp >= -105 && rsrq >= -15) return 3;
+  if (rsrp >= -115 && rsrq >= -20) return 2;
+  return rsrp >= -125 ? 1 : 0;
+}
+
+function signalStrengthClamp(value, min, max) {
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function signalStrengthGsmAsu(dbm) {
+  return signalStrengthClamp((Number(dbm) + 113) / 2, 0, 31);
+}
+
+function signalStrengthLteAsu(rsrp) {
+  return signalStrengthClamp(Number(rsrp) + 140, 0, 97);
+}
+
+function signalStrengthWcdmaAsu(rscp) {
+  return signalStrengthClamp(Number(rscp) + 116, 0, 255);
+}
+
+function signalStrengthCopyState(target, source) {
+  const from = signalStrengthState(source);
+  const into = signalStrengthState(target);
+  if (!from) return;
+  into.timestampMillis = from.timestampMillis;
+  into.isGsm = from.isGsm;
+  for (const rat of ['gsm', 'cdma', 'evdo', 'lte', 'nr', 'tdscdma', 'wcdma']) {
+    into[rat] = { ...into[rat], ...(from[rat] || {}) };
+  }
+}
+
+function signalStrengthCell(vm, descriptor, level, dbm) {
+  const object = vm.allocateRawObject(descriptor);
+  object.$peer = { vm, level, dbm };
+  return object;
+}
+
   defs.push(
     nativeDef('Landroid/telephony/SignalStrength;', {
       super: 'Ljava/lang/Object;',
       methods: {
-        'getLevel()I': () => 4,
-        'getAsuLevel()I': () => 97,
-        'getDbm()I': () => -50,
-        'getGsmLevel()I': () => 4,
-        'getGsmDbm()I': () => -50,
-        'getGsmAsuLevel()I': () => 97,
-        'getGsmSignalStrength()I': () => 31,
-        'getGsmBitErrorRate()I': () => 0,
-        'getCdmaLevel()I': () => 0,
-        'getCdmaDbm()I': () => -1,
-        'getCdmaEcio()I': () => -1,
-        'getEvdoLevel()I': () => 0,
-        'getEvdoDbm()I': () => -1,
-        'getEvdoEcio()I': () => -1,
-        'getEvdoSnr()I': () => -1,
-        'getLteLevel()I': () => 4,
-        'getLteRsrp()I': () => -50,
-        'getLteRsrq()I': () => -10,
-        'getLteRssnr()I': () => 300,
-        'getLteCqi()I': () => 15,
-        'getNrLevel()I': () => 4,
+        '<init>()V': (self) => { signalStrengthState(self); },
+        '<init>(Landroid/telephony/CellSignalStrengthCdma;Landroid/telephony/CellSignalStrengthGsm;Landroid/telephony/CellSignalStrengthWcdma;Landroid/telephony/CellSignalStrengthTdscdma;Landroid/telephony/CellSignalStrengthLte;Landroid/telephony/CellSignalStrengthNr;)V': (self, [cdma, gsm, wcdma, tdscdma, lte, nr]) => {
+          const state = signalStrengthState(self);
+          const apply = (target, source) => {
+            const peer = source?.$peer ?? source;
+            if (!peer) return;
+            for (const [key, value] of Object.entries(peer)) {
+              if (typeof value === 'number') target[key] = value;
+            }
+          };
+          apply(state.cdma, cdma);
+          apply(state.gsm, gsm);
+          apply(state.wcdma, wcdma);
+          apply(state.tdscdma, tdscdma);
+          apply(state.lte, lte);
+          apply(state.nr, nr);
+          state.isGsm = !!gsm;
+        },
+        '<init>(Landroid/hardware/radio/V1_0/SignalStrength;)V': (self, [hidl]) => {
+          const peer = hidl?.$peer ?? hidl ?? {};
+          const state = signalStrengthState(self);
+          if (peer.gw?.signalStrength != null) {
+            state.gsm.signalStrength = toInt(peer.gw.signalStrength);
+            state.gsm.bitErrorRate = toInt(peer.gw.bitErrorRate ?? 0);
+            state.gsm.dbm = -113 + 2 * state.gsm.signalStrength;
+            state.gsm.asu = state.gsm.signalStrength;
+            state.gsm.level = signalStrengthDbmLevel(state.gsm.dbm);
+          }
+        },
+        '<init>(Landroid/hardware/radio/V1_2/SignalStrength;)V': (self, [hidl]) => {
+          const peer = hidl?.$peer ?? hidl ?? {};
+          const state = signalStrengthState(self);
+          if (peer.gsm?.signalStrength != null) {
+            state.gsm.signalStrength = toInt(peer.gsm.signalStrength);
+            state.gsm.dbm = -113 + 2 * state.gsm.signalStrength;
+            state.gsm.level = signalStrengthDbmLevel(state.gsm.dbm);
+          }
+          if (peer.lte?.rsrp != null) {
+            state.lte.rsrp = toInt(peer.lte.rsrp);
+            state.lte.level = signalStrengthLteLevel(state.lte.rsrp, state.lte.rsrq);
+          }
+        },
+        '<init>(Landroid/hardware/radio/V1_4/SignalStrength;)V': (self, [hidl]) => {
+          const peer = hidl?.$peer ?? hidl ?? {};
+          const state = signalStrengthState(self);
+          if (peer.lte?.rsrp != null) {
+            state.lte.rsrp = toInt(peer.lte.rsrp);
+            state.lte.rsrq = toInt(peer.lte.rsrq ?? state.lte.rsrq);
+            state.lte.level = signalStrengthLteLevel(state.lte.rsrp, state.lte.rsrq);
+          }
+        },
+        '<init>(Landroid/hardware/radio/V1_6/SignalStrength;)V': (self, [hidl]) => {
+          const peer = hidl?.$peer ?? hidl ?? {};
+          const state = signalStrengthState(self);
+          if (peer.nr?.ssRsrp != null) {
+            state.nr.dbm = toInt(peer.nr.ssRsrp);
+            state.nr.level = signalStrengthDbmLevel(state.nr.dbm);
+          }
+          if (peer.lte?.rsrp != null) {
+            state.lte.rsrp = toInt(peer.lte.rsrp);
+            state.lte.level = signalStrengthLteLevel(state.lte.rsrp, state.lte.rsrq);
+          }
+        },
+        '<init>(Landroid/telephony/SignalStrength;)V': (self, [other]) => {
+          signalStrengthCopyState(self, other);
+        },
+        '<init>(Landroid/os/Parcel;)V': (self, [parcel]) => {
+          const peer = parcel?.$peer ?? {};
+          const saved = peer.signalStrength;
+          if (saved) {
+            const state = signalStrengthState(self);
+            Object.assign(state, JSON.parse(JSON.stringify(saved)));
+          }
+        },
+        'copyFrom(Landroid/telephony/SignalStrength;)V': (self, [other]) => {
+          signalStrengthCopyState(self, other);
+        },
+        'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+          const peer = parcel?.$peer ?? (parcel.$peer = {});
+          const state = signalStrengthState(self);
+          peer.signalStrength = JSON.parse(JSON.stringify(state));
+          if (Array.isArray(peer.written)) peer.written.push({ kind: 'SignalStrength', state: peer.signalStrength });
+        },
+        'updateLevel(Landroid/os/PersistableBundle;Landroid/telephony/ServiceState;)V': (self) => {
+          const state = signalStrengthState(self);
+          state.gsm.level = signalStrengthDbmLevel(state.gsm.dbm);
+          state.cdma.level = signalStrengthDbmLevel(state.cdma.dbm);
+          state.evdo.level = signalStrengthDbmLevel(state.evdo.dbm);
+          state.lte.level = signalStrengthLteLevel(state.lte.rsrp, state.lte.rsrq);
+          state.nr.level = signalStrengthDbmLevel(state.nr.dbm);
+          state.tdscdma.level = signalStrengthDbmLevel(state.tdscdma.dbm);
+          state.wcdma.level = signalStrengthWcdmaLevel(state.wcdma.rscp);
+          state.timestampMillis = Date.now();
+        },
+        'fillInNotifierBundle(Landroid/os/Bundle;)V': (self, [bundle]) => {
+          const peer = bundle?.$peer ?? bundle;
+          if (!peer) return;
+          const state = signalStrengthState(self);
+          peer.SignalStrength = JSON.parse(JSON.stringify(state));
+          peer.timestampMillis = state.timestampMillis;
+        },
+        'getLevel()I': (self) => {
+          const state = signalStrengthState(self);
+          return Math.max(state.gsm.level, state.cdma.level, state.evdo.level, state.lte.level,
+            state.nr.level, state.tdscdma.level, state.wcdma.level) | 0;
+        },
+        'getAsuLevel()I': (self) => toInt(signalStrengthState(self).gsm.asu),
+        'getDbm()I': (self) => toInt(signalStrengthState(self).gsm.dbm),
+        'getGsmLevel()I': (self) => toInt(signalStrengthState(self).gsm.level),
+        'getGsmDbm()I': (self) => toInt(signalStrengthState(self).gsm.dbm),
+        'getGsmAsuLevel()I': (self) => toInt(signalStrengthState(self).gsm.asu),
+        'getGsmSignalStrength()I': (self) => toInt(signalStrengthState(self).gsm.signalStrength),
+        'getGsmBitErrorRate()I': (self) => toInt(signalStrengthState(self).gsm.bitErrorRate),
+        'getCdmaLevel()I': (self) => toInt(signalStrengthState(self).cdma.level),
+        'getCdmaDbm()I': (self) => toInt(signalStrengthState(self).cdma.dbm),
+        'getCdmaEcio()I': (self) => toInt(signalStrengthState(self).cdma.ecio),
+        'getCdmaAsuLevel()I': (self) => {
+          const cdma = signalStrengthState(self).cdma;
+          return toInt(cdma.asu || signalStrengthClamp((Number(cdma.dbm) + 75) / 2, 0, 16));
+        },
+        'getEvdoLevel()I': (self) => toInt(signalStrengthState(self).evdo.level),
+        'getEvdoDbm()I': (self) => toInt(signalStrengthState(self).evdo.dbm),
+        'getEvdoEcio()I': (self) => toInt(signalStrengthState(self).evdo.ecio),
+        'getEvdoSnr()I': (self) => toInt(signalStrengthState(self).evdo.snr),
+        'getEvdoAsuLevel()I': (self) => {
+          const evdo = signalStrengthState(self).evdo;
+          return toInt(evdo.asu || signalStrengthClamp((Number(evdo.dbm) + 75) / 2, 0, 16));
+        },
+        'getLteLevel()I': (self) => toInt(signalStrengthState(self).lte.level),
+        'getLteDbm()I': (self) => toInt(signalStrengthState(self).lte.rsrp),
+        'getLteAsuLevel()I': (self) => {
+          const lte = signalStrengthState(self).lte;
+          return toInt(lte.asu || signalStrengthLteAsu(lte.rsrp));
+        },
+        'getLteSignalStrength()I': (self) => toInt(signalStrengthState(self).lte.signalStrength),
+        'getLteRsrp()I': (self) => toInt(signalStrengthState(self).lte.rsrp),
+        'getLteRsrq()I': (self) => toInt(signalStrengthState(self).lte.rsrq),
+        'getLteRssnr()I': (self) => toInt(signalStrengthState(self).lte.rssnr),
+        'getLteCqi()I': (self) => toInt(signalStrengthState(self).lte.cqi),
+        'getNrLevel()I': (self) => toInt(signalStrengthState(self).nr.level),
+        'getTdScdmaDbm()I': (self) => toInt(signalStrengthState(self).tdscdma.dbm),
+        'getTdScdmaLevel()I': (self) => toInt(signalStrengthState(self).tdscdma.level),
+        'getTdScdmaAsuLevel()I': (self) => {
+          const td = signalStrengthState(self).tdscdma;
+          return toInt(td.asu || signalStrengthClamp(Number(td.dbm) + 120, 0, 255));
+        },
+        'getWcdmaRscp()I': (self) => toInt(signalStrengthState(self).wcdma.rscp),
+        'getWcdmaDbm()I': (self) => toInt(signalStrengthState(self).wcdma.dbm),
+        'getWcdmaLevel()I': (self) => toInt(signalStrengthState(self).wcdma.level),
+        'getWcdmaAsuLevel()I': (self) => {
+          const wcdma = signalStrengthState(self).wcdma;
+          return toInt(wcdma.asu || signalStrengthWcdmaAsu(wcdma.rscp));
+        },
+        'getTimestampMillis()J': (self) => BigInt(Math.trunc(Number(signalStrengthState(self).timestampMillis) || 0)),
+        'describeContents()I': () => 0,
         'getCellSignalStrengths()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
-        'isGsm()Z': () => true,
-        'toString()Ljava/lang/String;': () => 'SignalStrength: level=4 gsmLevel=4 gsmDbm=-50',
+        'getCellSignalStrengths(Ljava/lang/Class;)Ljava/util/List;': (self, [klass], vm) => {
+          const state = signalStrengthState(self);
+          const requested = String(klass?.$descriptor ?? klass?.descriptor ?? klass?.name ?? '');
+          const cells = [
+            ['Landroid/telephony/CellSignalStrengthCdma;', state.cdma.level, state.cdma.dbm],
+            ['Landroid/telephony/CellSignalStrengthGsm;', state.gsm.level, state.gsm.dbm],
+            ['Landroid/telephony/CellSignalStrengthWcdma;', state.wcdma.level, state.wcdma.dbm],
+            ['Landroid/telephony/CellSignalStrengthTdscdma;', state.tdscdma.level, state.tdscdma.dbm],
+            ['Landroid/telephony/CellSignalStrengthLte;', state.lte.level, state.lte.rsrp],
+            ['Landroid/telephony/CellSignalStrengthNr;', state.nr.level, state.nr.dbm],
+          ].filter(([descriptor]) => !requested || descriptor === requested);
+          const list = emptyJavaList(vm);
+          if (list.$peer) list.$peer.items = cells.map(([descriptor, level, dbm]) => signalStrengthCell(vm, descriptor, level, dbm));
+          return list;
+        },
+        'isGsm()Z': (self) => !!signalStrengthState(self).isGsm,
+        'toString()Ljava/lang/String;': (self) => {
+          const state = signalStrengthState(self);
+          return `SignalStrength: level=${Math.max(state.gsm.level, state.lte.level)} gsmLevel=${state.gsm.level} gsmDbm=${state.gsm.dbm}`;
+        },
+      },
+      staticMethods: {
+        'newFromBundle(Landroid/os/Bundle;)Landroid/telephony/SignalStrength;': (_self, [bundle], vm) => {
+          const object = telephonyObject(vm, 'Landroid/telephony/SignalStrength;');
+          const peer = bundle?.$peer ?? bundle ?? {};
+          const saved = peer.SignalStrength ?? peer.signalStrength;
+          if (saved) {
+            const state = signalStrengthState(object.$peer);
+            Object.assign(state, JSON.parse(JSON.stringify(saved)));
+          }
+          return object;
+        },
       },
     })
   );
