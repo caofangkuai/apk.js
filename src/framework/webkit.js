@@ -227,6 +227,57 @@ const URI_METHODS = {
     const b = String(other?.$peer?.$value ?? '');
     return a < b ? -1 : a > b ? 1 : 0;
   },
+  'toSafeString()Ljava/lang/String;': (self) => {
+    const scheme = self.$scheme;
+    if (scheme && /^(tel|sip|sms|smsto|mailto|nfc)$/i.test(scheme)) {
+      const ssp = self.$opaque ? (self.$ssp ?? self.$path ?? '') : uriText({ ...self, $scheme: null });
+      let masked = '';
+      for (const ch of ssp) masked += (ch === '-' || ch === '@' || ch === '.') ? ch : 'x';
+      let out = `${scheme}:${masked}`;
+      if (self.$fragment !== null && self.$fragment !== undefined) out += '#' + self.$fragment;
+      return out;
+    }
+    return uriText(self);
+  },
+  'getBooleanQueryParameter(Ljava/lang/String;Z)Z': (self, [name, defaultValue]) => {
+    const values = queryParameterMap(self).get(safeDecode(name));
+    if (!values || !values.length) return defaultValue ? 1 : 0;
+    return String(values[0]).toLowerCase() === 'false' ? 0 : 1;
+  },
+  'getCanonicalUri()Landroid/net/Uri;': (self, _args, vm) => {
+    if (String(self.$scheme || '').toLowerCase() !== 'file') return self;
+    const rawPath = String(self.$path || '');
+    const segments = [];
+    for (const part of rawPath.split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') segments.pop();
+      else segments.push(part);
+    }
+    const canonical = `/${segments.join('/')}`;
+    return canonical === rawPath ? self : uriObject(vm, `file://${canonical}`);
+  },
+  'checkFileUriExposed(Ljava/lang/String;)V': (self, [location], vm) => {
+    if (String(self.$scheme || '').toLowerCase() !== 'file') return;
+    if (String(self.$path || '').startsWith('/system/')) return;
+    const report = { uri: uriText(self), location: jsString(location) };
+    (vm.$fileUriExposed ||= []).push(report);
+  },
+  'checkContentUriWithoutPermission(Ljava/lang/String;I)V': (self, [location, flags], vm) => {
+    if (String(self.$scheme || '').toLowerCase() !== 'content') return;
+    if ((Number(flags) & (1 | 2)) !== 0) return;
+    const report = { uri: uriText(self), location: jsString(location), flags: Number(flags) | 0 };
+    (vm.$contentUriWithoutPermission ||= []).push(report);
+  },
+  'isPathPrefixMatch(Landroid/net/Uri;)Z': (self, [other]) => {
+    const otherPeer = other?.$peer ?? other;
+    if (!otherPeer || typeof otherPeer !== 'object') return 0;
+    if ((self.$scheme ?? null) !== (otherPeer.$scheme ?? null)) return 0;
+    if ((self.$authority ?? null) !== (otherPeer.$authority ?? null)) return 0;
+    const prefix = pathSegments(otherPeer);
+    const path = pathSegments(self);
+    if (prefix.length > path.length) return 0;
+    return prefix.every((segment, index) => segment === path[index]) ? 1 : 0;
+  },
 };
 
 const URI_STATIC_METHODS = {
@@ -251,6 +302,13 @@ const URI_STATIC_METHODS = {
   'encode(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;': (_self, [text]) => safeEncode(jsString(text)),
   'decode(Ljava/lang/String;)Ljava/lang/String;': (_self, [text]) => safeDecode(jsString(text)),
   'decode(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;': (_self, [text]) => safeDecode(jsString(text)),
+  'writeToParcel(Landroid/os/Parcel;Landroid/net/Uri;)V': (_self, [parcel, uri]) => {
+    const peer = parcel?.$peer ?? parcel;
+    if (!peer) return;
+    const value = uri ? uriText(uri.$scheme !== undefined ? uri : (uri.$peer ?? {})) : null;
+    peer.uri = value;
+    if (Array.isArray(peer.written)) peer.written.push({ kind: 'Uri', value });
+  },
 };
 
 const URI_BUILDER_METHODS = {

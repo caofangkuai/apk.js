@@ -18692,11 +18692,50 @@ function vmShowChild(self, index) {
       methods: {
         '<init>(Landroid/content/Context;Landroid/view/GestureDetector$OnGestureListener;)V': (self, [context, listener]) => {
           self.object.$listener = listener;
+          self.object.$context = context ?? null;
+          self.object.$longpressEnabled = true;
         },
         '<init>(Landroid/view/GestureDetector$OnGestureListener;)V': (self, [listener]) => {
           self.object.$listener = listener;
+          self.object.$longpressEnabled = true;
         },
-        'setIsLongpressEnabled(Z)V': () => undefined,
+        '<init>(Landroid/view/GestureDetector$OnGestureListener;Landroid/os/Handler;)V': (self, [listener, handler]) => {
+          self.object.$listener = listener;
+          self.object.$handler = handler ?? null;
+          self.object.$longpressEnabled = true;
+        },
+        '<init>(Landroid/content/Context;Landroid/view/GestureDetector$OnGestureListener;Landroid/os/Handler;)V': (self, [context, listener, handler]) => {
+          self.object.$listener = listener;
+          self.object.$context = context ?? null;
+          self.object.$handler = handler ?? null;
+          self.object.$longpressEnabled = true;
+        },
+        '<init>(Landroid/content/Context;Landroid/view/GestureDetector$OnGestureListener;Landroid/os/Handler;Z)V': (self, [context, listener, handler, ignoreMultitouch]) => {
+          self.object.$listener = listener;
+          self.object.$context = context ?? null;
+          self.object.$handler = handler ?? null;
+          self.object.$longpressEnabled = true;
+          self.object.$ignoreMultitouch = !!ignoreMultitouch;
+        },
+        'setOnDoubleTapListener(Landroid/view/GestureDetector$OnDoubleTapListener;)V': (self, [listener]) => {
+          self.object.$doubleTapListener = listener ?? null;
+        },
+        'setContextClickListener(Landroid/view/GestureDetector$OnContextClickListener;)V': (self, [listener]) => {
+          self.object.$contextClickListener = listener ?? null;
+        },
+        'isLongpressEnabled()Z': (self) => (self.object.$longpressEnabled === false ? 0 : 1),
+        'onGenericMotionEvent(Landroid/view/MotionEvent;)Z': (self, [event], vm) => {
+          const listener = self.object.$contextClickListener;
+          if (!listener || !event) return false;
+          const eventPeer = event.$peer ?? event;
+          const toolType = Number(eventPeer?.toolType ?? 0);
+          const buttonState = Number(eventPeer?.buttonState ?? 0);
+          if (toolType !== 2 || (buttonState & 0x20) === 0) return false;
+          return vm.invokeByName('onContextClick', '(Landroid/view/MotionEvent;)Z', listener, [event]) ? true : false;
+        },
+        'setIsLongpressEnabled(Z)V': (self, [enabled]) => {
+          self.object.$longpressEnabled = !!enabled;
+        },
         'onTouchEvent(Landroid/view/MotionEvent;)Z': () => false,
       },
     })
@@ -26401,6 +26440,44 @@ function usbDeliverPermission(vm, intent) {
         ['SOC_MANUFACTURER:Ljava/lang/String;', 'apk.js'],
         ['SOC_MODEL:Ljava/lang/String;', 'browser'],
       ]),
+      staticMethods: {
+        'getSerial()Ljava/lang/String;': () => systemProperty('ro.serialno') || 'unknown',
+        'is64BitAbi(Ljava/lang/String;)Z': (_self, [abi]) => {
+          const name = jsString(abi);
+          return (/(arm64|x86_64|mips64|riscv64)/.test(name) ? 1 : 0);
+        },
+        'ensureFingerprintProperty()V': () => {
+          const properties = systemProperties();
+          if (!properties['ro.build.fingerprint']) {
+            properties['ro.build.fingerprint'] = `apk.js/${properties['ro.product.device']}/${properties['ro.product.device']}:12/${properties['ro.build.display.id']}/1:user/release-keys`;
+          }
+        },
+        'isBuildConsistent()Z': () => {
+          const properties = systemProperties();
+          const fingerprint = String(properties['ro.build.fingerprint'] || '');
+          const id = String(properties['ro.build.id'] || '');
+          return (fingerprint && id && fingerprint.includes(id) ? 1 : 0);
+        },
+        'getFingerprintedPartitions()Ljava/util/List;': (_self, _args, vm) => {
+          const properties = systemProperties();
+          const list = emptyJavaList(vm);
+          for (const name of ['system', 'vendor', 'odm', 'product', 'system_ext']) {
+            const key = name === 'system' ? 'ro.build.fingerprint' : `ro.${name}.build.fingerprint`;
+            const fingerprint = properties[key];
+            if (!fingerprint) continue;
+            const partition = vm.allocateRawObject('Landroid/os/Build$Partition;');
+            partition.$peer = {
+              name,
+              fingerprint,
+              buildTimeMillis: Number(properties['ro.build.date.utc'] || 0) * 1000,
+            };
+            list.$peer.items.push(partition);
+          }
+          return list;
+        },
+        'isDebuggable()Z': () => (systemProperty('ro.debuggable') === '1' ? 1 : 0),
+        'getRadioVersion()Ljava/lang/String;': () => systemProperty('gsm.version.baseband') || null,
+      },
     })
   );
   defs.push(
@@ -31947,7 +32024,48 @@ function audioDefs() {
     nativeDef('Landroid/media/MediaCodecInfo;', {
       super: 'Ljava/lang/Object;',
       methods: {
-        'getName()Ljava/lang/String;': (self) => String(self.className ?? ''),
+        'getName()Ljava/lang/String;': (self) => String(self.className ?? self.name ?? ''),
+        'getCanonicalName()Ljava/lang/String;': (self) => {
+          if (self.canonicalName) return self.canonicalName;
+          const name = String(self.className ?? self.name ?? '');
+          return name.startsWith('OMX.google.') ? `c2.android.${name.slice('OMX.google.'.length)}` : name;
+        },
+        'isAlias()Z': (self) => (self.alias ? 1 : 0),
+        'isVendor()Z': (self) => {
+          const name = String(self.className ?? self.name ?? '');
+          return name.startsWith('OMX.google.') || name.startsWith('c2.android.') ? 0 : 1;
+        },
+        'isSoftwareOnly()Z': (self) => {
+          const name = String(self.className ?? self.name ?? '');
+          return name.startsWith('OMX.google.') || name.startsWith('c2.android.') ? 1 : 0;
+        },
+        'isHardwareAccelerated()Z': (self) => {
+          const name = String(self.className ?? self.name ?? '');
+          return name.startsWith('OMX.google.') || name.startsWith('c2.android.') ? 0 : 1;
+        },
+        'getCapabilitiesForType(Ljava/lang/String;)Landroid/media/MediaCodecInfo$CodecCapabilities;': (self, [mime], vm) => {
+          const type = jsString(mime);
+          const types = self.types || [];
+          if (!types.includes(type)) {
+            vm.throwException('Ljava/lang/IllegalArgumentException;', `Unsupported mime ${type}`);
+          }
+          const capabilities = vm.allocateRawObject('Landroid/media/MediaCodecInfo$CodecCapabilities;');
+          capabilities.$peer = {
+            vm,
+            codecName: String(self.className ?? self.name ?? ''),
+            mime: type,
+            types: [...types],
+            profileLevels: [],
+            colorFormats: [],
+            encoder: !!self.encoder,
+          };
+          return capabilities;
+        },
+        'makeRegular()Landroid/media/MediaCodecInfo;': (self, _args, vm) => {
+          const info = vm.allocateRawObject('Landroid/media/MediaCodecInfo;');
+          info.$peer = { ...self, alias: false };
+          return info;
+        },
         'isEncoder()Z': (self) => !!self.encoder,
         'isDecoder()Z': (self) => !self.encoder,
         'getSupportedTypes()[Ljava/lang/String;': (self, _args, vm) => {
@@ -33004,6 +33122,14 @@ function coreGraphicDefs() {
           vm.invokeByName('set', '(IIII)V', rect, [self.left | 0, self.top | 0, self.right | 0, self.bottom | 0]);
           return rect;
         },
+        'describeContents()I': () => 0,
+        'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+          const peer = parcel?.$peer ?? parcel;
+          if (!peer) return;
+          const value = { left: self.left | 0, top: self.top | 0, right: self.right | 0, bottom: self.bottom | 0 };
+          peer.insets = value;
+          if (Array.isArray(peer.written)) peer.written.push({ kind: 'Insets', value });
+        },
         'equals(Ljava/lang/Object;)Z': (self, [other]) => {
           const peer = other?.$peer || other;
           if (!peer) return false;
@@ -33014,6 +33140,42 @@ function coreGraphicDefs() {
       },
       staticMethods: {
         'of(IIII)Landroid/graphics/Insets;': (_self, [left, top, right, bottom], vm) => vm.instantiate('Landroid/graphics/Insets;', [left, top, right, bottom]),
+        'of(Landroid/graphics/Rect;)Landroid/graphics/Insets;': (_self, [rect], vm) => {
+          const peer = rect?.$peer ?? rect ?? {};
+          return vm.instantiate('Landroid/graphics/Insets;', [peer.left | 0, peer.top | 0, peer.right | 0, peer.bottom | 0]);
+        },
+        'add(Landroid/graphics/Insets;Landroid/graphics/Insets;)Landroid/graphics/Insets;': (_self, [a, b], vm) => {
+          const x = a?.$peer ?? a ?? {};
+          const y = b?.$peer ?? b ?? {};
+          return vm.instantiate('Landroid/graphics/Insets;', [
+            (x.left | 0) + (y.left | 0), (x.top | 0) + (y.top | 0),
+            (x.right | 0) + (y.right | 0), (x.bottom | 0) + (y.bottom | 0),
+          ]);
+        },
+        'subtract(Landroid/graphics/Insets;Landroid/graphics/Insets;)Landroid/graphics/Insets;': (_self, [a, b], vm) => {
+          const x = a?.$peer ?? a ?? {};
+          const y = b?.$peer ?? b ?? {};
+          return vm.instantiate('Landroid/graphics/Insets;', [
+            (x.left | 0) - (y.left | 0), (x.top | 0) - (y.top | 0),
+            (x.right | 0) - (y.right | 0), (x.bottom | 0) - (y.bottom | 0),
+          ]);
+        },
+        'max(Landroid/graphics/Insets;Landroid/graphics/Insets;)Landroid/graphics/Insets;': (_self, [a, b], vm) => {
+          const x = a?.$peer ?? a ?? {};
+          const y = b?.$peer ?? b ?? {};
+          return vm.instantiate('Landroid/graphics/Insets;', [
+            Math.max(x.left | 0, y.left | 0), Math.max(x.top | 0, y.top | 0),
+            Math.max(x.right | 0, y.right | 0), Math.max(x.bottom | 0, y.bottom | 0),
+          ]);
+        },
+        'min(Landroid/graphics/Insets;Landroid/graphics/Insets;)Landroid/graphics/Insets;': (_self, [a, b], vm) => {
+          const x = a?.$peer ?? a ?? {};
+          const y = b?.$peer ?? b ?? {};
+          return vm.instantiate('Landroid/graphics/Insets;', [
+            Math.min(x.left | 0, y.left | 0), Math.min(x.top | 0, y.top | 0),
+            Math.min(x.right | 0, y.right | 0), Math.min(x.bottom | 0, y.bottom | 0),
+          ]);
+        },
       },
       staticFields: new Map([
         ['NONE:Landroid/graphics/Insets;', { lazy: (vm) => vm.instantiate('Landroid/graphics/Insets;', [0, 0, 0, 0]) }],

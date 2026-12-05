@@ -2543,18 +2543,68 @@ const NinePatchDrawableDef = nativeDef('Landroid/graphics/drawable/NinePatchDraw
     ...baseDrawableMethods(),
   },
 });
+/** 通知 AnimatedVectorDrawable 的 Animatable2 回调。 */
+function notifyAnimationCallbacks(self, method) {
+  for (const callback of [...(self.animationCallbacks || [])]) {
+    try {
+      self.vm?.invokeByName?.(method, '(Landroid/graphics/drawable/Drawable;)V', callback, [self.object ?? self]);
+    } catch (_error) {
+      void _error;
+    }
+  }
+}
+
 const AnimatedVectorDrawableDef = nativeDef('Landroid/graphics/drawable/AnimatedVectorDrawable;', {
   super: 'Landroid/graphics/drawable/VectorDrawable;',
   ctor: peerClass(function () {
     this.kind = 'vector';
     this.bounds = { left: 0, top: 0, right: 0, bottom: 0 };
     this.alpha = 255;
+    this.animationCallbacks = new Set();
+    this.running = false;
+    this.reversed = false;
+    this.mutated = false;
+    this.forceUi = false;
   }, { kind: 'vector' }),
   methods: {
-    'start()V': () => undefined,
-    'stop()V': () => undefined,
-    'isRunning()Z': () => 0,
-    'registerAnimationCallback(Landroid/graphics/drawable/Animatable2$AnimationCallback;)V': () => undefined,
+    'start()V': (self) => {
+      if (self.running) return;
+      self.running = true;
+      notifyAnimationCallbacks(self, 'onAnimationStart');
+    },
+    'stop()V': (self) => {
+      if (!self.running) return;
+      self.running = false;
+      notifyAnimationCallbacks(self, 'onAnimationEnd');
+    },
+    'isRunning()Z': (self) => (self.running ? 1 : 0),
+    'reset()V': (self) => {
+      const wasRunning = !!self.running;
+      self.running = false;
+      self.reversed = false;
+      if (wasRunning) notifyAnimationCallbacks(self, 'onAnimationEnd');
+    },
+    'reverse()V': (self) => {
+      if (self.reverseSupported === false) return;
+      self.reversed = !self.reversed;
+    },
+    'canReverse()Z': (self) => (self.reverseSupported === false ? 0 : 1),
+    'clearMutated()V': (self) => {
+      self.mutated = false;
+    },
+    'forceAnimationOnUI()V': (self) => {
+      self.forceUi = true;
+    },
+    'registerAnimationCallback(Landroid/graphics/drawable/Animatable2$AnimationCallback;)V': (self, [callback]) => {
+      if (callback) (self.animationCallbacks ||= new Set()).add(callback);
+    },
+    'unregisterAnimationCallback(Landroid/graphics/drawable/Animatable2$AnimationCallback;)Z': (self, [callback]) => {
+      if (!callback || !self.animationCallbacks) return 0;
+      return self.animationCallbacks.delete(callback) ? 1 : 0;
+    },
+    'clearAnimationCallbacks()V': (self) => {
+      self.animationCallbacks?.clear();
+    },
     'getOpacity()I': () => -3,
     ...baseDrawableMethods(),
   },

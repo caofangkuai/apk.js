@@ -5887,4 +5887,140 @@ assert.equal(cfg.locales, null);
   assert.equal(call(VA, 'getOutAnimation()Landroid/view/animation/Animation;', animator).$peer.resourceId, 0x7f040002);
 }
 
+/* 74. GestureDetector / Build / AnimatedVectorDrawable / Uri / Insets / MediaCodecInfo */
+{
+  // GestureDetector：构造函数变体、长按开关、双击/上下文点击监听与手写笔触发
+  const GD = 'Landroid/view/GestureDetector;';
+  const gd = new (defOf(GD).ctor)(vm, vm.allocateRawObject(GD));
+  const gestureListener = { $peer: {} };
+  call(GD, '<init>(Landroid/content/Context;Landroid/view/GestureDetector$OnGestureListener;Landroid/os/Handler;Z)V',
+    gd, [null, gestureListener, null, true]);
+  assert.equal(gd.object.$listener, gestureListener);
+  assert.equal(gd.object.$ignoreMultitouch, true);
+  assert.equal(call(GD, 'isLongpressEnabled()Z', gd), 1);
+  call(GD, 'setIsLongpressEnabled(Z)V', gd, [false]);
+  assert.equal(call(GD, 'isLongpressEnabled()Z', gd), 0);
+  call(GD, 'setIsLongpressEnabled(Z)V', gd, [true]);
+  assert.equal(call(GD, 'isLongpressEnabled()Z', gd), 1);
+  const doubleTap = { $peer: {} };
+  call(GD, 'setOnDoubleTapListener(Landroid/view/GestureDetector$OnDoubleTapListener;)V', gd, [doubleTap]);
+  assert.equal(gd.object.$doubleTapListener, doubleTap);
+  const contextListenerDef = new NativeClassDef('Lcom/example/ContextClickListener;', {
+    methods: {
+      'onContextClick(Landroid/view/MotionEvent;)Z': (self) => {
+        self.clicks = (self.clicks || 0) + 1;
+        return 1;
+      },
+    },
+  });
+  vm.registry.registerNative(contextListenerDef);
+  const contextClickListener = vm.allocateRawObject('Lcom/example/ContextClickListener;');
+  call(GD, 'setContextClickListener(Landroid/view/GestureDetector$OnContextClickListener;)V', gd, [contextClickListener]);
+  assert.equal(gd.object.$contextClickListener, contextClickListener);
+  assert.equal(call(GD, 'onGenericMotionEvent(Landroid/view/MotionEvent;)Z', gd, [{ $peer: { toolType: 1, buttonState: 0x20 } }]), false);
+  assert.equal(call(GD, 'onGenericMotionEvent(Landroid/view/MotionEvent;)Z', gd, [{ $peer: { toolType: 2, buttonState: 0x20 } }]), true);
+  assert.equal(contextClickListener.clicks, 1);
+
+  // Build：序列号、64 位 ABI、构建一致性与指纹分区
+  const B = 'Landroid/os/Build;';
+  assert.equal(stat(B, 'getSerial()Ljava/lang/String;'), 'unknown');
+  assert.equal(stat(B, 'is64BitAbi(Ljava/lang/String;)Z', ['arm64-v8a']), 1);
+  assert.equal(stat(B, 'is64BitAbi(Ljava/lang/String;)Z', ['armeabi-v7a']), 0);
+  stat(B, 'ensureFingerprintProperty()V');
+  assert.equal(stat(B, 'isBuildConsistent()Z'), 1);
+  assert.equal(stat(B, 'isDebuggable()Z'), 0);
+  const partitions = stat(B, 'getFingerprintedPartitions()Ljava/util/List;');
+  assert.equal(partitions.$peer.items.length >= 1, true);
+  assert.equal(partitions.$peer.items[0].$peer.name, 'system');
+  assert.match(partitions.$peer.items[0].$peer.fingerprint, /^\S+\.js\//);
+  assert.equal(stat(B, 'getRadioVersion()Ljava/lang/String;'), null);
+
+  // AnimatedVectorDrawable：运行态、反向、回调注册与突变清理
+  const AVD = 'Landroid/graphics/drawable/AnimatedVectorDrawable;';
+  const avd = new (defOf(AVD).ctor)(vm, vm.allocateRawObject(AVD));
+  assert.equal(call(AVD, 'isRunning()Z', avd), 0);
+  call(AVD, 'start()V', avd);
+  assert.equal(call(AVD, 'isRunning()Z', avd), 1);
+  assert.equal(call(AVD, 'canReverse()Z', avd), 1);
+  call(AVD, 'reverse()V', avd);
+  assert.equal(avd.reversed, true);
+  call(AVD, 'reset()V', avd);
+  assert.equal(call(AVD, 'isRunning()Z', avd), 0);
+  assert.equal(avd.reversed, false);
+  call(AVD, 'forceAnimationOnUI()V', avd);
+  assert.equal(avd.forceUi, true);
+  avd.mutated = true;
+  call(AVD, 'clearMutated()V', avd);
+  assert.equal(avd.mutated, false);
+  const animationCallback = { $peer: {} };
+  call(AVD, 'registerAnimationCallback(Landroid/graphics/drawable/Animatable2$AnimationCallback;)V', avd, [animationCallback]);
+  assert.equal(avd.animationCallbacks.has(animationCallback), true);
+  assert.equal(call(AVD, 'unregisterAnimationCallback(Landroid/graphics/drawable/Animatable2$AnimationCallback;)Z', avd, [animationCallback]), 1);
+  assert.equal(call(AVD, 'unregisterAnimationCallback(Landroid/graphics/drawable/Animatable2$AnimationCallback;)Z', avd, [animationCallback]), 0);
+  call(AVD, 'registerAnimationCallback(Landroid/graphics/drawable/Animatable2$AnimationCallback;)V', avd, [animationCallback]);
+  call(AVD, 'clearAnimationCallbacks()V', avd);
+  assert.equal(avd.animationCallbacks.size, 0);
+
+  // Uri：安全串、布尔查询参数、规范化、越权上报与路径前缀匹配
+  const URI = 'Landroid/net/Uri;';
+  const tel = stat(URI, 'parse(Ljava/lang/String;)Landroid/net/Uri;', ['tel:+8613800138000']);
+  const safeTel = call(URI, 'toSafeString()Ljava/lang/String;', tel.$peer);
+  assert.equal(safeTel.startsWith('tel:'), true);
+  assert.equal(/[0-9]/.test(safeTel), false);
+  const params = stat(URI, 'parse(Ljava/lang/String;)Landroid/net/Uri;', ['content://example/data?flag=false&other=1']);
+  assert.equal(call(URI, 'getBooleanQueryParameter(Ljava/lang/String;Z)Z', params.$peer, ['flag', true]), 0);
+  assert.equal(call(URI, 'getBooleanQueryParameter(Ljava/lang/String;Z)Z', params.$peer, ['other', false]), 1);
+  assert.equal(call(URI, 'getBooleanQueryParameter(Ljava/lang/String;Z)Z', params.$peer, ['missing', true]), 1);
+  const fileUri = stat(URI, 'parse(Ljava/lang/String;)Landroid/net/Uri;', ['file:///data/a/../b.txt']);
+  const canonical = call(URI, 'getCanonicalUri()Landroid/net/Uri;', fileUri.$peer);
+  assert.equal(call(URI, 'toString()Ljava/lang/String;', canonical.$peer), 'file:///data/b.txt');
+  call(URI, 'checkFileUriExposed(Ljava/lang/String;)V', fileUri.$peer, ['state-test']);
+  assert.equal(vm.$fileUriExposed.length, 1);
+  call(URI, 'checkContentUriWithoutPermission(Ljava/lang/String;I)V', params.$peer, ['state-test', 0]);
+  assert.equal(vm.$contentUriWithoutPermission.length, 1);
+  const prefixBase = stat(URI, 'parse(Ljava/lang/String;)Landroid/net/Uri;', ['content://example/a/b/c']);
+  const prefix = stat(URI, 'parse(Ljava/lang/String;)Landroid/net/Uri;', ['content://example/a/b']);
+  assert.equal(call(URI, 'isPathPrefixMatch(Landroid/net/Uri;)Z', prefixBase.$peer, [prefix]), 1);
+  assert.equal(call(URI, 'isPathPrefixMatch(Landroid/net/Uri;)Z', prefix.$peer, [prefixBase]), 0);
+  const parcel = { $peer: { written: [] } };
+  stat(URI, 'writeToParcel(Landroid/os/Parcel;Landroid/net/Uri;)V', [parcel, prefixBase]);
+  assert.equal(parcel.$peer.written[0].kind, 'Uri');
+  assert.equal(parcel.$peer.uri, 'content://example/a/b/c');
+
+  // Insets：Rect 构造、四则运算与 Parcel 写入
+  const INS = 'Landroid/graphics/Insets;';
+  const fromRect = stat(INS, 'of(Landroid/graphics/Rect;)Landroid/graphics/Insets;', [{ $peer: { left: 1, top: 2, right: 3, bottom: 4 } }]);
+  assert.equal(fromRect.$peer.left, 1);
+  assert.equal(fromRect.$peer.bottom, 4);
+  const insetsA = stat(INS, 'of(IIII)Landroid/graphics/Insets;', [1, 2, 3, 4]);
+  const insetsB = stat(INS, 'of(IIII)Landroid/graphics/Insets;', [10, 20, 30, 40]);
+  assert.equal(stat(INS, 'add(Landroid/graphics/Insets;Landroid/graphics/Insets;)Landroid/graphics/Insets;', [insetsA, insetsB]).$peer.left, 11);
+  assert.equal(stat(INS, 'subtract(Landroid/graphics/Insets;Landroid/graphics/Insets;)Landroid/graphics/Insets;', [insetsB, insetsA]).$peer.bottom, 36);
+  assert.equal(stat(INS, 'max(Landroid/graphics/Insets;Landroid/graphics/Insets;)Landroid/graphics/Insets;', [insetsA, insetsB]).$peer.top, 20);
+  assert.equal(stat(INS, 'min(Landroid/graphics/Insets;Landroid/graphics/Insets;)Landroid/graphics/Insets;', [insetsA, insetsB]).$peer.right, 3);
+  assert.equal(call(INS, 'describeContents()I', insetsA.$peer), 0);
+  const insetsParcel = { $peer: { written: [] } };
+  call(INS, 'writeToParcel(Landroid/os/Parcel;I)V', insetsA.$peer, [insetsParcel, 0]);
+  assert.equal(insetsParcel.$peer.insets.left, 1);
+  assert.equal(insetsParcel.$peer.written[0].kind, 'Insets');
+
+  // MediaCodecInfo：规范名、软件/硬件标记、能力对象与 regular 副本
+  const MCI = 'Landroid/media/MediaCodecInfo;';
+  const codec = { vm, name: 'OMX.google.h264.decoder', className: 'OMX.google.h264.decoder', encoder: false, types: ['video/avc'] };
+  assert.equal(call(MCI, 'getCanonicalName()Ljava/lang/String;', codec), 'c2.android.h264.decoder');
+  assert.equal(call(MCI, 'isAlias()Z', codec), 0);
+  assert.equal(call(MCI, 'isVendor()Z', codec), 0);
+  assert.equal(call(MCI, 'isSoftwareOnly()Z', codec), 1);
+  assert.equal(call(MCI, 'isHardwareAccelerated()Z', codec), 0);
+  const capabilities = call(MCI, 'getCapabilitiesForType(Ljava/lang/String;)Landroid/media/MediaCodecInfo$CodecCapabilities;', codec, ['video/avc']);
+  assert.equal(capabilities.$peer.mime, 'video/avc');
+  assert.equal(capabilities.$peer.encoder, false);
+  assert.throws(() => call(MCI, 'getCapabilitiesForType(Ljava/lang/String;)Landroid/media/MediaCodecInfo$CodecCapabilities;', codec, ['audio/nope']), /Unsupported mime/);
+  const regular = call(MCI, 'makeRegular()Landroid/media/MediaCodecInfo;', codec, []);
+  assert.equal(regular.$peer.name, 'OMX.google.h264.decoder');
+  const fromList = call('Landroid/media/MediaCodecList;', 'getCodecInfoAt(I)Landroid/media/MediaCodecInfo;', { vm }, [0]);
+  assert.equal(call(MCI, 'getName()Ljava/lang/String;', fromList.$peer), 'OMX.google.aac.decoder');
+  assert.equal(call(MCI, 'getCanonicalName()Ljava/lang/String;', fromList.$peer), 'c2.android.aac.decoder');
+}
+
 console.log('framework state OK');
