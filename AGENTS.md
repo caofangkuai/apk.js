@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第四十九轮 PopupWindow 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources、`ea05419` UsbManager、`34089cf` SignalStrength、`80d5041` TextUtils、`4f40b9c` Settings$System；本轮 PopupWindow 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 11982 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11552/12733，缺失 1181（`--json=/tmp/sdk23.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：`PopupWindow` 已 0 缺失。按 `/tmp/sdk23.json` 重新排序，下一批最大缺口是 `android.provider.Settings$Secure`（22）、`android.content.res.Configuration`（21）、`android.view.ViewConfiguration`（19）、`android.view.ViewGroup`（19）、`android.app.DownloadManager`（19）。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第五十轮 Settings$Secure 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources、`ea05419` UsbManager、`34089cf` SignalStrength、`80d5041` TextUtils、`4f40b9c` Settings$System、`e9f06b9` PopupWindow；本轮 Settings$Secure 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 12004 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11574/12733，缺失 1159（`--json=/tmp/sdk24.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：`Settings$Secure` 已 0 缺失。按 `/tmp/sdk24.json` 重新排序，下一批最大缺口是 `android.content.res.Configuration`（21）、`android.view.ViewConfiguration`（19）、`android.view.ViewGroup`（19）、`android.app.DownloadManager`（19）。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=3000` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,18 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-05 第五十轮：Settings$Secure 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.provider.Settings$Secure`（22），已 0 缺失：
+
+1. **静态按用户读写**：`getStringForUser`、4 参 `putString`/`putStringForUser`、`get/putIntForUser`、`get/putLongForUser`、`get/putFloatForUser` 全部实现为静态方法，沿用 `<userId>:<key>` 独立键。
+2. **带 tag 写入**：7 参 `putStringForUser` 与 5 参 `putString` 记录 tag；`resetToDefaults`、`resetToDefaultsAsUser` 按 tag 真实删除对应设置键。
+3. **迁移与公开设置**：`getMovedToGlobalSettings`、`getPublicSettings`（公开/私有键分别写入 Set，值写入 ArrayMap）、`getCloneToManagedProfileSettings`、`clearProviderForTest`。
+4. **位置提供者**：`setLocationProviderEnabled` 读写逗号分隔的 `location_providers_allowed`，`isLocationProviderEnabled` 从同一状态判断。
+5. **回归**：`tests/framework-state.mjs` 新增第 51 段，覆盖按用户键、tag 重置、公开设置与位置提供者增删。
+6. **全流程**：`docs:coverage`（483 类 / 12004 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+7. **覆盖率**：`check-sdk` 缺失 1181 → 1159（Settings$Secure 0 缺失），方法覆盖 11552/12733 → 11574/12733。
 
 ### 本轮已完成（2026-12-05 第四十九轮：PopupWindow 隐藏 API）
 

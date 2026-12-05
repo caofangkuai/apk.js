@@ -29106,6 +29106,24 @@ function settingsDefs() {
       else store.set(key, String(value));
       return true;
     };
+    const writeTaggedSetting = (name, value, tag, userId) => {
+      writeUserSetting(name, value, userId);
+      if (tag) settingsTagMap(descriptor).set(userSettingKey(name, userId), String(tag));
+      return true;
+    };
+    const resetTaggedSettings = (tag, userId) => {
+      const store = settingsWriteStore(descriptor);
+      const tags = settingsTagMap(descriptor);
+      const id = userId === undefined ? -1 : toInt(userId);
+      for (const [key, value] of [...tags]) {
+        if (value !== String(tag)) continue;
+        const colon = key.indexOf(':');
+        const keyUser = colon >= 0 ? Number(key.slice(0, colon)) : 0;
+        if (id >= 0 && keyUser !== id) continue;
+        store.delete(key);
+        tags.delete(key);
+      }
+    };
     const settingValue = (name) => {
       const value = readSetting(descriptor, name);
       return value === null ? null : String(value);
@@ -29232,8 +29250,88 @@ function settingsDefs() {
         for (const name of ['screen_brightness', 'screen_off_timeout', 'font_scale']) putMapValue(map, name, true);
       },
     } : {};
+    const securePublicNames = ['mock_location', 'install_non_market_apps', 'location_providers_allowed', 'parental_control_enabled'];
+    const secureStatics = namespace === 'secure' ? {
+      'getMovedToGlobalSettings(Ljava/util/Set;)V': (_self, [set]) => {
+        for (const name of movedToGlobal) pushSetValue(set, name);
+      },
+      'clearProviderForTest()V': () => {
+        settingsWriteStore(descriptor).clear();
+        settingsTagMap(descriptor).clear();
+      },
+      'getPublicSettings(Ljava/util/Set;Ljava/util/Set;Landroid/util/ArrayMap;)V': (_self, [publicKeys, privateKeys, map]) => {
+        for (const name of securePublicNames) {
+          pushSetValue(publicKeys, name);
+          const value = settingValue(name);
+          if (value !== null) putMapValue(map, name, value);
+        }
+        for (const name of ['android_id', 'bluetooth_address']) pushSetValue(privateKeys, name);
+      },
+      'getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;': (_self, [_resolver, name, userId]) =>
+        readUserSetting(name, userId),
+      'putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Z)Z': (_self, [_resolver, name, value]) =>
+        writeUserSetting(name, jsString(value), 0),
+      'putStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;I)Z': (_self, [_resolver, name, value, userId]) =>
+        writeUserSetting(name, jsString(value), userId),
+      'putStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIZ)Z': (_self, [_resolver, name, value, tag, _makeDefault, userId]) =>
+        writeTaggedSetting(name, jsString(value), jsString(tag), userId),
+      'putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Z': (_self, [_resolver, name, value, tag]) =>
+        writeTaggedSetting(name, jsString(value), jsString(tag), 0),
+      'resetToDefaults(Landroid/content/ContentResolver;Ljava/lang/String;)V': (_self, [_resolver, tag]) => {
+        resetTaggedSettings(jsString(tag));
+      },
+      'resetToDefaultsAsUser(Landroid/content/ContentResolver;Ljava/lang/String;II)V': (_self, [_resolver, tag, userId]) => {
+        resetTaggedSettings(jsString(tag), userId);
+      },
+      'getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I': (_self, [_resolver, name, fallback, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? toInt(fallback) : (Number.parseInt(value, 10) || 0);
+      },
+      'getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)I': (_self, [_resolver, name, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? 0 : (Number.parseInt(value, 10) || 0);
+      },
+      'putIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)Z': (_self, [_resolver, name, value, userId]) =>
+        writeUserSetting(name, toInt(value), userId),
+      'getLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;JI)J': (_self, [_resolver, name, fallback, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? BigInt(Math.trunc(Number(fallback ?? 0))) : BigInt(Number.parseInt(value, 10) || 0);
+      },
+      'getLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)J': (_self, [_resolver, name, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? 0n : BigInt(Number.parseInt(value, 10) || 0);
+      },
+      'putLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;JI)Z': (_self, [_resolver, name, value, userId]) =>
+        writeUserSetting(name, String(BigInt(value ?? 0)), userId),
+      'getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)F': (_self, [_resolver, name, fallback, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? Number(fallback) : (Number.parseFloat(value) || 0);
+      },
+      'getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)F': (_self, [_resolver, name, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? 0 : (Number.parseFloat(value) || 0);
+      },
+      'putFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)Z': (_self, [_resolver, name, value, userId]) =>
+        writeUserSetting(name, String(Number(value) || 0), userId),
+      'getCloneToManagedProfileSettings(Ljava/util/Set;)V': (_self, [set]) => {
+        for (const name of ['mock_location', 'location_providers_allowed', 'install_non_market_apps']) pushSetValue(set, name);
+      },
+      'isLocationProviderEnabled(Landroid/content/ContentResolver;Ljava/lang/String;)Z': (_self, [_resolver, provider]) => {
+        const value = readUserSetting('location_providers_allowed', 0) ?? '';
+        return String(value).split(',').map((part) => part.trim()).includes(jsString(provider));
+      },
+      'setLocationProviderEnabled(Landroid/content/ContentResolver;Ljava/lang/String;Z)V': (_self, [_resolver, provider, enabled]) => {
+        const current = String(readUserSetting('location_providers_allowed', 0) ?? '')
+          .split(',').map((part) => part.trim()).filter(Boolean);
+        const target = jsString(provider);
+        const next = current.filter((part) => part !== target);
+        if (enabled) next.push(target);
+        writeUserSetting('location_providers_allowed', next.join(','), 0);
+      },
+    } : {};
     return nativeDef(descriptor, {
       super: 'Ljava/lang/Object;',
+      staticMethods: secureStatics,
       staticFields: new Map([
         ['ACTION_ACCESSIBILITY_SETTINGS:Ljava/lang/String;', 'android.settings.ACCESSIBILITY_SETTINGS'],
         ['ACTION_SETTINGS:Ljava/lang/String;', 'android.settings.SETTINGS'],
@@ -33463,6 +33561,14 @@ function settingsWriteStore(descriptor) {
   const key = String(descriptor || 'Landroid/provider/Settings;');
   if (!SETTINGS_WRITE_STORES.has(key)) SETTINGS_WRITE_STORES.set(key, new Map());
   return SETTINGS_WRITE_STORES.get(key);
+}
+
+/** 记录按 tag 写入的设置键，供 resetToDefaults* 清理。 */
+const SETTINGS_TAGS = new Map();
+function settingsTagMap(descriptor) {
+  const key = String(descriptor || 'Landroid/provider/Settings;');
+  if (!SETTINGS_TAGS.has(key)) SETTINGS_TAGS.set(key, new Map());
+  return SETTINGS_TAGS.get(key);
 }
 
 /** TypedArray 的下标要么是稀疏下标本身，要么是 attrs 数组里的属性 id。 */

@@ -3614,4 +3614,68 @@ assert.equal(pw.attachedToAnchor, true);
 assert.equal(pw.dropDown, true);
 }
 
+/* 51. Settings$Secure：静态按用户读写、tag 重置、公开设置与位置提供者 */
+{
+const SEC = 'Landroid/provider/Settings$Secure;';
+const sstat = (key, args = []) => stat(SEC, key, args);
+const setObject = () => ({ $peer: { setItems: [] } });
+
+sstat('putStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;I)Z', [null, 'secure_name', 'alice', 10]);
+assert.equal(sstat('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'secure_name', 10]), 'alice');
+assert.equal(sstat('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'secure_name', 0]), null);
+sstat('putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Z)Z', [null, 'base_secure', 'base']);
+assert.equal(sstat('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'base_secure', 0]), 'base');
+
+sstat('putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Z', [null, 'tagged_key', 'tagged', 'prefs']);
+assert.equal(sstat('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'tagged_key', 0]), 'tagged');
+sstat('resetToDefaults(Landroid/content/ContentResolver;Ljava/lang/String;)V', [null, 'prefs']);
+assert.equal(sstat('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'tagged_key', 0]), null);
+sstat('putStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIZ)Z',
+  [null, 'tagged_user', 'uv', 'prefs2', false, 12, false]);
+assert.equal(sstat('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'tagged_user', 12]), 'uv');
+sstat('resetToDefaultsAsUser(Landroid/content/ContentResolver;Ljava/lang/String;II)V', [null, 'prefs2', 12]);
+assert.equal(sstat('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'tagged_user', 12]), null);
+
+sstat('putIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)Z', [null, 'secure_int', 9, 10]);
+assert.equal(sstat('getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I', [null, 'secure_int', 4, 10]), 9);
+assert.equal(sstat('getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I', [null, 'secure_int', 4, 0]), 4);
+assert.equal(sstat('getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)I', [null, 'secure_int', 10]), 9);
+sstat('putLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;JI)Z', [null, 'secure_long', 9876543210n, 10]);
+assert.equal(sstat('getLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;JI)J', [null, 'secure_long', 1n, 10]), 9876543210n);
+assert.equal(sstat('getLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;JI)J', [null, 'missing_secure', 2n, 10]), 2n);
+assert.equal(sstat('getLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)J', [null, 'secure_long', 10]), 9876543210n);
+sstat('putFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)Z', [null, 'secure_float', 0.75, 10]);
+assert.equal(sstat('getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)F', [null, 'secure_float', 0, 10]), 0.75);
+assert.equal(sstat('getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)F', [null, 'secure_float', 1.5, 99]), 1.5);
+assert.equal(sstat('getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)F', [null, 'secure_float', 10]), 0.75);
+
+const moved = setObject();
+sstat('getMovedToGlobalSettings(Ljava/util/Set;)V', [moved]);
+assert.equal(moved.$peer.setItems.includes('adb_enabled'), true);
+
+sstat('putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Z)Z', [null, 'mock_location', '0']);
+const publicKeys = setObject();
+const privateKeys = setObject();
+const settingsMap = { $peer: { map: new Map() } };
+sstat('getPublicSettings(Ljava/util/Set;Ljava/util/Set;Landroid/util/ArrayMap;)V', [publicKeys, privateKeys, settingsMap]);
+assert.equal(publicKeys.$peer.setItems.includes('mock_location'), true);
+assert.equal(privateKeys.$peer.setItems.includes('android_id'), true);
+assert.equal(settingsMap.$peer.map.get('mock_location'), '0');
+const cloneSet = setObject();
+sstat('getCloneToManagedProfileSettings(Ljava/util/Set;)V', [cloneSet]);
+assert.equal(cloneSet.$peer.setItems.includes('mock_location'), true);
+
+assert.equal(sstat('isLocationProviderEnabled(Landroid/content/ContentResolver;Ljava/lang/String;)Z', [null, 'gps']), false);
+sstat('setLocationProviderEnabled(Landroid/content/ContentResolver;Ljava/lang/String;Z)V', [null, 'gps', true]);
+assert.equal(sstat('isLocationProviderEnabled(Landroid/content/ContentResolver;Ljava/lang/String;)Z', [null, 'gps']), true);
+sstat('setLocationProviderEnabled(Landroid/content/ContentResolver;Ljava/lang/String;Z)V', [null, 'network', true]);
+assert.equal(sstat('isLocationProviderEnabled(Landroid/content/ContentResolver;Ljava/lang/String;)Z', [null, 'network']), true);
+sstat('setLocationProviderEnabled(Landroid/content/ContentResolver;Ljava/lang/String;Z)V', [null, 'gps', false]);
+assert.equal(sstat('isLocationProviderEnabled(Landroid/content/ContentResolver;Ljava/lang/String;)Z', [null, 'gps']), false);
+assert.equal(sstat('isLocationProviderEnabled(Landroid/content/ContentResolver;Ljava/lang/String;)Z', [null, 'network']), true);
+
+sstat('clearProviderForTest()V', []);
+assert.equal(sstat('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'base_secure', 0]), null);
+}
+
 console.log('framework state OK');
