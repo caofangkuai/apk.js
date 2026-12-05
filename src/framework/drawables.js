@@ -2524,6 +2524,12 @@ function containerDrawableDef(descriptor, kind) {
         self.gravity = toInt(gravity);
         self.clipOrientation = toInt(orientation);
       },
+      '<init>(Landroid/graphics/drawable/Drawable;IFF)V': (self, [drawable, gravity, scaleWidth, scaleHeight]) => {
+        self.drawable = drawable ?? null;
+        self.gravity = toInt(gravity);
+        self.scaleWidth = Number(scaleWidth) || 0;
+        self.scaleHeight = Number(scaleHeight) || 0;
+      },
       'getDrawable()Landroid/graphics/drawable/Drawable;': (self) => self.drawable ?? null,
       'setDrawable(Landroid/graphics/drawable/Drawable;)V': (self, [drawable]) => { self.drawable = drawable ?? null; },
       'setAlpha(I)V': (self, [alpha]) => { self.alpha = toInt(alpha) & 0xff; },

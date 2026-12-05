@@ -8136,6 +8136,246 @@ assert.equal(cfg.locales, null);
     {}, [0.5, 2, 5], vm);
   assert.equal(intResult.$peer.value, 4);
   }
+
+  {
+  // ArgbEvaluator 单例
+  const AE = 'Landroid/animation/ArgbEvaluator;';
+  const argbEvaluator = stat(AE, 'getInstance()Landroid/animation/ArgbEvaluator;', []);
+  assert.equal(stat(AE, 'getInstance()Landroid/animation/ArgbEvaluator;', []), argbEvaluator);
+
+  // IServiceConnection.connected 按 dead 转发到连接/断开回调
+  const ISC = 'Landroid/app/IServiceConnection;';
+  const serviceConnectionDef = new NativeClassDef('Ltest/ServiceConnection;', {
+    methods: {
+      'onServiceConnected(Landroid/content/ComponentName;Landroid/os/IBinder;)V': (self, [name, binder]) => {
+        self.connectedName = name;
+        self.connectedBinder = binder;
+      },
+      'onServiceDisconnected(Landroid/content/ComponentName;)V': (self, [name]) => {
+        self.disconnectedName = name;
+      },
+    },
+  });
+  vm.registry.registerNative(serviceConnectionDef);
+  const serviceConnection = vm.allocateRawObject('Ltest/ServiceConnection;');
+  const iscPeer = { connection: serviceConnection };
+  const componentName = { $peer: {} };
+  const binder = { $peer: {} };
+  call(ISC, 'connected(Landroid/content/ComponentName;Landroid/os/IBinder;Z)V', iscPeer, [componentName, binder, false], vm);
+  assert.equal(serviceConnection.connectedName, componentName);
+  assert.equal(serviceConnection.connectedBinder, binder);
+  call(ISC, 'connected(Landroid/content/ComponentName;Landroid/os/IBinder;Z)V', iscPeer, [componentName, binder, true], vm);
+  assert.equal(serviceConnection.disconnectedName, componentName);
+
+  // Observable.unregisterAll 清空观察者
+  const OBS = 'Landroid/database/Observable;';
+  const observers = { $peer: { items: [{ $peer: {} }] } };
+  const observablePeer = { $fields: new Map([['Landroid/database/Observable;->mObservers:Ljava/util/ArrayList;', observers]]) };
+  call(OBS, 'unregisterAll()V', observablePeer);
+  assert.equal(observers.$peer.items.length, 0);
+
+  // StructUtsname 五参数构造与 getter
+  const UTS = 'Landroid/system/StructUtsname;';
+  const utsPeer = {};
+  call(UTS, '<init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V',
+    utsPeer, ['Linux', 'device', '5.10.0', '#7 SMP', 'aarch64']);
+  assert.equal(call(UTS, 'sysname()Ljava/lang/String;', utsPeer), 'Linux');
+  assert.equal(call(UTS, 'nodename()Ljava/lang/String;', utsPeer), 'device');
+  assert.equal(call(UTS, 'release()Ljava/lang/String;', utsPeer), '5.10.0');
+  assert.equal(call(UTS, 'machine()Ljava/lang/String;', utsPeer), 'aarch64');
+
+  // ColorFilter 原生句柄
+  const CF = 'Landroid/graphics/ColorFilter;';
+  const colorFilterPeer = {};
+  const colorFilterHandle = call(CF, 'getNativeInstance()J', colorFilterPeer, [], vm);
+  assert.equal(typeof colorFilterHandle, 'bigint');
+  assert.equal(call(CF, 'getNativeInstance()J', colorFilterPeer, [], vm), colorFilterHandle);
+
+  // MenuInflater(Context,Object) 构造
+  const MIF = 'Landroid/view/MenuInflater;';
+  const menuInflaterPeer = {};
+  const menuContext = { $peer: {} };
+  call(MIF, '<init>(Landroid/content/Context;Ljava/lang/Object;)V', menuInflaterPeer, [menuContext, 'owner']);
+  assert.equal(menuInflaterPeer.context, menuContext);
+  assert.equal(menuInflaterPeer.owner, 'owner');
+
+  // LayoutInflater Factory/Factory2 默认抽象回调
+  const LF = 'Landroid/view/LayoutInflater$Factory;';
+  const factoryPeer = {};
+  assert.equal(call(LF, 'onCreateView(Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;',
+    factoryPeer, ['TextView', null, null]), null);
+  assert.equal(factoryPeer.lastCreateViewName, 'TextView');
+  const LF2 = 'Landroid/view/LayoutInflater$Factory2;';
+  const factory2Peer = {};
+  const factoryParent = { $peer: {} };
+  assert.equal(call(LF2, 'onCreateView(Landroid/view/View;Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;',
+    factory2Peer, [factoryParent, 'Button', null, null]), null);
+  assert.equal(factory2Peer.lastCreateViewParent, factoryParent);
+  assert.equal(factory2Peer.lastCreateViewName, 'Button');
+
+  // Fragment.startActivityForResultAsUser 转发启动
+  const FRAG = 'Landroid/app/Fragment;';
+  const fragmentPeer = {};
+  const originStart = vm.startActivity;
+  let startedIntent = null;
+  vm.startActivity = (intent) => { startedIntent = intent; };
+  const fragmentIntent = { $peer: {} };
+  call(FRAG, 'startActivityForResultAsUser(Landroid/content/Intent;ILandroid/os/Bundle;Landroid/os/UserHandle;)V',
+    fragmentPeer, [fragmentIntent, 1, null, null], vm);
+  vm.startActivity = originStart;
+  assert.equal(startedIntent, fragmentIntent);
+
+  // ImageSwitcher.setImageURI 与 ViewFlipper.setAutoStart
+  const ISW = 'Landroid/widget/ImageSwitcher;';
+  const imageChild = { setImageDrawable(drawable) { this.drawable = drawable; } };
+  const imageSwitcherPeer = { view: { children: [imageChild] }, displayedChild: 0 };
+  const imageUri = { $peer: { drawable: {} } };
+  call(ISW, 'setImageURI(Landroid/net/Uri;)V', imageSwitcherPeer, [imageUri], vm);
+  assert.equal(imageSwitcherPeer.imageURI, imageUri);
+  assert.ok(imageChild.drawable);
+  const VF = 'Landroid/widget/ViewFlipper;';
+  const flipperPeer = {};
+  assert.equal(call(VF, 'isAutoStart()Z', flipperPeer), 0);
+  call(VF, 'setAutoStart(Z)V', flipperPeer, [true]);
+  assert.equal(call(VF, 'isAutoStart()Z', flipperPeer), 1);
+
+  // StrictMode 三个监听器
+  const SM_LOG = 'Landroid/os/StrictMode$ViolationLogger;';
+  const smLoggerPeer = {};
+  const violationInfo = { $peer: {} };
+  call(SM_LOG, 'log(Landroid/os/StrictMode$ViolationInfo;)V', smLoggerPeer, [violationInfo]);
+  assert.equal(smLoggerPeer.lastLoggedViolation, violationInfo);
+  const SM_THREAD = 'Landroid/os/StrictMode$OnThreadViolationListener;';
+  const smThreadPeer = {};
+  const threadViolation = { $peer: {} };
+  call(SM_THREAD, 'onThreadViolation(Landroid/os/strictmode/Violation;)V', smThreadPeer, [threadViolation]);
+  assert.equal(smThreadPeer.lastThreadViolation, threadViolation);
+  const SM_VM = 'Landroid/os/StrictMode$OnVmViolationListener;';
+  const smVmPeer = {};
+  const vmViolation = { $peer: {} };
+  call(SM_VM, 'onVmViolation(Landroid/os/strictmode/Violation;)V', smVmPeer, [vmViolation]);
+  assert.equal(smVmPeer.lastVmViolation, vmViolation);
+
+  // MultiAutoCompleteTextView.performFiltering 记录 token 约束
+  const MATV = 'Landroid/widget/MultiAutoCompleteTextView;';
+  const matvPeer = {};
+  call(MATV, 'performFiltering(Ljava/lang/CharSequence;III)V', matvPeer, ['abc,def', 4, 7, 66], vm);
+  assert.equal(matvPeer.lastFilterConstraint, 'def');
+  assert.equal(matvPeer.lastFilterKeyCode, 66);
+
+  // SearchView/Gallery/ToggleButton/RadioGroup/ProgressBar 状态
+  const SV = 'Landroid/widget/SearchView;';
+  const searchPeer = {};
+  const appSearchData = { $peer: {} };
+  call(SV, 'setAppSearchData(Landroid/os/Bundle;)V', searchPeer, [appSearchData]);
+  assert.equal(searchPeer.appSearchData, appSearchData);
+  const GAL = 'Landroid/widget/Gallery;';
+  const galleryPeer = {};
+  call(GAL, 'setCallbackOnUnselectedItemClick(Z)V', galleryPeer, [true]);
+  assert.equal(galleryPeer.callbackOnUnselectedItemClick, true);
+  const TB = 'Landroid/widget/ToggleButton;';
+  assert.equal(call(TB, 'getDisabledAlpha()F', {}), 0.5);
+  assert.equal(call(TB, 'getDisabledAlpha()F', { disabledAlpha: 0.3 }), 0.3);
+  const RG = 'Landroid/widget/RadioGroup;';
+  const rgParams = call(RG, 'generateLayoutParams(Landroid/util/AttributeSet;)Landroid/widget/RadioGroup$LayoutParams;',
+    {}, [null], vm);
+  assert.equal(rgParams.$peer.width, -2);
+  assert.equal(rgParams.$peer.weight, 0);
+  const PB = 'Landroid/widget/ProgressBar;';
+  assert.equal(call(PB, 'getMirrorForRtl()Z', {}), 0);
+  assert.equal(call(PB, 'getMirrorForRtl()Z', { mirrorForRtl: true }), 1);
+
+  // OnLongClickListener 与 LayoutParams 复制构造
+  const OLC = 'Landroid/view/View$OnLongClickListener;';
+  const longClickPeer = {};
+  const longClickView = { $peer: {} };
+  assert.equal(call(OLC, 'onLongClick(Landroid/view/View;)Z', longClickPeer, [longClickView]), false);
+  assert.equal(longClickPeer.lastLongClickView, longClickView);
+  const LLP = 'Landroid/widget/LinearLayout$LayoutParams;';
+  const llpSelf = { object: { $layoutParams: {} } };
+  const llpSource = { object: { $layoutParams: { width: 100, height: 50, weight: 2, gravity: 1, leftMargin: 3 } } };
+  call(LLP, '<init>(Landroid/widget/LinearLayout$LayoutParams;)V', llpSelf, [llpSource]);
+  assert.equal(llpSelf.object.$layoutParams.width, 100);
+  assert.equal(llpSelf.object.$layoutParams.weight, 2);
+  assert.equal(llpSelf.object.$layoutParams.gravity, 1);
+  const FLP = 'Landroid/widget/FrameLayout$LayoutParams;';
+  const flpSelf = { object: { $layoutParams: {} } };
+  const flpSource = { object: { $layoutParams: { width: 80, height: 40, gravity: 5 } } };
+  call(FLP, '<init>(Landroid/widget/FrameLayout$LayoutParams;)V', flpSelf, [flpSource]);
+  assert.equal(flpSelf.object.$layoutParams.width, 80);
+  assert.equal(flpSelf.object.$layoutParams.gravity, 5);
+
+  // SparseBooleanArray.setKeyAt、Camera$Size 构造、Size.parseSize
+  const SBA = 'Landroid/util/SparseBooleanArray;';
+  const sbaPeer = { map: new Map([[1, true], [2, false]]) };
+  call(SBA, 'setKeyAt(II)V', sbaPeer, [0, 5]);
+  assert.deepEqual([...sbaPeer.map.keys()], [2, 5]);
+  assert.equal(sbaPeer.map.get(5), true);
+  const CSIZE = 'Landroid/hardware/Camera$Size;';
+  const cameraSizePeer = {};
+  call(CSIZE, '<init>(Landroid/hardware/Camera;II)V', cameraSizePeer, [null, 1920, 1080]);
+  assert.equal(call(CSIZE, 'getWidth()I', cameraSizePeer), 1920);
+  assert.equal(call(CSIZE, 'getHeight()I', cameraSizePeer), 1080);
+  const SZ = 'Landroid/util/Size;';
+  const parsedSize = stat(SZ, 'parseSize(Ljava/lang/String;)Landroid/util/Size;', ['640x480']);
+  const parsedSizePeer = vm.registry.getPeer(parsedSize, SZ);
+  assert.equal(parsedSizePeer.width, 640);
+  assert.equal(parsedSizePeer.height, 480);
+  assert.throws(() => stat(SZ, 'parseSize(Ljava/lang/String;)Landroid/util/Size;', ['640']));
+
+  // Matrix.ni / Path.readOnlyNI 原生句柄
+  const MAT = 'Landroid/graphics/Matrix;';
+  const matrixPeer = {};
+  const matrixHandle = call(MAT, 'ni()J', matrixPeer, [], vm);
+  assert.equal(typeof matrixHandle, 'bigint');
+  assert.equal(call(MAT, 'ni()J', matrixPeer, [], vm), matrixHandle);
+  const PATH = 'Landroid/graphics/Path;';
+  const pathPeer = {};
+  const pathHandle = call(PATH, 'readOnlyNI()J', pathPeer, [], vm);
+  assert.equal(typeof pathHandle, 'bigint');
+  assert.equal(call(PATH, 'readOnlyNI()J', pathPeer, [], vm), pathHandle);
+
+  // DisplayMetrics.equalsPhysical
+  const DM = 'Landroid/util/DisplayMetrics;';
+  const metricsA = { widthPixels: 1080, heightPixels: 2400, densityDpi: 420, xdpi: 400, ydpi: 400 };
+  const metricsB = { widthPixels: 1080, heightPixels: 2400, densityDpi: 420, xdpi: 400, ydpi: 400 };
+  assert.equal(call(DM, 'equalsPhysical(Landroid/util/DisplayMetrics;)Z', metricsA, [metricsB]), true);
+  metricsB.widthPixels = 720;
+  assert.equal(call(DM, 'equalsPhysical(Landroid/util/DisplayMetrics;)Z', metricsA, [metricsB]), false);
+
+  // ScaleDrawable 浮点构造
+  const SD = 'Landroid/graphics/drawable/ScaleDrawable;';
+  const scalePeer = {};
+  call(SD, '<init>(Landroid/graphics/drawable/Drawable;IFF)V', scalePeer, [null, 3, 0.5, 0.25]);
+  assert.equal(scalePeer.gravity, 3);
+  assert.equal(scalePeer.scaleWidth, 0.5);
+  assert.equal(scalePeer.scaleHeight, 0.25);
+
+  // PermissionRequest 资源数组、FileChooserParams.parseResult、WebViewTransport 构造
+  const PR = 'Landroid/webkit/PermissionRequest;';
+  const permissionResources = vm.newArray('[Ljava/lang/String;', 2, ['android.webkit.resource.AUDIO_CAPTURE', 'android.webkit.resource.VIDEO_CAPTURE']);
+  assert.equal(call(PR, 'getResources()[Ljava/lang/String;', { $resourceArray: permissionResources }), permissionResources);
+  const FCP = 'Landroid/webkit/WebChromeClient$FileChooserParams;';
+  const uriOne = { $peer: { path: '/tmp/a.txt' } };
+  const chooserIntent = { $peer: { data: uriOne } };
+  const parsedUris = stat(FCP, 'parseResult(ILandroid/content/Intent;)[Landroid/net/Uri;', [-1, chooserIntent], vm);
+  assert.equal(parsedUris.$data.length, 1);
+  assert.equal(parsedUris.$data[0], uriOne);
+  assert.equal(stat(FCP, 'parseResult(ILandroid/content/Intent;)[Landroid/net/Uri;', [0, chooserIntent], vm), null);
+  const WVT = 'Landroid/webkit/WebView$WebViewTransport;';
+  const transportPeer = {};
+  const transportView = { $peer: {} };
+  call(WVT, '<init>(Landroid/webkit/WebView;)V', transportPeer, [transportView]);
+  assert.equal(call(WVT, 'getWebView()Landroid/webkit/WebView;', transportPeer), transportView);
+
+  // OvalShape.clone 复制形状
+  const OVAL = 'Landroid/graphics/drawable/shapes/OvalShape;';
+  const ovalPeer = { width: 10, height: 20, $fields: new Map([['mWidth:F', 0]]) };
+  const ovalClone = call(OVAL, 'clone()Landroid/graphics/drawable/shapes/OvalShape;', ovalPeer, [], vm);
+  assert.equal(ovalClone.$peer.width, 10);
+  assert.equal(ovalClone.$peer.height, 20);
+  assert.equal(ovalClone.$fields.get('mWidth:F'), 0);
+  }
 }
 
 console.log('framework state OK');

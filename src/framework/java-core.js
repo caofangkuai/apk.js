@@ -13149,6 +13149,16 @@ JAVA_CORE_CLASSES['Landroid/animation/ArgbEvaluator;'] = nativeDef('Landroid/ani
     'evaluate(FLjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;': (_self, [fraction, start, end], vm) =>
       boxAnimationValue(vm, 'int', blendArgb(animationNumber(start), animationNumber(end), Number(fraction) || 0)),
   },
+  staticMethods: {
+    'getInstance()Landroid/animation/ArgbEvaluator;': (_self, _args, vm) => {
+      if (!vm.$argbEvaluator) {
+        const object = vm.allocateRawObject('Landroid/animation/ArgbEvaluator;');
+        object.$peer = {};
+        vm.$argbEvaluator = object;
+      }
+      return vm.$argbEvaluator;
+    },
+  },
 });
 
 JAVA_CORE_CLASSES['Landroid/util/Property;'] = nativeDef('Landroid/util/Property;', {

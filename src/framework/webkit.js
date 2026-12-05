@@ -820,6 +820,7 @@ const PERMISSION_REQUEST_METHODS = {
   'deny()V': (self) => { self.$granted = false; },
   'getOrigin()Landroid/net/Uri;': (self, _args, vm) => (self.$origin ? uriObject(vm, self.$origin) : null),
   'getResources()Ljava/lang/String;': (self) => self.$resources ?? '',
+  'getResources()[Ljava/lang/String;': (self) => self.$resourceArray ?? null,
 };
 
 const GEOLOCATION_CALLBACK_METHODS = {
@@ -831,6 +832,22 @@ const HIT_TEST_RESULT_METHODS = {
   'setExtra(Ljava/lang/String;)V': (self, [extra]) => { self.$extra = extra === null || extra === undefined ? null : jsString(extra); },
   'getType()I': (self) => self.$type | 0,
   'getExtra()Ljava/lang/String;': (self) => self.$extra ?? null,
+};
+
+const FILE_CHOOSER_PARAMS_STATIC_METHODS = {
+  'parseResult(ILandroid/content/Intent;)[Landroid/net/Uri;': (_self, [resultCode, intent], vm) => {
+    if ((resultCode | 0) !== -1) return null; // Activity.RESULT_OK
+    const peer = intent?.$peer ?? intent ?? {};
+    const uris = [];
+    const data = peer.data ?? peer.$data ?? peer.uri ?? peer.$uri;
+    if (data) uris.push(data);
+    const clipItems = peer.clipData?.items ?? peer.clipData?.$peer?.items ?? peer.$clipData?.items ?? [];
+    for (const item of clipItems) {
+      const uri = item?.uri ?? item?.$uri;
+      if (uri) uris.push(uri);
+    }
+    return vm.newArray('[Landroid/net/Uri;', uris.length, uris);
+  },
 };
 
 const FILE_CHOOSER_PARAMS_METHODS = {
@@ -1226,10 +1243,14 @@ export const WEBKIT_CLASSES = {
   'Landroid/webkit/WebChromeClient$FileChooserParams;': nativeDef('Landroid/webkit/WebChromeClient$FileChooserParams;', {
     super: 'Ljava/lang/Object;',
     methods: FILE_CHOOSER_PARAMS_METHODS,
+    staticMethods: FILE_CHOOSER_PARAMS_STATIC_METHODS,
   }),
   'Landroid/webkit/WebView$WebViewTransport;': nativeDef('Landroid/webkit/WebView$WebViewTransport;', {
     super: 'Ljava/lang/Object;',
-    methods: WEB_VIEW_TRANSPORT_METHODS,
+    methods: {
+      '<init>(Landroid/webkit/WebView;)V': (self, [view]) => { self.$webView = view ?? null; },
+      ...WEB_VIEW_TRANSPORT_METHODS,
+    },
   }),
 };
 
