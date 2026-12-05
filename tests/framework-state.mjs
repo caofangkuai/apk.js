@@ -6922,6 +6922,130 @@ assert.equal(cfg.locales, null);
     chromeClient, [chooserCallback, 'image/*', 'camera']);
   assert.equal(chooserCallback.value, null);
   assert.equal(chromeClient.lastFileChooserRequest.acceptType, 'image/*');
+
+  // Switch：异步资源设置返回真实 Runnable、按钮状态描述
+  const SW = 'Landroid/widget/Switch;';
+  const switchPeer = { view: { checked: true }, textOn: 'YES', textOff: 'NO' };
+  assert.equal(call(SW, 'getButtonStateDescription()Ljava/lang/CharSequence;', switchPeer), 'YES');
+  switchPeer.view.checked = false;
+  assert.equal(call(SW, 'getButtonStateDescription()Ljava/lang/CharSequence;', switchPeer), 'NO');
+  const trackRunnable = call(SW, 'setTrackResourceAsync(I)Ljava/lang/Runnable;', switchPeer, [0]);
+  trackRunnable.$peer.run();
+  assert.equal(switchPeer.trackDrawable, null);
+  const trackIcon = { $peer: { drawable: 'track-drawable' } };
+  const trackIconRunnable = call(SW, 'setTrackIconAsync(Landroid/graphics/drawable/Icon;)Ljava/lang/Runnable;', switchPeer, [trackIcon]);
+  trackIconRunnable.$peer.run();
+  assert.equal(switchPeer.trackIcon, trackIcon);
+  assert.equal(switchPeer.trackDrawable, 'track-drawable');
+  const thumbIconRunnable = call(SW, 'setThumbIconAsync(Landroid/graphics/drawable/Icon;)Ljava/lang/Runnable;', switchPeer,
+    [{ $peer: { drawable: 'thumb-drawable' } }]);
+  thumbIconRunnable.$peer.run();
+  assert.equal(switchPeer.thumbDrawable, 'thumb-drawable');
+  const thumbRunnable = call(SW, 'setThumbResourceAsync(I)Ljava/lang/Runnable;', switchPeer, [0]);
+  thumbRunnable.$peer.run();
+  assert.equal(switchPeer.thumbDrawable, null);
+
+  // Scroller：flywheel 构造、fling、速度与最终坐标
+  const SC = 'Landroid/widget/Scroller;';
+  const scroller = {};
+  call(SC, '<init>(Landroid/content/Context;Landroid/view/animation/Interpolator;Z)V', scroller, [null, null, true]);
+  assert.equal(call(SC, 'isFinished()Z', scroller), true);
+  assert.equal(scroller.scrollerFlywheel, true);
+  call(SC, 'fling(IIIIIIII)V', scroller, [0, 0, 100, 0, -1000, 1000, -1000, 1000]);
+  assert.equal(call(SC, 'getFinalX()I', scroller), 25);
+  assert.equal(call(SC, 'isFinished()Z', scroller), false);
+  assert.ok(call(SC, 'getCurrVelocity()F', scroller) > 0);
+  call(SC, 'setFinalX(I)V', scroller, [500]);
+  call(SC, 'setFinalY(I)V', scroller, [300]);
+  assert.equal(call(SC, 'getFinalX()I', scroller), 500);
+  assert.equal(call(SC, 'getFinalY()I', scroller), 300);
+  assert.equal(call(SC, 'isFinished()Z', scroller), false);
+  call(SC, 'forceFinished(Z)V', scroller, [true]);
+  assert.equal(call(SC, 'getCurrVelocity()F', scroller), 0);
+
+  // FrameLayout：默认/属性 LayoutParams 与 measureAllChildren
+  const FL = 'Landroid/widget/FrameLayout;';
+  const frameParams = call(FL, 'generateDefaultLayoutParams()Landroid/widget/FrameLayout$LayoutParams;', {}, [], vm);
+  assert.equal(frameParams.$layoutParams.width, -1);
+  assert.equal(frameParams.$layoutParams.height, -1);
+  assert.equal(frameParams.$layoutParams.gravity, -1);
+  const frameAttrs = {
+    $attrNode: {
+      attrs: [
+        { name: 'android:layout_width', value: '120', dataType: 0x10, data: 120 },
+        { name: 'android:layout_height', value: '48', dataType: 0x10, data: 48 },
+      ],
+    },
+  };
+  const frameAttrParams = call(FL, 'generateLayoutParams(Landroid/util/AttributeSet;)Landroid/widget/FrameLayout$LayoutParams;',
+    {}, [frameAttrs], vm);
+  assert.equal(frameAttrParams.$layoutParams.width, 120);
+  assert.equal(frameAttrParams.$layoutParams.height, 48);
+  const frameLayout = { measureAllChildren: false };
+  call(FL, 'setMeasureAllChildren(Z)V', frameLayout, [true]);
+  assert.equal(call(FL, 'getMeasureAllChildren()Z', frameLayout), 1);
+  assert.equal(call(FL, 'getConsiderGoneChildrenWhenMeasuring()Z', frameLayout), 1);
+
+  // VelocityTracker：策略 id、最小二乘估计器与生命周期
+  const VT = 'Landroid/view/VelocityTracker;';
+  const lsqTracker = stat(VT, 'obtain(Ljava/lang/String;)Landroid/view/VelocityTracker;', ['lsq2']);
+  assert.equal(call(VT, 'getStrategyId()I', lsqTracker.$peer), 2);
+  const intTracker = stat(VT, 'obtain(I)Landroid/view/VelocityTracker;', [7]);
+  assert.equal(call(VT, 'getStrategyId()I', intTracker.$peer), 7);
+  const defaultTracker = stat(VT, 'obtain(Ljava/lang/String;)Landroid/view/VelocityTracker;', ['unknown']);
+  assert.equal(call(VT, 'getStrategyId()I', defaultTracker.$peer), 2);
+  const trackerPeer = { samples: [], xVelocity: 0, yVelocity: 0, strategy: 2 };
+  call(VT, 'addMovement(Landroid/view/MotionEvent;)V', trackerPeer, [{ $peer: { eventTime: 100, x: 0, y: 0 } }]);
+  call(VT, 'addMovement(Landroid/view/MotionEvent;)V', trackerPeer, [{ $peer: { eventTime: 200, x: 100, y: 50 } }]);
+  const estimator = { $peer: {} };
+  assert.equal(call(VT, 'getEstimator(ILandroid/view/VelocityTracker$Estimator;)Z', trackerPeer, [0, estimator]), true);
+  assert.equal(estimator.$peer.degree, 1);
+  assert.equal(estimator.$peer.confidence, 1);
+  assert.ok(Math.abs(estimator.$peer.xCoeff[1] - 1000) < 1e-6);
+  assert.ok(Math.abs(estimator.$peer.yCoeff[1] - 500) < 1e-6);
+  call(VT, 'finalize()V', trackerPeer);
+  assert.equal(call(VT, 'getEstimator(ILandroid/view/VelocityTracker$Estimator;)Z', trackerPeer, [0, estimator]), false);
+
+  // ComponentName：短字符串拼装、打印与 proto dump
+  const CN = 'Landroid/content/ComponentName;';
+  const component = { pkg: 'com.example', cls: 'com.example.MainActivity' };
+  assert.equal(stat(CN, 'flattenToShortString(Landroid/content/ComponentName;)Ljava/lang/String;', [component]),
+    'com.example/.MainActivity');
+  assert.equal(stat(CN, 'flattenToShortString(Landroid/content/ComponentName;)Ljava/lang/String;', [null]), null);
+  const stringBuilder = { $peer: { parts: [] } };
+  call(CN, 'appendShortString(Ljava/lang/StringBuilder;)V', component, [stringBuilder]);
+  assert.deepEqual(stringBuilder.$peer.parts, ['com.example', '/', '.MainActivity']);
+  const staticBuilder = { $peer: { parts: [] } };
+  stat(CN, 'appendShortString(Ljava/lang/StringBuilder;Ljava/lang/String;Ljava/lang/String;)V',
+    [staticBuilder, 'com.example', 'com.example.Other']);
+  assert.deepEqual(staticBuilder.$peer.parts, ['com.example', '/', '.Other']);
+  const printerDef = new NativeClassDef('Ltest/PrintWriter;', {
+    methods: { 'print(Ljava/lang/String;)V': (self, [text]) => { self.text = text; } },
+  });
+  vm.registry.registerNative(printerDef);
+  const shortPrinter = vm.allocateRawObject('Ltest/PrintWriter;');
+  stat(CN, 'printShortString(Ljava/io/PrintWriter;Ljava/lang/String;Ljava/lang/String;)V',
+    [shortPrinter, 'com.example', 'com.example.MainActivity']);
+  assert.equal(shortPrinter.text, 'com.example/.MainActivity');
+  const componentProto = { $peer: {} };
+  call(CN, 'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V', component, [componentProto, 0x10n]);
+  assert.equal(componentProto.$peer.written[0].packageName, 'com.example');
+  assert.equal(componentProto.$peer.written[0].className, 'com.example.MainActivity');
+
+  // DownloadManager$Request：构造与网络/充电/空闲约束
+  const DMR = 'Landroid/app/DownloadManager$Request;';
+  const downloadRequest = { headers: new Map(), $object: null, uri: null };
+  const requestUri = { $peer: { path: 'https://example.com/a.bin' } };
+  call(DMR, '<init>(Landroid/net/Uri;)V', downloadRequest, [requestUri]);
+  assert.equal(downloadRequest.uri, requestUri);
+  assert.equal(call(DMR, 'setShowRunningNotification(Z)Landroid/app/DownloadManager$Request;', downloadRequest, [false]), downloadRequest);
+  assert.equal(downloadRequest.showRunningNotification, false);
+  assert.equal(call(DMR, 'setAllowedNetworkTypes(I)Landroid/app/DownloadManager$Request;', downloadRequest, [2]), downloadRequest);
+  assert.equal(downloadRequest.allowedNetworkTypes, 2);
+  call(DMR, 'setRequiresCharging(Z)Landroid/app/DownloadManager$Request;', downloadRequest, [true]);
+  assert.equal(downloadRequest.requiresCharging, true);
+  call(DMR, 'setRequiresDeviceIdle(Z)Landroid/app/DownloadManager$Request;', downloadRequest, [true]);
+  assert.equal(downloadRequest.requiresDeviceIdle, true);
 }
 
 console.log('framework state OK');

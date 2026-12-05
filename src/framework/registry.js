@@ -367,6 +367,22 @@ function componentNameObject(vm, pkg, cls) {
   return object;
 }
 
+/** AOSP ComponentName.appendShortClassName：省略与包名重复的前缀。 */
+function componentShortClassName(pkg, cls) {
+  const packageName = String(pkg ?? '');
+  const className = String(cls ?? '');
+  return className.startsWith(packageName) ? className.slice(packageName.length) : className;
+}
+
+/** 向 StringBuilder 的 parts 追加 "pkg/短类名"。 */
+function appendComponentShortString(builder, pkg, cls) {
+  if (!builder) return;
+  const parts = (builder.parts ||= []);
+  parts.push(String(pkg ?? ''));
+  parts.push('/');
+  parts.push(componentShortClassName(pkg, cls));
+}
+
 /** 构造 Toast 对象，字段与 ToastPeer 对齐，供 setGravity/setView 等方法继续使用。 */
 function createToast(vm, text, duration) {
   const toast = vm.allocateRawObject('Landroid/widget/Toast;');
@@ -615,6 +631,20 @@ function makeBitmapObject(vm, width, height, source = null) {
   object.$peer = new Bitmap(null, Math.max(0, toInt(width)), Math.max(0, toInt(height)), source);
   if (vm?.bitmapDefaultDensity) object.$peer.density = vm.bitmapDefaultDensity;
   return object;
+}
+
+/** 构造带真实 run() 实现的 Runnable 对象（供异步资源设置等方法返回）。 */
+function makeRunnableObject(vm, run) {
+  const object = vm.allocateRawObject('Ljava/lang/Runnable;');
+  object.$peer = { vm, run };
+  return object;
+}
+
+/** 从 Icon 读取宿主可用的 Drawable（优先 drawable 字段，其次位图包装）。 */
+function iconDrawable(icon) {
+  const peer = icon?.$peer ?? icon;
+  if (!peer || typeof peer !== 'object') return null;
+  return peer.drawable ?? null;
 }
 
 /** ResolveInfo 内部组件/应用信息的 peer 解析（字段可能来自 DEX $fields 或宿主流）。 */
@@ -4612,6 +4642,43 @@ export function registerFrameworkNativeClasses(vm) {
   for (const def of definitions) vm.registry.registerNative(def);
   injectViewConstructors(vm);
   return vm;
+}
+
+// AOSP VelocityTracker 策略名到策略 id 的映射。
+const VELOCITY_TRACKER_STRATEGIES = {
+  impulse: 0,
+  lsq1: 1,
+  lsq2: 2,
+  lsq3: 3,
+  'wlsq2-delta': 4,
+  'wlsq2-central': 5,
+  'wlsq2-recent': 6,
+  int1: 7,
+  int2: 8,
+  legacy: 9,
+};
+
+/** 最小二乘线性拟合：返回 [intercept, slope]。 */
+function velocityLinearFit(times, values) {
+  const count = Math.min(times.length, values.length);
+  if (count < 2) return [count ? Number(values[0]) || 0 : 0, 0];
+  let sumT = 0;
+  let sumV = 0;
+  let sumTT = 0;
+  let sumTV = 0;
+  for (let i = 0; i < count; i++) {
+    const t = Number(times[i]) || 0;
+    const v = Number(values[i]) || 0;
+    sumT += t;
+    sumV += v;
+    sumTT += t * t;
+    sumTV += t * v;
+  }
+  const denominator = count * sumTT - sumT * sumT;
+  if (!denominator) return [sumV / count, 0];
+  const slope = (count * sumTV - sumT * sumV) / denominator;
+  const intercept = (sumV - slope * sumT) / count;
+  return [intercept, slope];
 }
 
 function computeVelocity(peer, units, maxVelocity) {
@@ -15158,6 +15225,26 @@ function vmShowChild(self, index) {
         'setTextOff(Ljava/lang/CharSequence;)V': (self, [text]) => { self.textOff = text ? jsString(text) : ''; },
         'setShowText(Z)V': (self, [value]) => { self.showText = !!value; },
         'getShowText()Z': (self) => !!self.showText,
+        'setTrackResourceAsync(I)Ljava/lang/Runnable;': (self, [resId], vm) => {
+          const drawable = toInt(resId) ? vm.resources.getDrawable(toInt(resId) >>> 0) : null;
+          return makeRunnableObject(vm, () => { self.trackDrawable = drawable; });
+        },
+        'setTrackIconAsync(Landroid/graphics/drawable/Icon;)Ljava/lang/Runnable;': (self, [icon], vm) => {
+          const drawable = iconDrawable(icon);
+          return makeRunnableObject(vm, () => { self.trackIcon = icon ?? null; self.trackDrawable = drawable; });
+        },
+        'setThumbResourceAsync(I)Ljava/lang/Runnable;': (self, [resId], vm) => {
+          const drawable = toInt(resId) ? vm.resources.getDrawable(toInt(resId) >>> 0) : null;
+          return makeRunnableObject(vm, () => { self.thumbDrawable = drawable; });
+        },
+        'setThumbIconAsync(Landroid/graphics/drawable/Icon;)Ljava/lang/Runnable;': (self, [icon], vm) => {
+          const drawable = iconDrawable(icon);
+          return makeRunnableObject(vm, () => { self.thumbIcon = icon ?? null; self.thumbDrawable = drawable; });
+        },
+        'getButtonStateDescription()Ljava/lang/CharSequence;': (self) => {
+          const checked = self.view?.checked ?? !!self.object?.$fields?.get('Landroid/widget/CompoundButton;->mChecked:Z');
+          return checked ? (self.textOn ?? 'ON') : (self.textOff ?? 'OFF');
+        },
       },
     })
   );
@@ -15960,6 +16047,11 @@ function vmShowChild(self, index) {
       methods: {
         '<init>(Landroid/content/Context;)V': (self) => { resetScroller(self); },
         '<init>(Landroid/content/Context;Landroid/view/animation/Interpolator;)V': (self) => { resetScroller(self); },
+        '<init>(Landroid/content/Context;Landroid/view/animation/Interpolator;Z)V': (self, [context, interpolator, flywheel]) => {
+          void context; void interpolator;
+          resetScroller(self);
+          self.scrollerFlywheel = !!flywheel;
+        },
         'startScroll(IIII)V': (self, [sx, sy, dx, dy]) => startScroller(self, sx, sy, dx, dy, 250),
         'startScroll(IIIII)V': (self, [sx, sy, dx, dy, duration]) => startScroller(self, sx, sy, dx, dy, duration),
         'computeScrollOffset()Z': (self) => {
@@ -15992,6 +16084,29 @@ function vmShowChild(self, index) {
         'timePassed()I': (self) => (Date.now() - (self.scrollerStartTime || Date.now())) | 0,
         'isScrollingInDirection(FF)Z': (self, [xvel, yvel]) => {
           return !self.scrollerFinished && Math.sign(xvel) === Math.sign(self.scrollerFinalX - self.scrollerCurrX);
+        },
+        'fling(IIIIIIII)V': (self, [startX, startY, velocityX, velocityY, minX, maxX, minY, maxY]) => {
+          void minX; void maxX; void minY; void maxY;
+          const distanceX = Math.round(Number(velocityX) * 0.25);
+          const distanceY = Math.round(Number(velocityY) * 0.25);
+          startScroller(self, toInt(startX), toInt(startY), distanceX, distanceY, 250);
+        },
+        'getCurrVelocity()F': (self) => {
+          if (self.scrollerFinished) return 0;
+          const elapsed = Date.now() - (self.scrollerStartTime || Date.now());
+          const remaining = Math.max(0, (self.scrollerDuration | 0) - elapsed) / 1000;
+          if (remaining <= 0) return 0;
+          const dx = (self.scrollerFinalX | 0) - (self.scrollerCurrX | 0);
+          const dy = (self.scrollerFinalY | 0) - (self.scrollerCurrY | 0);
+          return Math.hypot(dx, dy) / remaining;
+        },
+        'setFinalX(I)V': (self, [value]) => {
+          self.scrollerFinalX = toInt(value);
+          self.scrollerFinished = false;
+        },
+        'setFinalY(I)V': (self, [value]) => {
+          self.scrollerFinalY = toInt(value);
+          self.scrollerFinished = false;
         },
       },
     })
@@ -16364,6 +16479,20 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/widget/FrameLayout;', {
       super: 'Landroid/view/ViewGroup;',
       ctor: viewPeerConstructor('Landroid/widget/FrameLayout;'),
+      methods: {
+        'generateDefaultLayoutParams()Landroid/widget/FrameLayout$LayoutParams;': (_self, _args, vm) =>
+          frameLayoutParams(vm, -1, -1),
+        'generateLayoutParams(Landroid/util/AttributeSet;)Landroid/widget/FrameLayout$LayoutParams;': (_self, [attrs], vm) => {
+          const width = attributeValueForNode(attributeSetNode(attrs), 'layout_width');
+          const height = attributeValueForNode(attributeSetNode(attrs), 'layout_height');
+          return frameLayoutParams(vm,
+            width === undefined || width === null ? -2 : asInt(width),
+            height === undefined || height === null ? -2 : asInt(height));
+        },
+        'setMeasureAllChildren(Z)V': (self, [value]) => { self.measureAllChildren = !!value; },
+        'getMeasureAllChildren()Z': (self) => (self.measureAllChildren ? 1 : 0),
+        'getConsiderGoneChildrenWhenMeasuring()Z': (self) => (self.measureAllChildren ? 1 : 0),
+      },
     })
   );
 
@@ -19292,12 +19421,47 @@ function vmShowChild(self, index) {
           self.xVelocity = 0;
           self.yVelocity = 0;
         },
+        'finalize()V': (self) => {
+          self.samples = [];
+          self.xVelocity = 0;
+          self.yVelocity = 0;
+        },
+        'getStrategyId()I': (self) => toInt(self.strategy ?? 2),
+        'getEstimator(ILandroid/view/VelocityTracker$Estimator;)Z': (self, [_pointerId, estimator]) => {
+          const samples = self.samples || [];
+          if (!samples.length || !estimator) return false;
+          const peer = estimator.$peer ?? estimator;
+          const count = samples.length;
+          const degree = count >= 2 ? 1 : 0;
+          const t0 = samples[0].t;
+          const times = samples.map((sample) => (sample.t - t0) / 1000);
+          const xFit = velocityLinearFit(times, samples.map((sample) => sample.x));
+          const yFit = velocityLinearFit(times, samples.map((sample) => sample.y));
+          peer.degree = degree;
+          peer.confidence = 1;
+          peer.xCoeff = [xFit[0], xFit[1], 0];
+          peer.yCoeff = [yFit[0], yFit[1], 0];
+          return true;
+        },
       },
       staticMethods: {
         'obtain()Landroid/view/VelocityTracker;': (_self, _args, vm) => {
           if (!vm) return null;
           const object = vm.allocateRawObject('Landroid/view/VelocityTracker;');
-          object.$peer = { vm, object, samples: [], xVelocity: 0, yVelocity: 0 };
+          object.$peer = { vm, object, samples: [], xVelocity: 0, yVelocity: 0, strategy: 2 };
+          return object;
+        },
+        'obtain(Ljava/lang/String;)Landroid/view/VelocityTracker;': (_self, [strategy], vm) => {
+          if (!vm) return null;
+          const object = vm.allocateRawObject('Landroid/view/VelocityTracker;');
+          const id = VELOCITY_TRACKER_STRATEGIES[jsString(strategy)] ?? 2;
+          object.$peer = { vm, object, samples: [], xVelocity: 0, yVelocity: 0, strategy: id };
+          return object;
+        },
+        'obtain(I)Landroid/view/VelocityTracker;': (_self, [strategy], vm) => {
+          if (!vm) return null;
+          const object = vm.allocateRawObject('Landroid/view/VelocityTracker;');
+          object.$peer = { vm, object, samples: [], xVelocity: 0, yVelocity: 0, strategy: toInt(strategy) };
           return object;
         },
       },
@@ -24115,8 +24279,19 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         'flattenToString()Ljava/lang/String;': (self) => `${self.pkg}/${self.cls}`,
         'flattenToShortString()Ljava/lang/String;': (self) => {
           const pkg = self.pkg;
-          if (self.cls?.startsWith(`${pkg}.`)) return `${pkg}/${self.cls.slice(pkg.length)}`;
-          return `${pkg}/${self.cls}`;
+          return `${pkg}/${componentShortClassName(pkg, self.cls)}`;
+        },
+        'appendShortString(Ljava/lang/StringBuilder;)V': (self, [builder]) => {
+          appendComponentShortString(builder?.$peer ?? builder, self.pkg, self.cls);
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V': (self, [proto, fieldId]) => {
+          const peer = proto?.$peer ?? proto;
+          if (!peer || typeof peer !== 'object') return;
+          (peer.written ||= []).push({
+            fieldId: Number(fieldId ?? 0),
+            packageName: self.pkg,
+            className: self.cls,
+          });
         },
         'equals(Ljava/lang/Object;)Z': (self, [other]) => {
           const peer = other?.$peer;
@@ -24129,6 +24304,24 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           return hash;
         },
         'toString()Ljava/lang/String;': (self) => `ComponentInfo{${self.pkg}/${self.cls}}`,
+      },
+      staticMethods: {
+        'flattenToShortString(Landroid/content/ComponentName;)Ljava/lang/String;': (_self, [component]) => {
+          if (component === null || component === undefined) return null;
+          const peer = component.$peer ?? component;
+          return `${peer.pkg}/${componentShortClassName(peer.pkg, peer.cls)}`;
+        },
+        'appendShortString(Ljava/lang/StringBuilder;Ljava/lang/String;Ljava/lang/String;)V': (_self, [builder, pkg, cls]) => {
+          appendComponentShortString(builder?.$peer ?? builder, jsString(pkg), jsString(cls));
+        },
+        'printShortString(Ljava/io/PrintWriter;Ljava/lang/String;Ljava/lang/String;)V': (_self, [writer, pkg, cls], vm) => {
+          const text = `${jsString(pkg)}/${componentShortClassName(jsString(pkg), jsString(cls))}`;
+          try {
+            vm?.invokeByName?.('print', '(Ljava/lang/String;)V', writer, [text]);
+          } catch (_error) {
+            // PrintWriter 不可用时静默忽略。
+          }
+        },
       },
     })
   );
@@ -30398,9 +30591,32 @@ function signalStrengthCell(vm, descriptor, level, dbm) {
           this.allowedOverMetered = true;
           this.allowedOverRoaming = true;
           this.scanning = false;
+          this.showRunningNotification = true;
+          this.allowedNetworkTypes = 0;
+          this.requiresCharging = false;
+          this.requiresDeviceIdle = false;
         }
       },
       methods: {
+        '<init>(Landroid/net/Uri;)V': (self, [uri]) => {
+          self.uri = uri ?? null;
+        },
+        'setShowRunningNotification(Z)Landroid/app/DownloadManager$Request;': (self, [value]) => {
+          self.showRunningNotification = !!value;
+          return self.$object ?? self;
+        },
+        'setAllowedNetworkTypes(I)Landroid/app/DownloadManager$Request;': (self, [value]) => {
+          self.allowedNetworkTypes = toInt(value);
+          return self.$object ?? self;
+        },
+        'setRequiresCharging(Z)Landroid/app/DownloadManager$Request;': (self, [value]) => {
+          self.requiresCharging = !!value;
+          return self.$object ?? self;
+        },
+        'setRequiresDeviceIdle(Z)Landroid/app/DownloadManager$Request;': (self, [value]) => {
+          self.requiresDeviceIdle = !!value;
+          return self.$object ?? self;
+        },
         'setTitle(Ljava/lang/CharSequence;)Landroid/app/DownloadManager$Request;': (self, [value]) => {
           self.title = jsString(value); return self.$object ?? self;
         },
@@ -37417,6 +37633,20 @@ function linearLayoutParams(vm, width, height) {
   params.rightMargin ??= 0;
   params.bottomMargin ??= 0;
   params.weight ??= 0;
+  params.gravity ??= -1;
+  return object;
+}
+
+/** 构造 FrameLayout.LayoutParams（默认 MATCH_PARENT 与 gravity=-1）。 */
+function frameLayoutParams(vm, width, height) {
+  const object = vm.allocateRawObject('Landroid/widget/FrameLayout$LayoutParams;');
+  const params = object.$layoutParams || (object.$layoutParams = {});
+  params.width = Number(width);
+  params.height = Number(height);
+  params.leftMargin ??= 0;
+  params.topMargin ??= 0;
+  params.rightMargin ??= 0;
+  params.bottomMargin ??= 0;
   params.gravity ??= -1;
   return object;
 }
