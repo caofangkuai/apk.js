@@ -7581,6 +7581,114 @@ assert.equal(cfg.locales, null);
   const delayer = { $peer: {} };
   call(FT, 'setDelayer(Landroid/widget/Filter$Delayer;)V', filter, [delayer]);
   assert.equal(filter.delayer, delayer);
+
+  // SizeF：字符串解析、Parcelable 描述与写入
+  const SIZEF = 'Landroid/util/SizeF;';
+  const parsedSizeF = stat(SIZEF, 'parseSizeF(Ljava/lang/String;)Landroid/util/SizeF;', ['1920x1080']);
+  const parsedSizeFPeer = vm.registry.getPeer(parsedSizeF, SIZEF);
+  assert.equal(parsedSizeFPeer.width, 1920);
+  assert.equal(parsedSizeFPeer.height, 1080);
+  const starredSizeF = stat(SIZEF, 'parseSizeF(Ljava/lang/String;)Landroid/util/SizeF;', ['640*480']);
+  const starredSizeFPeer = vm.registry.getPeer(starredSizeF, SIZEF);
+  assert.equal(starredSizeFPeer.width, 640);
+  assert.equal(starredSizeFPeer.height, 480);
+  assert.throws(() => stat(SIZEF, 'parseSizeF(Ljava/lang/String;)Landroid/util/SizeF;', ['no-separator']));
+  assert.throws(() => stat(SIZEF, 'parseSizeF(Ljava/lang/String;)Landroid/util/SizeF;', ['12xabc']));
+  assert.equal(call(SIZEF, 'describeContents()I', parsedSizeFPeer), 0);
+  const sizeParcel = { $peer: {} };
+  call(SIZEF, 'writeToParcel(Landroid/os/Parcel;I)V', parsedSizeFPeer, [sizeParcel, 0]);
+  assert.equal(sizeParcel.$peer.written.length, 1);
+  assert.equal(sizeParcel.$peer.written[0].kind, 'SizeF');
+  assert.equal(sizeParcel.$peer.written[0].width, 1920);
+  assert.equal(sizeParcel.$peer.written[0].height, 1080);
+
+  // BatteryManager：隐藏构造、有线充电判定与充电状态刷新延迟
+  const BATTERY = 'Landroid/os/BatteryManager;';
+  const batteryManager = {};
+  const batteryStats = { $peer: {} };
+  const batteryProperties = { $peer: {} };
+  call(BATTERY, '<init>(Landroid/content/Context;Lcom/android/internal/app/IBatteryStats;Landroid/os/IBatteryPropertiesRegistrar;)V',
+    batteryManager, [null, batteryStats, batteryProperties]);
+  assert.equal(batteryManager.batteryStats, batteryStats);
+  assert.equal(batteryManager.batteryProperties, batteryProperties);
+  assert.equal(batteryManager.chargingStateUpdateDelayMillis, -1);
+  assert.equal(stat(BATTERY, 'isPlugWired(I)Z', [1]), true);
+  assert.equal(stat(BATTERY, 'isPlugWired(I)Z', [2]), true);
+  assert.equal(stat(BATTERY, 'isPlugWired(I)Z', [4]), false);
+  assert.equal(batteryManager.charging, undefined);
+  assert.equal(call(BATTERY, 'isCharging()Z', batteryManager), true);
+  batteryManager.charging = false;
+  assert.equal(call(BATTERY, 'isCharging()Z', batteryManager), false);
+  batteryManager.charging = true;
+  assert.equal(call(BATTERY, 'isCharging()Z', batteryManager), true);
+  assert.equal(call(BATTERY, 'setChargingStateUpdateDelayMillis(I)Z', batteryManager, [5000]), true);
+  assert.equal(batteryManager.chargingStateUpdateDelayMillis, 5000);
+  assert.equal(call(BATTERY, 'setChargingStateUpdateDelayMillis(I)Z', batteryManager, [-1]), false);
+  assert.equal(batteryManager.chargingStateUpdateDelayMillis, 5000);
+
+  // AsyncTask：默认 Executor、Handler/Looper 构造与执行记录
+  const AT = 'Landroid/os/AsyncTask;';
+  const defaultExecutor = { $peer: {} };
+  stat(AT, 'setDefaultExecutor(Ljava/util/concurrent/Executor;)V', [defaultExecutor]);
+  assert.equal(vm.asyncTaskDefaultExecutor, defaultExecutor);
+  const handlerTask = {};
+  const taskHandler = { $peer: {} };
+  call(AT, '<init>(Landroid/os/Handler;)V', handlerTask, [taskHandler]);
+  assert.equal(handlerTask.$asyncHandler, taskHandler);
+  assert.equal(handlerTask.$asyncStatus, 'PENDING');
+  const looperTask = {};
+  call(AT, '<init>(Landroid/os/Looper;)V', looperTask, ['looper']);
+  assert.equal(looperTask.$asyncLooper, 'looper');
+  assert.equal(looperTask.$asyncStatus, 'PENDING');
+  const executedTask = vm.allocateRawObject(AT);
+  call(AT, '<init>()V', executedTask, []);
+  assert.equal(call(AT, 'execute([Ljava/lang/Object;)Landroid/os/AsyncTask;', executedTask,
+    [vm.newArray('[Ljava/lang/Object;', 0, [])]), executedTask);
+  assert.equal(executedTask.$asyncExecutor, defaultExecutor);
+  assert.equal(executedTask.$asyncStatus, 'FINISHED');
+
+  // GLES20：ActiveAttrib/ActiveUniform/ShaderSource 的 Buffer 与 byte[] 输出清零
+  const GLES20 = 'Landroid/opengl/GLES20;';
+  const lengthBuffer = { $peer: { data: [9] } };
+  const sizeBuffer = { $peer: { data: [9] } };
+  const typeBuffer = { $peer: { data: [9] } };
+  const attributeName = vm.newArray('[B', 4, [1, 2, 3, 4]);
+  stat(GLES20, 'glGetActiveAttrib(IIILjava/nio/IntBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;B)V',
+    [1, 0, 4, lengthBuffer, sizeBuffer, typeBuffer, attributeName]);
+  assert.deepEqual(lengthBuffer.$peer.data, [0]);
+  assert.deepEqual(sizeBuffer.$peer.data, [0]);
+  assert.deepEqual(typeBuffer.$peer.data, [0]);
+  assert.deepEqual(Array.from(attributeName.$data), [0, 0, 0, 0]);
+  const uniformLength = { $peer: { data: [5] } };
+  const uniformSize = { $peer: { data: [5] } };
+  const uniformType = { $peer: { data: [5] } };
+  const uniformName = vm.newArray('[B', 2, [7, 8]);
+  stat(GLES20, 'glGetActiveUniform(IIILjava/nio/IntBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;B)V',
+    [1, 0, 2, uniformLength, uniformSize, uniformType, uniformName]);
+  assert.deepEqual(uniformLength.$peer.data, [0]);
+  assert.deepEqual(Array.from(uniformName.$data), [0, 0]);
+  const sourceLength = { $peer: { data: [3] } };
+  const sourceBytes = vm.newArray('[B', 3, [4, 5, 6]);
+  stat(GLES20, 'glGetShaderSource(IILjava/nio/IntBuffer;B)V', [1, 3, sourceLength, sourceBytes]);
+  assert.deepEqual(sourceLength.$peer.data, [0]);
+  assert.deepEqual(Array.from(sourceBytes.$data), [0, 0, 0]);
+
+  // GLSurfaceView$Renderer：默认渲染器记录 surface/draw 回调
+  const RENDERER = 'Landroid/opengl/GLSurfaceView$Renderer;';
+  const renderer = {};
+  const gl10 = { $peer: { kind: 'gl' } };
+  const eglConfig = { $peer: { kind: 'config' } };
+  call(RENDERER, 'onSurfaceCreated(Ljavax/microedition/khronos/opengles/GL10;Ljavax/microedition/khronos/egl/EGLConfig;)V',
+    renderer, [gl10, eglConfig]);
+  assert.equal(renderer.gl, gl10);
+  assert.equal(renderer.eglConfig, eglConfig);
+  assert.equal(renderer.surfaceCreatedCount, 1);
+  call(RENDERER, 'onSurfaceChanged(Ljavax/microedition/khronos/opengles/GL10;II)V', renderer, [gl10, 320, 240]);
+  assert.equal(renderer.surfaceWidth, 320);
+  assert.equal(renderer.surfaceHeight, 240);
+  assert.equal(renderer.surfaceChangedCount, 1);
+  call(RENDERER, 'onDrawFrame(Ljavax/microedition/khronos/opengles/GL10;)V', renderer, [gl10]);
+  assert.equal(renderer.drawFrameCount, 1);
 }
 
 console.log('framework state OK');

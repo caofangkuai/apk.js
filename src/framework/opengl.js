@@ -164,6 +164,25 @@ const EGL10Methods = {
   'eglQueryAPI()I': () => 0x30a0,
   'eglReleaseThread()Z': () => true,
   'eglSwapInterval(Ljavax/microedition/khronos/egl/EGLDisplay;I)Z': () => true,
+  'eglQueryContext(Ljavax/microedition/khronos/egl/EGLDisplay;Ljavax/microedition/khronos/egl/EGLContext;I[I)Z': (_self, [_display, _context, attribute, value]) => {
+    const attrib = toInt(attribute) | 0;
+    let result = 0;
+    if (attrib === 0x3028) result = 1;        // EGL_CONFIG_ID
+    else if (attrib === 0x3098) result = 2;   // EGL_CONTEXT_CLIENT_VERSION
+    else if (attrib === 0x3097) result = 0x30a0; // EGL_CONTEXT_CLIENT_TYPE
+    writeIntArray(value, 0, result);
+    return true;
+  },
+  'eglQuerySurface(Ljavax/microedition/khronos/egl/EGLDisplay;Ljavax/microedition/khronos/egl/EGLSurface;I[I)Z': (self, [_display, surface, attribute, value]) => {
+    const attrib = toInt(attribute) | 0;
+    let result = 0;
+    if (attrib === 0x3057) result = Number(surface?.$peer?.width) || Number(self.vm?.screen?.width) || 0;   // EGL_WIDTH
+    else if (attrib === 0x3056) result = Number(surface?.$peer?.height) || Number(self.vm?.screen?.height) || 0; // EGL_HEIGHT
+    else if (attrib === 0x3028) result = 1; // EGL_CONFIG_ID
+    writeIntArray(value, 0, result);
+    return true;
+  },
+  'eglWaitNative(ILjava/lang/Object;)Z': () => true,
 };
 
 /** 把 [I / [F / [Z 输出参数清零（无 GPU 时 GL 的 query 结果均为 0）。 */
@@ -711,6 +730,44 @@ function createGlesClass(descriptor, extra = null) {
   });
 }
 
+/** 清零 IntBuffer / byte[] 输出参数（无 GPU 时驱动的查询结果均为空或 0）。 */
+function zeroFillOutput(output, count) {
+  if (!output) return;
+  const data = Array.isArray(output.$data) ? output.$data
+    : Array.isArray(output) ? output
+      : Array.isArray(output.$peer?.data) ? output.$peer.data
+        : Array.isArray(output.$peer?.array) ? output.$peer.array
+          : null;
+  if (!data) return;
+  const length = count === undefined ? data.length : Math.min(data.length, Math.max(0, count | 0));
+  for (let index = 0; index < length; index++) data[index] = 0;
+}
+
+/**
+ * GLES20 的查询接口把结果写到 IntBuffer / byte[] 里；没有 GPU 时名字长度、类型、
+ * 大小与 shader 源码都为空，因此把各输出参数按容量清零，保持与真实驱动一致的初始状态。
+ */
+const GLES20_EXTRA_METHODS = {
+  'glGetActiveAttrib(IIILjava/nio/IntBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;B)V':
+    (_self, [_program, _index, bufferSize, length, size, type, name]) => {
+      zeroFillOutput(length, 1);
+      zeroFillOutput(size, 1);
+      zeroFillOutput(type, 1);
+      zeroFillOutput(name, bufferSize);
+    },
+  'glGetActiveUniform(IIILjava/nio/IntBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;B)V':
+    (_self, [_program, _index, bufferSize, length, size, type, name]) => {
+      zeroFillOutput(length, 1);
+      zeroFillOutput(size, 1);
+      zeroFillOutput(type, 1);
+      zeroFillOutput(name, bufferSize);
+    },
+  'glGetShaderSource(IILjava/nio/IntBuffer;B)V': (_self, [_shader, bufferSize, length, source]) => {
+    zeroFillOutput(length, 1);
+    zeroFillOutput(source, bufferSize);
+  },
+};
+
 const GLSurfaceViewPeer = class {
   constructor(vm, object) {
     this.vm = vm;
@@ -967,11 +1024,28 @@ export const OPENGL_CLASSES = {
     super: 'Ljavax/microedition/khronos/opengles/GL;',
     methods: Object.assign({}, GL_STUB_METHODS, GL10Methods),
   }),
-  GLES20: createGlesClass('Landroid/opengl/GLES20;'),
+  GLES20: createGlesClass('Landroid/opengl/GLES20;', GLES20_EXTRA_METHODS),
   GLES30: createGlesClass('Landroid/opengl/GLES30;', GLES30_EXTRA_METHODS),
   GLSurfaceView,
   GLSurfaceViewRenderer: nativeDef('Landroid/opengl/GLSurfaceView$Renderer;', {
     super: 'Ljava/lang/Object;',
     interfaces: ['Landroid/opengl/GLSurfaceView$Renderer;'],
+    methods: {
+      'onSurfaceCreated(Ljavax/microedition/khronos/opengles/GL10;Ljavax/microedition/khronos/egl/EGLConfig;)V': (self, [gl, config]) => {
+        self.gl = gl ?? self.gl ?? null;
+        self.eglConfig = config ?? self.eglConfig ?? null;
+        self.surfaceCreatedCount = (Number(self.surfaceCreatedCount) | 0) + 1;
+      },
+      'onSurfaceChanged(Ljavax/microedition/khronos/opengles/GL10;II)V': (self, [gl, width, height]) => {
+        self.gl = gl ?? self.gl ?? null;
+        self.surfaceWidth = width | 0;
+        self.surfaceHeight = height | 0;
+        self.surfaceChangedCount = (Number(self.surfaceChangedCount) | 0) + 1;
+      },
+      'onDrawFrame(Ljavax/microedition/khronos/opengles/GL10;)V': (self, [gl]) => {
+        self.gl = gl ?? self.gl ?? null;
+        self.drawFrameCount = (Number(self.drawFrameCount) | 0) + 1;
+      },
+    },
   }),
 };

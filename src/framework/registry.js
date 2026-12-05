@@ -4245,11 +4245,19 @@ function asyncTaskStatusObject(vm, name) {
   return object;
 }
 
+/** 初始化 AsyncTask 的排队状态（对应 AOSP 构造器里的 mStatus 等字段）。 */
+function initAsyncTask(self) {
+  self.$asyncStatus = 'PENDING';
+  self.$asyncCancelled = false;
+  self.$asyncResult = null;
+}
+
 /** 执行 AsyncTask 的完整生命周期：onPreExecute → doInBackground → onPostExecute/onCancelled。 */
 function runAsyncTask(vm, self, args, executor) {
   if (self.$asyncStatus === 'RUNNING') throw new Error('IllegalStateException: Cannot execute task: the task is already running.');
   if (self.$asyncStatus === 'FINISHED') throw new Error('IllegalStateException: Cannot execute task: the task has already been executed (a task can be executed only once)');
   const params = Array.isArray(args?.$data) ? args : (args ?? vm.newArray('[Ljava/lang/Object;', 0, []));
+  self.$asyncExecutor = executor ?? null;
   self.$asyncStatus = 'RUNNING';
   invokeOptional(vm, self, 'onPreExecute', '()V', []);
   let result = null;
@@ -4263,7 +4271,6 @@ function runAsyncTask(vm, self, args, executor) {
   self.$asyncStatus = 'FINISHED';
   if (self.$asyncCancelled) invokeOptional(vm, self, 'onCancelled', '(Ljava/lang/Object;)V', [result]);
   else invokeOptional(vm, self, 'onPostExecute', '(Ljava/lang/Object;)V', [result]);
-  void executor;
   return self;
 }
 
@@ -21947,6 +21954,37 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         '<init>(FF)V': (self, [width, height]) => { self.width = Number(width) || 0; self.height = Number(height) || 0; },
         'getWidth()F': (self) => self.width || 0,
         'getHeight()F': (self) => self.height || 0,
+        'describeContents()I': () => 0,
+        'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+          writeParcelSnapshot(parcel, {
+            kind: 'SizeF',
+            width: Number(self.width) || 0,
+            height: Number(self.height) || 0,
+          });
+        },
+      },
+      staticMethods: {
+        'parseSizeF(Ljava/lang/String;)Landroid/util/SizeF;': (_self, [value], vm) => {
+          const text = jsString(value) ?? '';
+          let separator = text.indexOf('*');
+          if (separator < 0) separator = text.indexOf('x');
+          const parseFloatPart = (part) => {
+            const trimmed = part.trim();
+            if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFdD]?$/.test(trimmed)
+              && trimmed !== 'NaN' && trimmed !== 'Infinity' && trimmed !== '-Infinity') return NaN;
+            return Number.parseFloat(trimmed);
+          };
+          const width = separator < 0 ? NaN : parseFloatPart(text.slice(0, separator));
+          const height = separator < 0 ? NaN : parseFloatPart(text.slice(separator + 1));
+          if (!Number.isFinite(width) || !Number.isFinite(height)) {
+            vm.throwException('Ljava/lang/NumberFormatException;', `Illegal argument: ${text}`);
+          }
+          const size = vm.allocateRawObject('Landroid/util/SizeF;');
+          const peer = vm.registry.getPeer(size, 'Landroid/util/SizeF;');
+          peer.width = width;
+          peer.height = height;
+          return size;
+        },
       },
     }),
     nativeDef('Landroid/util/Range;', {
@@ -27050,6 +27088,12 @@ function usbDeliverPermission(vm, intent) {
     nativeDef('Landroid/os/BatteryManager;', {
       super: 'Ljava/lang/Object;',
       methods: {
+        '<init>(Landroid/content/Context;Lcom/android/internal/app/IBatteryStats;Landroid/os/IBatteryPropertiesRegistrar;)V': (self, [context, batteryStats, batteryProperties]) => {
+          self.context = context ?? null;
+          self.batteryStats = batteryStats ?? null;
+          self.batteryProperties = batteryProperties ?? null;
+          self.chargingStateUpdateDelayMillis = -1;
+        },
         'getLongProperty(I)J': (_self, [property]) => {
           switch (property | 0) {
             case 1: return 3200000;   // CHARGE_COUNTER
@@ -27076,9 +27120,21 @@ function usbDeliverPermission(vm, intent) {
             default: return 0;
           }
         },
-        'isCharging()Z': () => true,
+        'isCharging()Z': (self, _args, vm) => {
+          const charging = self.charging ?? vm?.$batteryCharging;
+          return charging === undefined || charging === null ? true : !!charging;
+        },
+        'setChargingStateUpdateDelayMillis(I)Z': (self, [delayMillis]) => {
+          const delay = delayMillis | 0;
+          if (delay < 0) return false;
+          self.chargingStateUpdateDelayMillis = delay;
+          return true;
+        },
         'getStringProperty(I)Ljava/lang/String;': () => null,
         'computeChargeTimeRemaining()J': () => BigInt(-1),
+      },
+      staticMethods: {
+        'isPlugWired(I)Z': (_self, [plugType]) => (plugType | 0) !== 4, // BATTERY_PLUGGED_WIRELESS
       },
     }),
     nativeDef('Landroid/hardware/usb/UsbManager;', {
@@ -32406,12 +32462,22 @@ function resourcesConfigurationDiff(current, next) {
     nativeDef('Landroid/os/AsyncTask;', {
       super: 'Ljava/lang/Object;',
       methods: {
-        '<init>()V': (self, _args, vm) => {
-          self.$asyncStatus = 'PENDING';
-          self.$asyncCancelled = false;
-          self.$asyncResult = null;
+        '<init>()V': (self) => {
+          initAsyncTask(self);
+          self.$asyncHandler = null;
+          self.$asyncLooper = null;
         },
-        'execute([Ljava/lang/Object;)Landroid/os/AsyncTask;': (self, [args], vm) => runAsyncTask(vm, self, args, null),
+        '<init>(Landroid/os/Handler;)V': (self, [handler]) => {
+          initAsyncTask(self);
+          self.$asyncHandler = handler ?? null;
+          self.$asyncLooper = null;
+        },
+        '<init>(Landroid/os/Looper;)V': (self, [looper]) => {
+          initAsyncTask(self);
+          self.$asyncHandler = null;
+          self.$asyncLooper = looper ?? null;
+        },
+        'execute([Ljava/lang/Object;)Landroid/os/AsyncTask;': (self, [args], vm) => runAsyncTask(vm, self, args, vm.asyncTaskDefaultExecutor ?? null),
         'executeOnExecutor(Ljava/util/concurrent/Executor;[Ljava/lang/Object;)Landroid/os/AsyncTask;': (self, [executor, args], vm) => {
           if (executor === null || executor === undefined) throw new Error('NullPointerException: executor');
           return runAsyncTask(vm, self, args, executor);
@@ -32448,6 +32514,9 @@ function resourcesConfigurationDiff(current, next) {
         'execute(Ljava/lang/Runnable;)V': (_self, [runnable], vm) => {
           if (runnable === null || runnable === undefined) throw new Error('NullPointerException: runnable');
           invokeOptional(vm, runnable, 'run', '()V', []);
+        },
+        'setDefaultExecutor(Ljava/util/concurrent/Executor;)V': (_self, [executor], vm) => {
+          vm.asyncTaskDefaultExecutor = executor ?? null;
         },
       },
     })
