@@ -5397,4 +5397,90 @@ assert.equal(cfg.locales, null);
   assert.equal(stat(ST, 'getPackageNameForUid(Landroid/content/Context;I)Ljava/lang/String;', [null, 10777]), 'com.example.uid');
 }
 
+/* 69. ValueAnimator / InputDevice / Trace：动画帧、输入设备元数据与 systrace 状态 */
+{
+  const VA = 'Landroid/animation/ValueAnimator;';
+  assert.equal(stat(VA, 'getDurationScale()F'), 1);
+  stat(VA, 'setDurationScale(F)V', [2.5]);
+  assert.equal(stat(VA, 'getDurationScale()F'), 2.5);
+  const anim = stat(VA, 'ofFloat([F)Landroid/animation/ValueAnimator;', [vm.newArray('[F', 2, [0, 1])]);
+  assert.equal(peerCall(VA, 'canReverse()Z', anim), 1);
+  peerCall(VA, 'overrideDurationScale(F)V', anim, [3]);
+  assert.equal(anim.$peer.durationScaleOverride, 3);
+  peerCall(VA, 'setAllowRunningAsynchronously(Z)V', anim, [true]);
+  assert.equal(anim.$peer.allowRunningAsynchronously, true);
+  const handler = { $peer: { vm } };
+  peerCall(VA, 'setAnimationHandler(Landroid/animation/AnimationHandler;)V', anim, [handler]);
+  assert.equal(peerCall(VA, 'getAnimationHandler()Landroid/animation/AnimationHandler;', anim), handler);
+  peerCall(VA, 'setDuration(J)Landroid/animation/ValueAnimator;', anim, [200n]);
+  peerCall(VA, 'commitAnimationFrame(J)V', anim, [100n]);
+  assert.equal(anim.$peer.startTime, 100);
+  assert.equal(anim.$peer.currentPlayTime, 0);
+  peerCall(VA, 'commitAnimationFrame(J)V', anim, [150n]);
+  assert.equal(anim.$peer.currentPlayTime, 50);
+  anim.$peer.running = true;
+  assert.equal(peerCall(VA, 'doAnimationFrame(J)Z', anim, [400n]), 0);
+  assert.equal(anim.$peer.currentPlayTime, 300);
+  vm.$animationRegistry = new Set([{}]);
+  assert.equal(stat(VA, 'getCurrentAnimationsCount()I'), 1);
+
+  // InputDevice
+  const ID = 'Landroid/view/InputDevice;';
+  const device = {};
+  call(ID, '<init>(IIILjava/lang/String;IILjava/lang/String;ZIILandroid/view/KeyCharacterMap;ZZZZZ)V', device, [
+    9, 3, 1, 'Keyboard', 1111, 2222, 'descriptor-9', true, 257, 2, null, true, true, true, true,
+  ]);
+  assert.equal(device.id, 9);
+  assert.equal(device.generation, 3);
+  const identifier = call(ID, 'getIdentifier()Landroid/hardware/input/InputDeviceIdentifier;', device).$peer;
+  assert.deepEqual(identifier, { name: 'Keyboard', vendorId: 1111, productId: 2222, descriptor: 'descriptor-9', bus: 0 });
+  assert.equal(call(ID, 'getGeneration()I', device), 3);
+  assert.equal(call(ID, 'isFullKeyboard()Z', device), 1);
+  assert.equal(call(ID, 'hasButtonUnderPad()Z', device), 1);
+  assert.equal(call(ID, 'hasSensor()Z', device), 1);
+  call(ID, 'disable()V', device);
+  assert.equal(device.enabled, false);
+  call(ID, 'enable()V', device);
+  assert.equal(device.enabled, true);
+  call(ID, 'setPointerType(I)V', device, [2]);
+  assert.equal(device.pointerType, 2);
+  const pointerIcon = { $peer: { kind: 'arrow' } };
+  call(ID, 'setCustomPointerIcon(Landroid/view/PointerIcon;)V', device, [pointerIcon]);
+  assert.equal(device.customPointerIcon, pointerIcon);
+
+  // Trace
+  const TR = 'Landroid/os/Trace;';
+  vm.$trace = undefined;
+  assert.equal(stat(TR, 'isEnabled()Z'), 0);
+  stat(TR, 'setTracingEnabled(ZI)V', [true, 4096]);
+  assert.equal(stat(TR, 'isEnabled()Z'), 1);
+  assert.equal(stat(TR, 'isTagEnabled(J)Z', [4096n]), 0);
+  stat(TR, 'setAppTracingAllowed(Z)V', [true]);
+  assert.equal(stat(TR, 'isTagEnabled(J)Z', [4096n]), 1);
+  assert.equal(stat(TR, 'isTagEnabled(J)Z', [8192n]), 1);
+  stat(TR, 'traceBegin(JLjava/lang/String;)V', [1n, 'outer']);
+  stat(TR, 'traceBegin(JLjava/lang/String;)V', [1n, 'inner']);
+  assert.equal(vm.$trace.sections.length, 2);
+  stat(TR, 'traceEnd(J)V', [1n]);
+  assert.equal(vm.$trace.sections.length, 1);
+  stat(TR, 'beginSection(Ljava/lang/String;)V', ['section']);
+  assert.equal(vm.$trace.sections[1].name, 'section');
+  stat(TR, 'endSection()V');
+  assert.equal(vm.$trace.sections.length, 1);
+  stat(TR, 'asyncTraceBegin(JLjava/lang/String;I)V', [1n, 'async', 5]);
+  assert.equal(vm.$trace.async.get(5), 'async');
+  stat(TR, 'asyncTraceEnd(JLjava/lang/String;I)V', [1n, 'async', 5]);
+  assert.equal(vm.$trace.async.has(5), false);
+  stat(TR, 'beginAsyncSection(Ljava/lang/String;I)V', ['a2', 6]);
+  assert.equal(vm.$trace.async.get(6), 'a2');
+  stat(TR, 'endAsyncSection(Ljava/lang/String;I)V', ['a2', 6]);
+  assert.equal(vm.$trace.async.has(6), false);
+  stat(TR, 'setCounter(Ljava/lang/String;J)V', ['long', 5n]);
+  assert.equal(vm.$trace.counters.get('long'), 5);
+  stat(TR, 'traceCounter(JLjava/lang/String;I)V', [1n, 'counter', 9]);
+  assert.equal(vm.$trace.counters.get('counter'), 9);
+  stat(TR, 'setCounter(Ljava/lang/String;I)V', ['int', 3]);
+  assert.equal(vm.$trace.counters.get('int'), 3);
+}
+
 console.log('framework state OK');

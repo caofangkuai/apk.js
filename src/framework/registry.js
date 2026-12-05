@@ -226,6 +226,14 @@ function systemClockObject(vm, kind) {
   return object;
 }
 
+/** Trace 模块的进程级状态：开关、tag、同步/异步区间与计数器。 */
+function traceState(vm) {
+  if (!vm.$trace) {
+    vm.$trace = { enabled: false, appTracingAllowed: false, tags: new Set(), sections: [], async: new Map(), counters: new Map() };
+  }
+  return vm.$trace;
+}
+
 function systemProperties() {
   if (cachedSystemProperties) return cachedSystemProperties;
   const built = buildSystemProperties();
@@ -9532,6 +9540,42 @@ function osStructObject(vm, descriptor, fields) {
         'writeToParcel(Landroid/os/Parcel;I)V': () => undefined,
         'describeContents()I': () => 0,
         'toString()Ljava/lang/String;': (self) => `Input Device ${self.id | 0}: ${self.name ?? ''}`,
+        '<init>(IIILjava/lang/String;IILjava/lang/String;ZIILandroid/view/KeyCharacterMap;ZZZZZ)V': (self, [id, generation, controllerNumber, name, vendorId, productId, descriptor, external, sources, keyboardType, keyCharacterMap, hasButtonUnderPad, hasSensor, fullKeyboard, enabled]) => {
+          self.id = id | 0;
+          self.generation = generation | 0;
+          self.controllerNumber = controllerNumber | 0;
+          self.name = jsString(name) ?? '';
+          self.vendorId = vendorId | 0;
+          self.productId = productId | 0;
+          self.descriptor = jsString(descriptor) ?? '';
+          self.external = !!external;
+          self.sources = sources | 0;
+          self.keyboardType = keyboardType | 0;
+          self.keyCharacterMap = keyCharacterMap ?? null;
+          self.hasButtonUnderPad = !!hasButtonUnderPad;
+          self.hasSensor = !!hasSensor;
+          self.fullKeyboard = !!fullKeyboard;
+          self.enabled = enabled === undefined ? true : !!enabled;
+        },
+        'getIdentifier()Landroid/hardware/input/InputDeviceIdentifier;': (self, _args, vm) => {
+          const identifier = vm.allocateRawObject('Landroid/hardware/input/InputDeviceIdentifier;');
+          identifier.$peer = {
+            name: self.name ?? '',
+            vendorId: self.vendorId | 0,
+            productId: self.productId | 0,
+            descriptor: self.descriptor ?? '',
+            bus: self.bus | 0,
+          };
+          return identifier;
+        },
+        'getGeneration()I': (self) => self.generation | 0,
+        'isFullKeyboard()Z': (self) => (self.fullKeyboard ? 1 : 0),
+        'enable()V': (self) => { self.enabled = true; },
+        'disable()V': (self) => { self.enabled = false; },
+        'hasButtonUnderPad()Z': (self) => (self.hasButtonUnderPad ? 1 : 0),
+        'hasSensor()Z': (self) => (self.hasSensor ? 1 : 0),
+        'setPointerType(I)V': (self, [pointerType]) => { self.pointerType = pointerType | 0; },
+        'setCustomPointerIcon(Landroid/view/PointerIcon;)V': (self, [icon]) => { self.customPointerIcon = icon ?? null; },
       },
     })
   );
@@ -14816,11 +14860,57 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/os/Trace;', {
       super: 'Ljava/lang/Object;',
       staticMethods: {
-        'beginSection(Ljava/lang/String;)V': () => undefined,
-        'endSection()V': () => undefined,
-        'beginAsyncSection(Ljava/lang/String;I)V': () => undefined,
-        'endAsyncSection(Ljava/lang/String;I)V': () => undefined,
-        'setCounter(Ljava/lang/String;I)V': () => undefined,
+        'beginSection(Ljava/lang/String;)V': (_self, [name], vm) => {
+          traceState(vm).sections.push({ name: jsString(name), async: false });
+        },
+        'endSection()V': (_self, _args, vm) => {
+          traceState(vm).sections.pop();
+        },
+        'beginAsyncSection(Ljava/lang/String;I)V': (_self, [name, cookie], vm) => {
+          traceState(vm).async.set(cookie | 0, jsString(name));
+        },
+        'endAsyncSection(Ljava/lang/String;I)V': (_self, [_name, cookie], vm) => {
+          traceState(vm).async.delete(cookie | 0);
+        },
+        'setCounter(Ljava/lang/String;I)V': (_self, [name, value], vm) => {
+          traceState(vm).counters.set(jsString(name), value | 0);
+        },
+        'setCounter(Ljava/lang/String;J)V': (_self, [name, value], vm) => {
+          traceState(vm).counters.set(jsString(name), Number(BigInt(value ?? 0)));
+        },
+        'isTagEnabled(J)Z': (_self, [tag], vm) => {
+          const state = traceState(vm);
+          if (BigInt(tag) === 4096n) return state.appTracingAllowed ? 1 : 0;
+          return state.tags.has(String(BigInt(tag))) || state.enabled ? 1 : 0;
+        },
+        'traceCounter(JLjava/lang/String;I)V': (_self, [tag, name, value], vm) => {
+          void tag;
+          traceState(vm).counters.set(jsString(name), value | 0);
+        },
+        'setAppTracingAllowed(Z)V': (_self, [allowed], vm) => {
+          traceState(vm).appTracingAllowed = !!allowed;
+        },
+        'setTracingEnabled(ZI)V': (_self, [enabled, tag], vm) => {
+          const state = traceState(vm);
+          state.enabled = !!enabled;
+          const key = String(BigInt(tag ?? 0));
+          if (enabled) state.tags.add(key);
+          else state.tags.delete(key);
+        },
+        'traceBegin(JLjava/lang/String;)V': (_self, [tag, name], vm) => {
+          void tag;
+          traceState(vm).sections.push({ name: jsString(name), async: false });
+        },
+        'traceEnd(J)V': (_self, _tag, vm) => {
+          traceState(vm).sections.pop();
+        },
+        'asyncTraceBegin(JLjava/lang/String;I)V': (_self, [_tag, name, cookie], vm) => {
+          traceState(vm).async.set(cookie | 0, jsString(name));
+        },
+        'asyncTraceEnd(JLjava/lang/String;I)V': (_self, [_tag, _name, cookie], vm) => {
+          traceState(vm).async.delete(cookie | 0);
+        },
+        'isEnabled()Z': (_self, _args, vm) => (traceState(vm).enabled ? 1 : 0),
       },
     }),
     nativeDef('Landroid/os/StrictMode;', {

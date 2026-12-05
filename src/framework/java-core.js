@@ -11538,11 +11538,13 @@ function animationStateAt(self, elapsed) {
 function finishAnimation(vm, self) {
   self.running = false;
   self.paused = false;
+  vm.$animationRegistry?.delete(self);
   notifyAnimationEnd(vm, self, false);
 }
 
 function startAnimation(vm, self) {
   if (self.running) return;
+  (vm.$animationRegistry ??= new Set()).add(self);
   self.running = true;
   self.started = true;
   self.paused = false;
@@ -11612,6 +11614,7 @@ function cancelAnimation(vm, self) {
   if (!self.running) return;
   self.cancelled = true;
   self.running = false;
+  vm.$animationRegistry?.delete(self);
   self.paused = false;
   notifyAnimationEnd(vm, self, true);
 }
@@ -11833,8 +11836,57 @@ const VALUE_ANIMATOR_METHODS = {
 JAVA_CORE_CLASSES['Landroid/animation/ValueAnimator;'] = nativeDef('Landroid/animation/ValueAnimator;', {
   super: 'Landroid/animation/Animator;',
   ctor: peerClass(function () { initAnimationPeer(this); }, {}),
-  methods: VALUE_ANIMATOR_METHODS,
+  methods: {
+    ...VALUE_ANIMATOR_METHODS,
+    'overrideDurationScale(F)V': (self, [scale]) => {
+      self.durationScaleOverride = Number.isFinite(Number(scale)) ? Number(scale) : null;
+    },
+    'canReverse()Z': (self) => ((self.values || []).length > 0 ? 1 : 0),
+    'commitAnimationFrame(J)V': (self, [frameTime]) => {
+      const time = Number(toLong(frameTime));
+      if (!Number.isFinite(time)) return;
+      if (!self.startTime) self.startTime = time;
+      self.lastFrameTime = time;
+      const duration = Math.max(1, Number(self.duration) || 1);
+      self.currentPlayTime = Math.max(0, time - self.startTime);
+      if (self.running && (self.values || []).length) {
+        applyAnimationFraction(self.vm, self, Math.max(0, Math.min(1, self.currentPlayTime / duration)), self.currentPlayTime);
+      }
+    },
+    'doAnimationFrame(J)Z': (self, [frameTime], vm) => {
+      if (!self.running) return 0;
+      const time = Number(toLong(frameTime));
+      if (!self.startTime) self.startTime = time;
+      const duration = Math.max(1, Number(self.duration) || 1);
+      self.currentPlayTime = Math.max(0, time - self.startTime);
+      if ((self.values || []).length) {
+        applyAnimationFraction(vm, self, Math.max(0, Math.min(1, self.currentPlayTime / duration)), self.currentPlayTime);
+      }
+      return self.currentPlayTime >= duration ? 0 : 1;
+    },
+    'setAllowRunningAsynchronously(Z)V': (self, [allowed]) => { self.allowRunningAsynchronously = !!allowed; },
+    'getAnimationHandler()Landroid/animation/AnimationHandler;': (_self, _args, vm) => {
+      if (!vm.$animationHandler) {
+        const handler = vm.allocateRawObject('Landroid/animation/AnimationHandler;');
+        handler.$peer = { vm };
+        vm.$animationHandler = handler;
+      }
+      return vm.$animationHandler;
+    },
+    'setAnimationHandler(Landroid/animation/AnimationHandler;)V': (self, [handler], vm) => {
+      self.animationHandler = handler ?? null;
+      if (handler) vm.$animationHandler = handler;
+    },
+  },
   staticMethods: {
+    'setDurationScale(F)V': (_self, [scale], vm) => {
+      if (vm) vm.$durationScale = Number.isFinite(Number(scale)) ? Number(scale) : 1;
+    },
+    'getDurationScale()F': (_self, _args, vm) => {
+      const scale = vm?.$durationScale;
+      return Number.isFinite(scale) ? scale : 1;
+    },
+    'getCurrentAnimationsCount()I': (_self, _args, vm) => (vm?.$animationRegistry ? vm.$animationRegistry.size : 0),
     'ofFloat([F)Landroid/animation/ValueAnimator;': (_self, [values], vm) => {
       const object = makeAnimationObject(vm, 'Landroid/animation/ValueAnimator;');
       object.$peer.values = [createAnimationHolder(vm, { valueType: 'float', values: readAnimationFloats(values) })];
