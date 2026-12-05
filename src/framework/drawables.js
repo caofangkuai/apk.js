@@ -1384,6 +1384,7 @@ function baseDrawableMethods() {
     'setVisible(ZZ)Z': (self, [visible]) => { self.visible = !!visible; return true; },
     'mutate()Landroid/graphics/drawable/Drawable;': (self) => self.$object ?? self,
     'invalidateSelf()V': () => undefined,
+    'setXfermode(Landroid/graphics/Xfermode;)V': (self, [xfermode]) => { self.xfermode = xfermode ?? null; },
     'draw(Landroid/graphics/Canvas;)V': (self, [canvas]) => {
       drawBase(self, canvas);
     },
@@ -1430,6 +1431,7 @@ const DrawableDef = nativeDef('Landroid/graphics/drawable/Drawable;', {
       return rect;
     },
     'setChangingConfigurations(I)V': (self, [value]) => { self.changingConfigurations = toInt(value); },
+    'clearMutated()V': (self) => { self.mutated = false; },
     'getChangingConfigurations()I': (self) => self.changingConfigurations | 0,
     'setDither(Z)V': (self, [value]) => { self.dither = !!value; },
     'setFilterBitmap(Z)V': (self, [value]) => { self.filterBitmap = !!value; },
@@ -1490,6 +1492,23 @@ const DrawableDef = nativeDef('Landroid/graphics/drawable/Drawable;', {
     'createFromXmlInner(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;)Landroid/graphics/drawable/Drawable;': () => null,
     'createFromXmlInner(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;Landroid/content/res/Resources$Theme;)Landroid/graphics/drawable/Drawable;': () => null,
     'createFromPath(Ljava/lang/String;)Landroid/graphics/drawable/Drawable;': () => null,
+    'createFromXmlForDensity(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;ILandroid/content/res/Resources$Theme;)Landroid/graphics/drawable/Drawable;': () => null,
+    'obtainAttributes(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;':
+      (_self, [resources], vm) => vm.instantiate('Landroid/content/res/TypedArray;', [resources]),
+    'parseTintMode(ILandroid/graphics/PorterDuff$Mode;)Landroid/graphics/PorterDuff$Mode;': (_self, [value, defaultMode]) => {
+      const names = { 3: 'SRC_OVER', 5: 'SRC_IN', 9: 'SRC_ATOP', 14: 'MULTIPLY', 15: 'SCREEN', 16: 'ADD' };
+      const name = names[toInt(value)];
+      return name ? { $descriptor: 'Landroid/graphics/PorterDuff$Mode;', name } : (defaultMode ?? null);
+    },
+    'parseBlendMode(ILandroid/graphics/BlendMode;)Landroid/graphics/BlendMode;': (_self, [value, defaultMode]) => {
+      const names = {
+        0: 'CLEAR', 1: 'SRC', 2: 'DST', 3: 'SRC_OVER', 4: 'DST_OVER', 5: 'SRC_IN', 6: 'DST_IN',
+        7: 'SRC_OUT', 8: 'DST_OUT', 9: 'SRC_ATOP', 10: 'DST_ATOP', 11: 'XOR', 12: 'PLUS',
+        13: 'MODULATE', 14: 'SCREEN', 15: 'OVERLAY', 16: 'DARKEN', 17: 'LIGHTEN',
+      };
+      const name = names[toInt(value)];
+      return name ? { $descriptor: 'Landroid/graphics/BlendMode;', name } : (defaultMode ?? null);
+    },
   },
 });
 

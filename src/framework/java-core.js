@@ -3260,7 +3260,26 @@ JAVA_CORE_CLASSES['Landroid/text/style/BackgroundColorSpan;'] = nativeDef('Landr
     '<init>(I)V': (self, [color]) => {
       self.color = toInt(color) >>> 0;
     },
+    '<init>(Landroid/os/Parcel;)V': (self, [parcel]) => {
+      const peer = parcel?.$peer ?? parcel ?? {};
+      self.color = Number(peer.color ?? peer.int ?? peer.readIntResult ?? 0) >>> 0;
+    },
     'getBackgroundColor()I': (self) => self.color | 0,
+    'getSpanTypeId()I': () => 12,
+    'getSpanTypeIdInternal()I': () => 12,
+    'describeContents()I': () => 0,
+    'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+      const peer = parcel?.$peer ?? parcel;
+      if (!peer) return;
+      peer.int = self.color | 0;
+      if (Array.isArray(peer.written)) peer.written.push({ kind: 'BackgroundColorSpan', color: self.color | 0 });
+    },
+    'writeToParcelInternal(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+      const peer = parcel?.$peer ?? parcel;
+      if (!peer) return;
+      peer.int = self.color | 0;
+      if (Array.isArray(peer.written)) peer.written.push({ kind: 'int', value: self.color | 0 });
+    },
     'updateDrawState(Landroid/text/TextPaint;)V': () => undefined,
   },
 });
@@ -3432,6 +3451,27 @@ JAVA_CORE_CLASSES['Landroid/graphics/drawable/Drawable;'] = nativeDef('Landroid/
     'isStateful()Z': () => 0,
     'mutate()Landroid/graphics/drawable/Drawable;': (self) => self.$object ?? self,
     'invalidateSelf()V': () => undefined,
+    'setXfermode(Landroid/graphics/Xfermode;)V': (self, [xfermode]) => { self.xfermode = xfermode ?? null; },
+    'clearMutated()V': (self) => { self.mutated = false; },
+  },
+  staticMethods: {
+    'createFromXmlForDensity(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;ILandroid/content/res/Resources$Theme;)Landroid/graphics/drawable/Drawable;': () => null,
+    'obtainAttributes(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;':
+      (_self, [resources], vm) => vm.instantiate('Landroid/content/res/TypedArray;', [resources]),
+    'parseTintMode(ILandroid/graphics/PorterDuff$Mode;)Landroid/graphics/PorterDuff$Mode;': (_self, [value, defaultMode]) => {
+      const names = { 3: 'SRC_OVER', 5: 'SRC_IN', 9: 'SRC_ATOP', 14: 'MULTIPLY', 15: 'SCREEN', 16: 'ADD' };
+      const name = names[toInt(value)];
+      return name ? { $descriptor: 'Landroid/graphics/PorterDuff$Mode;', name } : (defaultMode ?? null);
+    },
+    'parseBlendMode(ILandroid/graphics/BlendMode;)Landroid/graphics/BlendMode;': (_self, [value, defaultMode]) => {
+      const names = {
+        0: 'CLEAR', 1: 'SRC', 2: 'DST', 3: 'SRC_OVER', 4: 'DST_OVER', 5: 'SRC_IN', 6: 'DST_IN',
+        7: 'SRC_OUT', 8: 'DST_OUT', 9: 'SRC_ATOP', 10: 'DST_ATOP', 11: 'XOR', 12: 'PLUS',
+        13: 'MODULATE', 14: 'SCREEN', 15: 'OVERLAY', 16: 'DARKEN', 17: 'LIGHTEN',
+      };
+      const name = names[toInt(value)];
+      return name ? { $descriptor: 'Landroid/graphics/BlendMode;', name } : (defaultMode ?? null);
+    },
   },
 });
 
@@ -5639,6 +5679,35 @@ JAVA_CORE_CLASSES['Landroid/util/SparseIntArray;'] = nativeDef('Landroid/util/Sp
       return keys.indexOf(key | 0);
     },
     'containsKey(I)Z': (self, [key]) => self.entries.has(key | 0),
+    '<init>(I)V': (self) => {
+      if (!(self.entries instanceof Map)) self.entries = new Map();
+    },
+    'clone()Landroid/util/SparseIntArray;': (self, _args, vm) => {
+      const object = vm.allocateRawObject('Landroid/util/SparseIntArray;');
+      object.$peer = { entries: new Map(self.entries) };
+      return object;
+    },
+    'setValueAt(II)V': (self, [index, value]) => {
+      const keys = Array.from(self.entries.keys()).sort((a, b) => a - b);
+      const position = index | 0;
+      if (position < 0 || position >= keys.length) return;
+      self.entries.set(keys[position], value | 0);
+    },
+    'indexOfValue(I)I': (self, [value]) => {
+      const keys = Array.from(self.entries.keys()).sort((a, b) => a - b);
+      const target = value | 0;
+      for (let index = 0; index < keys.length; index++) {
+        if ((self.entries.get(keys[index]) | 0) === target) return index;
+      }
+      return -1;
+    },
+    'append(II)V': (self, [key, value]) => {
+      self.entries.set(key | 0, value | 0);
+    },
+    'copyKeys()[I': (self, _args, vm) => {
+      const keys = Array.from(self.entries.keys()).sort((a, b) => a - b);
+      return vm.newArray('[I', keys.length, keys);
+    },
   },
 });
 

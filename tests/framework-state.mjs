@@ -6469,4 +6469,157 @@ assert.equal(cfg.locales, null);
   assert.equal(spanParcel.$peer.written.at(-1).kind, 'int');
 }
 
+/* 78. BackgroundColorSpan / Drawable / SparseIntArray / TextClock / RelativeLayout$LayoutParams / OnGestureListener / ViewGroup$LayoutParams / CameraCharacteristics$Key */
+{
+  // BackgroundColorSpan：Parcel 构造、类型 id 与读写
+  const BCS = 'Landroid/text/style/BackgroundColorSpan;';
+  const backgroundSpan = new (defOf(BCS).ctor)(vm, vm.allocateRawObject(BCS));
+  call(BCS, '<init>(I)V', backgroundSpan, [0x3300ff00]);
+  assert.equal(call(BCS, 'getBackgroundColor()I', backgroundSpan), (0x3300ff00 | 0));
+  assert.equal(call(BCS, 'getSpanTypeId()I', backgroundSpan), 12);
+  assert.equal(call(BCS, 'getSpanTypeIdInternal()I', backgroundSpan), 12);
+  assert.equal(call(BCS, 'describeContents()I', backgroundSpan), 0);
+  const backgroundParcel = { $peer: { written: [] } };
+  call(BCS, 'writeToParcel(Landroid/os/Parcel;I)V', backgroundSpan, [backgroundParcel, 0]);
+  assert.equal(backgroundParcel.$peer.int, (0x3300ff00 | 0));
+  const backgroundFromParcel = {};
+  call(BCS, '<init>(Landroid/os/Parcel;)V', backgroundFromParcel, [backgroundParcel]);
+  assert.equal(backgroundFromParcel.color >>> 0, 0x3300ff00);
+  call(BCS, 'writeToParcelInternal(Landroid/os/Parcel;I)V', backgroundSpan, [backgroundParcel, 0]);
+  assert.equal(backgroundParcel.$peer.written.at(-1).kind, 'int');
+
+  // Drawable：Xfermode、突变清理、属性获取、Tint/Blend 解析
+  const DR = 'Landroid/graphics/drawable/Drawable;';
+  const baseDrawable = new (defOf(DR).ctor)(vm, vm.allocateRawObject(DR));
+  const drawableXfermode = { $peer: {} };
+  call(DR, 'setXfermode(Landroid/graphics/Xfermode;)V', baseDrawable, [drawableXfermode]);
+  assert.equal(baseDrawable.xfermode, drawableXfermode);
+  baseDrawable.mutated = true;
+  call(DR, 'clearMutated()V', baseDrawable);
+  assert.equal(baseDrawable.mutated, false);
+  const obtainedAttributes = stat(DR, 'obtainAttributes(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;',
+    [{ $peer: {} }, null, { $peer: {} }, vm.newArray('[I', 0, [])]);
+  assert.equal(vm.registry.classNameOf(obtainedAttributes), 'Landroid/content/res/TypedArray;');
+  assert.equal(stat(DR, 'parseTintMode(ILandroid/graphics/PorterDuff$Mode;)Landroid/graphics/PorterDuff$Mode;', [5, null]).name, 'SRC_IN');
+  assert.equal(stat(DR, 'parseTintMode(ILandroid/graphics/PorterDuff$Mode;)Landroid/graphics/PorterDuff$Mode;', [99, null]), null);
+  assert.equal(stat(DR, 'parseBlendMode(ILandroid/graphics/BlendMode;)Landroid/graphics/BlendMode;', [3, null]).name, 'SRC_OVER');
+  assert.equal(stat(DR, 'createFromXmlForDensity(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;ILandroid/content/res/Resources$Theme;)Landroid/graphics/drawable/Drawable;',
+    [null, null, 0, null]), null);
+
+  // SparseIntArray：容量构造、值定位、按索引写值、追加与克隆
+  const SIA = 'Landroid/util/SparseIntArray;';
+  const sparseInts = new (defOf(SIA).ctor)(vm, vm.allocateRawObject(SIA));
+  call(SIA, '<init>(I)V', sparseInts, [8]);
+  call(SIA, 'put(II)V', sparseInts, [5, 50]);
+  call(SIA, 'put(II)V', sparseInts, [1, 10]);
+  call(SIA, 'append(II)V', sparseInts, [9, 90]);
+  assert.deepEqual(call(SIA, 'copyKeys()[I', sparseInts).$data, [1, 5, 9]);
+  assert.equal(call(SIA, 'indexOfValue(I)I', sparseInts, [90]), 2);
+  call(SIA, 'setValueAt(II)V', sparseInts, [0, 11]);
+  assert.equal(call(SIA, 'get(I)I', sparseInts, [1]), 11);
+  const sparseClone = call(SIA, 'clone()Landroid/util/SparseIntArray;', sparseInts);
+  assert.equal(sparseClone.$peer.entries.get(9), 90);
+
+  // TextClock：内容描述格式、当前用户时间、刷新与停表
+  const TC = 'Landroid/widget/TextClock;';
+  const textClock = new (defOf(TC).ctor)(vm, vm.allocateRawObject(TC));
+  call(TC, 'setFormat12Hour(Ljava/lang/CharSequence;)V', textClock, ['h:mm a']);
+  call(TC, 'setFormat24Hour(Ljava/lang/CharSequence;)V', textClock, ['HH:mm:ss']);
+  call(TC, 'setContentDescriptionFormat12Hour(Ljava/lang/CharSequence;)V', textClock, ['CD12']);
+  call(TC, 'setContentDescriptionFormat24Hour(Ljava/lang/CharSequence;)V', textClock, ['CD24']);
+  assert.equal(textClock.contentDescriptionFormat12, 'CD12');
+  assert.equal(textClock.contentDescriptionFormat24, 'CD24');
+  call(TC, 'setShowCurrentUserTime(Z)V', textClock, [true]);
+  assert.equal(textClock.showCurrentUserTime, true);
+  assert.equal(typeof call(TC, 'getFormat()Ljava/lang/CharSequence;', textClock), 'string');
+  textClock.view.setText = (value) => { textClock.view.text = String(value); };
+  call(TC, 'refreshTime()V', textClock);
+  assert.match(String(textClock.view.text), /\d/);
+  call(TC, 'disableClockTick()V', textClock);
+  assert.equal(textClock.clockTickDisabled, true);
+  const lastClockText = textClock.view.text;
+  call(TC, 'refreshTime()V', textClock);
+  assert.equal(textClock.view.text, lastClockText);
+
+  // RelativeLayout$LayoutParams：规则读写、分组查询、调试与复制
+  const RLP = 'Landroid/widget/RelativeLayout$LayoutParams;';
+  const ruleParamsObject = vm.allocateRawObject(RLP);
+  const ruleParams = new (defOf(RLP).ctor)(vm, ruleParamsObject);
+  call(RLP, 'addRule(II)V', ruleParams, [1, 0x7f0a0001]);
+  call(RLP, 'addRule(I)V', ruleParams, [3]);
+  assert.equal(call(RLP, 'getRule(I)I', ruleParams, [1]), (0x7f0a0001 | 0));
+  assert.equal(call(RLP, 'getRule(I)I', ruleParams, [3]), -1);
+  const allRules = call(RLP, 'getRules()[I', ruleParams);
+  assert.equal(allRules.$data[1], (0x7f0a0001 | 0));
+  assert.equal(allRules.$data[3], -1);
+  const horizontalRules = call(RLP, 'getRules(I)[I', ruleParams, [1]);
+  assert.deepEqual(horizontalRules.$data, [(0x7f0a0001 | 0)]);
+  const verticalRules = call(RLP, 'getRules(I)[I', ruleParams, [3]);
+  assert.deepEqual(verticalRules.$data, [-1]);
+  assert.match(call(RLP, 'debug(Ljava/lang/String;)Ljava/lang/String;', ruleParams, ['m:']), /rightOf=/);
+  call(RLP, 'removeRule(I)V', ruleParams, [1]);
+  assert.equal(call(RLP, 'getRule(I)I', ruleParams, [1]), 0);
+  const copiedParamsObject = vm.allocateRawObject(RLP);
+  const copiedParams = new (defOf(RLP).ctor)(vm, copiedParamsObject);
+  call(RLP, '<init>(Landroid/widget/RelativeLayout$LayoutParams;)V', copiedParams, [ruleParamsObject]);
+  assert.equal(copiedParamsObject.$layoutParams.rules.below, true);
+
+  // ViewGroup$LayoutParams：属性构造、方向解析、尺寸字符串与编码
+  const VGLP = 'Landroid/view/ViewGroup$LayoutParams;';
+  const lpObject = vm.allocateRawObject(VGLP);
+  const layoutParams = new (defOf(VGLP).ctor)(vm, lpObject);
+  call(VGLP, '<init>(II)V', layoutParams, [100, -2]);
+  assert.equal(layoutParams.width, 100);
+  const attrParamsObject = vm.allocateRawObject(VGLP);
+  const attrParams = new (defOf(VGLP).ctor)(vm, attrParamsObject);
+  call(VGLP, '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V', attrParams,
+    [{ $peer: {} }, { $peer: { layout_width: 200, layout_height: 50 } }]);
+  assert.equal(attrParams.width, 200);
+  assert.equal(attrParams.height, 50);
+  call(VGLP, 'resolveLayoutDirection(I)V', layoutParams, [1]);
+  assert.equal(layoutParams.resolvedLayoutDirection, 1);
+  assert.equal(stat(VGLP, 'sizeToString(I)Ljava/lang/String;', [-1]), 'MATCH_PARENT');
+  assert.equal(stat(VGLP, 'sizeToString(I)Ljava/lang/String;', [-2]), 'WRAP_CONTENT');
+  assert.equal(stat(VGLP, 'sizeToString(I)Ljava/lang/String;', [42]), '42');
+  assert.match(call(VGLP, 'debug(Ljava/lang/String;)Ljava/lang/String;', layoutParams, ['lp:']), /width=100/);
+  const hierarchyEncoder = { $peer: { properties: new Map() } };
+  call(VGLP, 'encodeProperties(Landroid/view/ViewHierarchyEncoder;)V', layoutParams, [hierarchyEncoder]);
+  assert.equal(hierarchyEncoder.$peer.properties.get('layout:width'), 100);
+
+  // GestureDetector$OnGestureListener：默认回调
+  const OGL = 'Landroid/view/GestureDetector$OnGestureListener;';
+  const gestureListener = { $peer: {} };
+  const motionEvent = { $peer: {} };
+  assert.equal(call(OGL, 'onDown(Landroid/view/MotionEvent;)Z', gestureListener, [motionEvent]), false);
+  assert.equal(call(OGL, 'onSingleTapUp(Landroid/view/MotionEvent;)Z', gestureListener, [motionEvent]), false);
+  assert.equal(call(OGL, 'onScroll(Landroid/view/MotionEvent;Landroid/view/MotionEvent;FF)Z', gestureListener, [motionEvent, motionEvent, 1, 2]), false);
+  assert.equal(call(OGL, 'onFling(Landroid/view/MotionEvent;Landroid/view/MotionEvent;FF)Z', gestureListener, [motionEvent, motionEvent, 1, 2]), false);
+  call(OGL, 'onShowPress(Landroid/view/MotionEvent;)V', gestureListener, [motionEvent]);
+  assert.equal(gestureListener.lastShowPress, motionEvent);
+  call(OGL, 'onLongPress(Landroid/view/MotionEvent;)V', gestureListener, [motionEvent]);
+  assert.equal(gestureListener.lastLongPress, motionEvent);
+
+  // CameraCharacteristics$Key：四个构造、vendorId 与 native key 缓存
+  const CK = 'Landroid/hardware/camera2/CameraCharacteristics$Key;';
+  const cameraKeyObject = vm.allocateRawObject(CK);
+  const vendorKey = new (defOf(CK).ctor)(vm, cameraKeyObject);
+  call(CK, '<init>(Ljava/lang/String;Ljava/lang/Class;J)V', vendorKey, ['com.example.KEY', null, 42]);
+  assert.equal(call(CK, 'getName()Ljava/lang/String;', vendorKey), 'com.example.KEY');
+  assert.equal(call(CK, 'getVendorId()J', vendorKey), 42n);
+  const nativeKey = call(CK, 'getNativeKey()Landroid/hardware/camera2/impl/CameraMetadataNative$Key;', vendorKey);
+  assert.equal(nativeKey.$peer.name, 'com.example.KEY');
+  assert.equal(nativeKey.$peer.vendorId, 42);
+  assert.equal(call(CK, 'getNativeKey()Landroid/hardware/camera2/impl/CameraMetadataNative$Key;', vendorKey), nativeKey);
+  const vendorTextKey = new (defOf(CK).ctor)(vm, vm.allocateRawObject(CK));
+  call(CK, '<init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Class;)V', vendorTextKey, ['com.example.KEY2', '123', null]);
+  assert.equal(call(CK, 'getVendorId()J', vendorTextKey), 123n);
+  const simpleKey = new (defOf(CK).ctor)(vm, vm.allocateRawObject(CK));
+  call(CK, '<init>(Ljava/lang/String;Ljava/lang/Class;)V', simpleKey, ['LENS_FACING', null]);
+  assert.equal(call(CK, 'toString()Ljava/lang/String;', simpleKey), 'LENS_FACING');
+  const typeRefKey = new (defOf(CK).ctor)(vm, vm.allocateRawObject(CK));
+  const typeReference = { $peer: {} };
+  call(CK, '<init>(Ljava/lang/String;Landroid/hardware/camera2/utils/TypeReference;)V', typeRefKey, ['T', typeReference]);
+  assert.equal(typeRefKey.typeReference, typeReference);
+}
+
 console.log('framework state OK');

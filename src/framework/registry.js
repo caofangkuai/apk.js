@@ -284,6 +284,44 @@ function systemProperty(key) {
   return '';
 }
 
+/** 宿主语言环境是否默认使用 24 小时制。 */
+function hostUses24Hour() {
+  try {
+    return new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12 === false;
+  } catch (_error) {
+    return false;
+  }
+}
+
+/** 按 SimpleDateFormat 常用时钟模式格式化时间。 */
+function formatClockText(pattern, date) {
+  const text = String(pattern ?? 'H:mm');
+  const pad = (value) => String(value).padStart(2, '0');
+  const hours24 = date.getHours();
+  const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+  const ampm = hours24 >= 12 ? 'PM' : 'AM';
+  let out = '';
+  for (let i = 0; i < text.length;) {
+    const ch = text[i];
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== "'") out += text[j++];
+      i = j + 1;
+      continue;
+    }
+    let run = 1;
+    while (text[i + run] === ch) run++;
+    if (ch === 'H') out += run >= 2 ? pad(hours24) : String(hours24);
+    else if (ch === 'h') out += run >= 2 ? pad(hours12) : String(hours12);
+    else if (ch === 'm') out += run >= 2 ? pad(date.getMinutes()) : String(date.getMinutes());
+    else if (ch === 's') out += run >= 2 ? pad(date.getSeconds()) : String(date.getSeconds());
+    else if (ch === 'a') out += ampm;
+    else out += text.slice(i, i + run);
+    i += run;
+  }
+  return out;
+}
+
 /** 深度优先查找当前持有焦点的子视图（对应 AOSP 的 mFocused 链路）。 */
 function findFocusedDescendant(view) {
   if (!view) return null;
@@ -1408,6 +1446,24 @@ const RELATIVE_RULE_NAMES = {
 function ruleVerb(rule) {
   return RELATIVE_RULE_NAMES[rule >>> 0] || `rule${rule >>> 0}`;
 }
+
+/** 相对布局规则名 → 规则 id（对应 AOSP RULES_VERTICAL / RULES_HORIZONTAL）。 */
+function relativeRuleId(verb) {
+  for (const [id, name] of Object.entries(RELATIVE_RULE_NAMES)) {
+    if (name === verb) return Number(id);
+  }
+  return -1;
+}
+
+const RELATIVE_RULES_VERTICAL = [
+  'above', 'below', 'alignBaseline', 'alignTop', 'alignBottom',
+  'alignParentTop', 'alignParentBottom', 'alignParentStart', 'alignParentEnd', 'centerVertical',
+];
+
+const RELATIVE_RULES_HORIZONTAL = [
+  'leftOf', 'rightOf', 'alignLeft', 'alignRight', 'alignStart', 'alignEnd',
+  'alignParentLeft', 'alignParentRight', 'centerHorizontal',
+];
 
 function rectField(rect, name) {
   if (!rect) return 0;
@@ -14543,7 +14599,32 @@ function vmShowChild(self, index) {
         'getFormat24Hour()Ljava/lang/CharSequence;': (self) => self.format24 ?? 'H:mm',
         'setTimeZone(Ljava/lang/String;)V': (self, [zone]) => { self.timeZone = jsString(zone); },
         'getTimeZone()Ljava/lang/String;': (self) => self.timeZone ?? '',
-        'is24HourModeEnabled()Z': () => 0,
+        'is24HourModeEnabled()Z': () => (hostUses24Hour() ? 1 : 0),
+        'setContentDescriptionFormat12Hour(Ljava/lang/CharSequence;)V': (self, [format]) => {
+          self.contentDescriptionFormat12 = jsString(format);
+        },
+        'setContentDescriptionFormat24Hour(Ljava/lang/CharSequence;)V': (self, [format]) => {
+          self.contentDescriptionFormat24 = jsString(format);
+        },
+        'setShowCurrentUserTime(Z)V': (self, [show]) => { self.showCurrentUserTime = !!show; },
+        'getFormat()Ljava/lang/CharSequence;': (self) => {
+          if (hostUses24Hour()) return self.format24 ?? self.format12 ?? 'H:mm';
+          return self.format12 ?? self.format24 ?? 'h:mm a';
+        },
+        'refreshTime()V': (self) => {
+          if (self.clockTickDisabled) return;
+          const format = hostUses24Hour() ? (self.format24 ?? 'H:mm') : (self.format12 ?? 'h:mm a');
+          const text = formatClockText(format, new Date());
+          self.view?.setText?.(text);
+          self.view?.invalidate?.();
+        },
+        'disableClockTick()V': (self) => {
+          self.clockTickDisabled = true;
+          if (self.timer) {
+            clearTimeout(self.timer);
+            self.timer = null;
+          }
+        },
         'setText(Ljava/lang/CharSequence;)V': (self, [text]) => { if (self.view) self.view.setText?.(jsString(text)); },
       },
     })
@@ -18224,11 +18305,51 @@ function vmShowChild(self, index) {
           p.height = h | 0;
           p.rules ||= {};
         },
+        '<init>(Landroid/widget/RelativeLayout$LayoutParams;)V': (self, [other]) => {
+          const source = other?.$layoutParams || other?.$peer?.object?.$layoutParams || {};
+          self.object.$layoutParams = {
+            ...source,
+            rules: { ...(source.rules || {}) },
+            width: source.width ?? -2,
+            height: source.height ?? -2,
+          };
+        },
         'addRule(I)V': (self, [rule]) => {
           self.object.$layoutParams.rules[ruleVerb(rule)] = true;
         },
         'addRule(II)V': (self, [rule, subject]) => {
           self.object.$layoutParams.rules[ruleVerb(rule)] = subject >>> 0;
+        },
+        'removeRule(I)V': (self, [rule]) => {
+          delete self.object.$layoutParams.rules[ruleVerb(rule)];
+        },
+        'getRule(I)I': (self, [rule]) => {
+          const value = self.object.$layoutParams.rules[ruleVerb(rule)];
+          if (value === true) return -1;
+          return value === undefined ? 0 : (value | 0);
+        },
+        'getRules()[I': (self, _args, vm) => {
+          const values = new Array(22).fill(0);
+          for (const [verb, value] of Object.entries(self.object.$layoutParams.rules || {})) {
+            const id = relativeRuleId(verb);
+            if (id >= 0) values[id] = value === true ? -1 : (value | 0);
+          }
+          return vm.newArray('[I', values.length, values);
+        },
+        'getRules(I)[I': (self, [rules], vm) => {
+          const stored = self.object.$layoutParams.rules || {};
+          const verb = ruleVerb(rules);
+          const group = RELATIVE_RULES_VERTICAL.includes(verb)
+            ? RELATIVE_RULES_VERTICAL
+            : (RELATIVE_RULES_HORIZONTAL.includes(verb) ? RELATIVE_RULES_HORIZONTAL : []);
+          const values = group.filter((entry) => stored[entry] !== undefined)
+            .map((entry) => (stored[entry] === true ? -1 : (stored[entry] | 0)));
+          return vm.newArray('[I', values.length, values);
+        },
+        'debug(Ljava/lang/String;)Ljava/lang/String;': (self, [prefix]) => {
+          const rules = Object.entries(self.object.$layoutParams.rules || {})
+            .map(([verb, value]) => `${verb}=${value === true ? -1 : value}`).join(',');
+          return `${jsString(prefix)}rules=[${rules}]`;
         },
       },
     })
@@ -18902,7 +19023,17 @@ function vmShowChild(self, index) {
   );
 
   defs.push(
-    nativeDef('Landroid/view/GestureDetector$OnGestureListener;', { super: null })
+    nativeDef('Landroid/view/GestureDetector$OnGestureListener;', {
+      super: null,
+      methods: {
+        'onDown(Landroid/view/MotionEvent;)Z': () => false,
+        'onShowPress(Landroid/view/MotionEvent;)V': (self, [event]) => { self.lastShowPress = event ?? null; },
+        'onSingleTapUp(Landroid/view/MotionEvent;)Z': () => false,
+        'onScroll(Landroid/view/MotionEvent;Landroid/view/MotionEvent;FF)Z': () => false,
+        'onLongPress(Landroid/view/MotionEvent;)V': (self, [event]) => { self.lastLongPress = event ?? null; },
+        'onFling(Landroid/view/MotionEvent;Landroid/view/MotionEvent;FF)Z': () => false,
+      },
+    })
   );
 
   defs.push(
@@ -19000,6 +19131,36 @@ function vmShowChild(self, index) {
           };
         },
         'setBaseAttributes(Landroid/content/res/TypedArray;II)V': () => undefined,
+        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self, [_context, attrs]) => {
+          const peer = attrs?.$peer ?? attrs ?? {};
+          self.object.$layoutParams = {
+            width: Number(peer.layout_width ?? peer.width ?? -2) | 0,
+            height: Number(peer.layout_height ?? peer.height ?? -2) | 0,
+          };
+        },
+        'resolveLayoutDirection(I)V': (self, [layoutDirection]) => {
+          self.resolvedLayoutDirection = toInt(layoutDirection);
+        },
+        'debug(Ljava/lang/String;)Ljava/lang/String;': (self, [prefix]) => {
+          const params = self.object.$layoutParams || {};
+          return `${jsString(prefix)}width=${params.width | 0}, height=${params.height | 0}`;
+        },
+        'onDebugDraw(Landroid/view/View;Landroid/graphics/Canvas;Landroid/graphics/Paint;)V': () => undefined,
+        'encodeProperties(Landroid/view/ViewHierarchyEncoder;)V': (self, [encoder]) => {
+          const properties = encoder?.$peer?.properties;
+          if (!(properties instanceof Map)) return;
+          const params = self.object.$layoutParams || {};
+          properties.set('layout:width', params.width | 0);
+          properties.set('layout:height', params.height | 0);
+        },
+      },
+      staticMethods: {
+        'sizeToString(I)Ljava/lang/String;': (_self, [size]) => {
+          const value = toInt(size);
+          if (value === -1) return 'MATCH_PARENT';
+          if (value === -2) return 'WRAP_CONTENT';
+          return String(value);
+        },
       },
       instanceFields: new Map([
         ['width:I', -2],
@@ -20246,9 +20407,50 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
     }),
     nativeDef('Landroid/hardware/camera2/CameraCharacteristics$Key;', {
       super: 'Ljava/lang/Object;',
-      ctor: class CameraKeyPeer { constructor(name) { this.name = name || ''; } },
+      ctor: class CameraKeyPeer {
+        constructor(vm, object) {
+          this.vm = vm;
+          this.object = object;
+          this.name = '';
+          this.type = null;
+          this.vendorId = 0;
+          this.nativeKey = null;
+        }
+      },
       methods: {
+        '<init>(Ljava/lang/String;Ljava/lang/Class;)V': (self, [name, type]) => {
+          self.name = jsString(name);
+          self.type = type ?? null;
+        },
+        '<init>(Ljava/lang/String;Landroid/hardware/camera2/utils/TypeReference;)V': (self, [name, typeReference]) => {
+          self.name = jsString(name);
+          self.typeReference = typeReference ?? null;
+        },
+        '<init>(Ljava/lang/String;Ljava/lang/Class;J)V': (self, [name, type, vendorId]) => {
+          self.name = jsString(name);
+          self.type = type ?? null;
+          self.vendorId = Number(vendorId) || 0;
+        },
+        '<init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Class;)V': (self, [name, vendorId, type]) => {
+          self.name = jsString(name);
+          self.vendorIdText = jsString(vendorId);
+          self.vendorId = Number.parseInt(self.vendorIdText, 10) || 0;
+          self.type = type ?? null;
+        },
         'getName()Ljava/lang/String;': (self) => self.name || '',
+        'getVendorId()J': (self) => BigInt(Number(self.vendorId) || 0),
+        'getNativeKey()Landroid/hardware/camera2/impl/CameraMetadataNative$Key;': (self, _args, vm) => {
+          if (!self.nativeKey) {
+            const key = vm.allocateRawObject('Landroid/hardware/camera2/impl/CameraMetadataNative$Key;');
+            key.$peer = {
+              name: self.name || '',
+              type: self.type ?? null,
+              vendorId: Number(self.vendorId) || 0,
+            };
+            self.nativeKey = key;
+          }
+          return self.nativeKey;
+        },
         'toString()Ljava/lang/String;': (self) => self.name || '',
       },
     }),
