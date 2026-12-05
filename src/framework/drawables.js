@@ -1515,6 +1515,7 @@ const DrawableDef = nativeDef('Landroid/graphics/drawable/Drawable;', {
 const ColorDrawableMethods = {
   'getColor()I': (self) => self.color | 0,
   'setColor(I)V': (self, [color]) => { self.color = toInt(color) >>> 0; },
+  'getXfermode()Landroid/graphics/Xfermode;': (self) => self.xfermode ?? null,
 };
 
 const ColorDrawableDef = nativeDef('Landroid/graphics/drawable/ColorDrawable;', {
@@ -1565,6 +1566,7 @@ const GradientDrawableDef = nativeDef('Landroid/graphics/drawable/GradientDrawab
     },
     'setShape(I)V': (self, [shape]) => { self.shape = toInt(shape); },
     'getShape()I': (self) => self.shape | 0,
+    'setAntiAlias(Z)V': (self, [value]) => { self.antiAlias = !!value; },
     'setColor(I)V': (self, [color]) => { self.color = toInt(color) >>> 0; self.colors = null; },
     'setColor(Landroid/content/res/ColorStateList;)V': (self, [csl]) => {
       const color = colorStateListColor(csl, stateSetFor(self.state));
@@ -1685,6 +1687,20 @@ const InsetDrawableDef = nativeDef('Landroid/graphics/drawable/InsetDrawable;', 
     '<init>(Landroid/graphics/drawable/Drawable;I)V': (self, [drawable, inset]) => {
       self.drawable = drawable ?? null;
       self.insetLeft = self.insetTop = self.insetRight = self.insetBottom = toInt(inset);
+    },
+    '<init>(Landroid/graphics/drawable/Drawable;F)V': (self, [drawable, inset]) => {
+      const density = self.vm?.resources?.displayMetrics?.density || self.vm?.displayMetrics?.density || 1;
+      const insetPx = Math.floor((Number(inset) || 0) * density + 0.5);
+      self.drawable = drawable ?? null;
+      self.insetLeft = self.insetTop = self.insetRight = self.insetBottom = insetPx;
+    },
+    '<init>(Landroid/graphics/drawable/Drawable;FFFF)V': (self, [drawable, left, top, right, bottom]) => {
+      const density = self.vm?.resources?.displayMetrics?.density || self.vm?.displayMetrics?.density || 1;
+      self.drawable = drawable ?? null;
+      self.insetLeft = Math.floor((Number(left) || 0) * density + 0.5);
+      self.insetTop = Math.floor((Number(top) || 0) * density + 0.5);
+      self.insetRight = Math.floor((Number(right) || 0) * density + 0.5);
+      self.insetBottom = Math.floor((Number(bottom) || 0) * density + 0.5);
     },
     '<init>(Landroid/graphics/drawable/Drawable;IIII)V': (self, [drawable, left, top, right, bottom]) => {
       self.drawable = drawable ?? null;
@@ -2004,6 +2020,10 @@ const StateListDrawableDef = nativeDef('Landroid/graphics/drawable/StateListDraw
       if (!self.layers) self.layers = [];
       self.layers.push({ stateSet, drawable: drawable ?? null });
       self.stateful = true;
+    },
+    'getStateCount()I': (self) => (self.layers || []).length,
+    'setConstantState(Landroid/graphics/drawable/DrawableContainer$DrawableContainerState;)V': (self, [state]) => {
+      self.constantState = state ?? null;
     },
     'getStateDrawableCount()I': (self) => (self.layers || []).length,
     'getStateDrawable(I)Landroid/graphics/drawable/Drawable;': (self, [index]) => {
@@ -2918,6 +2938,23 @@ const TileModeDef = nativeDef('Landroid/graphics/Shader$TileMode;', {
     ['REPEAT:Landroid/graphics/Shader$TileMode;', { lazy: (vm) => tileModeObject(vm, 'REPEAT') }],
     ['MIRROR:Landroid/graphics/Shader$TileMode;', { lazy: (vm) => tileModeObject(vm, 'MIRROR') }],
   ]),
+  staticMethods: {
+    'values()[Landroid/graphics/Shader$TileMode;': (_self, _args, vm) => {
+      const names = ['CLAMP', 'REPEAT', 'MIRROR'];
+      const array = vm.newArray('[Landroid/graphics/Shader$TileMode;', names.length, null);
+      names.forEach((name, index) => { array.$data[index] = tileModeObject(vm, name); });
+      return array;
+    },
+    'valueOf(Ljava/lang/String;)Landroid/graphics/Shader$TileMode;': (_self, [value], vm) => {
+      const name = typeof value === 'string'
+        ? value
+        : String(value?.$string ?? value?.$peer?.text ?? (Array.isArray(value?.$peer?.parts) ? value.$peer.parts.join('') : value));
+      if (name !== 'CLAMP' && name !== 'REPEAT' && name !== 'MIRROR') {
+        vm.throwException('Ljava/lang/IllegalArgumentException;', `No enum constant ${name}`);
+      }
+      return tileModeObject(vm, name);
+    },
+  },
   methods: {
     'name()Ljava/lang/String;': (self) => self.name,
     'ordinal()I': (self) => self.ordinal | 0,
@@ -3005,6 +3042,24 @@ const LinearGradientDef = nativeDef('Landroid/graphics/LinearGradient;', {
       self.x1 = Number(x1) || 0;
       self.y1 = Number(y1) || 0;
       self.colors = [color0 >>> 0, color1 >>> 0];
+      self.positions = [];
+    },
+    '<init>(FFFF[J[FLandroid/graphics/Shader$TileMode;)V': (self, [x0, y0, x1, y1, colors, positions]) => {
+      self.kind = 'linear';
+      self.x0 = Number(x0) || 0;
+      self.y0 = Number(y0) || 0;
+      self.x1 = Number(x1) || 0;
+      self.y1 = Number(y1) || 0;
+      self.colors = longArrayColors(colors);
+      self.positions = floatArrayValues(positions);
+    },
+    '<init>(FFFFJJLandroid/graphics/Shader$TileMode;)V': (self, [x0, y0, x1, y1, color0, color1]) => {
+      self.kind = 'linear';
+      self.x0 = Number(x0) || 0;
+      self.y0 = Number(y0) || 0;
+      self.x1 = Number(x1) || 0;
+      self.y1 = Number(y1) || 0;
+      self.colors = [longColorValue(color0), longColorValue(color1)];
       self.positions = [];
     },
   },
@@ -3103,6 +3158,22 @@ const SweepGradientDef = nativeDef('Landroid/graphics/SweepGradient;', {
       self.cy = Number(cy) || 0;
       self.startAngle = 0;
       self.colors = [color0 >>> 0, color1 >>> 0];
+      self.positions = [];
+    },
+    '<init>(FF[J[F)V': (self, [cx, cy, colors, positions]) => {
+      self.kind = 'sweep';
+      self.cx = Number(cx) || 0;
+      self.cy = Number(cy) || 0;
+      self.startAngle = 0;
+      self.colors = longArrayColors(colors);
+      self.positions = floatArrayValues(positions);
+    },
+    '<init>(FFJJ)V': (self, [cx, cy, color0, color1]) => {
+      self.kind = 'sweep';
+      self.cx = Number(cx) || 0;
+      self.cy = Number(cy) || 0;
+      self.startAngle = 0;
+      self.colors = [longColorValue(color0), longColorValue(color1)];
       self.positions = [];
     },
   },

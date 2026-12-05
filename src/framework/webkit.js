@@ -723,6 +723,12 @@ const COOKIE_MANAGER_METHODS = {
 };
 
 const WEB_HISTORY_ITEM_METHODS = {
+  'getId()I': (self) => self.$id | 0,
+  'clone()Landroid/webkit/WebHistoryItem;': (self, _args, vm) => {
+    const object = vm.allocateRawObject('Landroid/webkit/WebHistoryItem;');
+    object.$peer = { $id: self.$id | 0, $url: self.$url ?? '', $title: self.$title ?? '', $time: Number(self.$time) || 0 };
+    return object;
+  },
   'getUrl()Ljava/lang/String;': (self) => self.$url ?? null,
   'getOriginalUrl()Ljava/lang/String;': (self) => self.$url ?? null,
   'getTitle()Ljava/lang/String;': (self) => self.$title ?? null,
@@ -761,8 +767,14 @@ const WEB_RESOURCE_ERROR_METHODS = {
 };
 
 const JS_RESULT_METHODS = {
+  '<init>(Landroid/webkit/JsResult$ResultReceiver;)V': (self, [receiver]) => {
+    self.$receiver = receiver ?? null;
+    self.$confirmed = false;
+    self.$done = false;
+  },
   'cancel()V': (self) => { self.$confirmed = false; self.$done = true; },
   'confirm()V': (self) => { self.$confirmed = true; self.$done = true; },
+  'getResult()Z': (self) => !!self.$confirmed,
 };
 
 const JS_PROMPT_RESULT_METHODS = {
@@ -815,6 +827,8 @@ const GEOLOCATION_CALLBACK_METHODS = {
 };
 
 const HIT_TEST_RESULT_METHODS = {
+  'setType(I)V': (self, [type]) => { self.$type = type | 0; },
+  'setExtra(Ljava/lang/String;)V': (self, [extra]) => { self.$extra = extra === null || extra === undefined ? null : jsString(extra); },
   'getType()I': (self) => self.$type | 0,
   'getExtra()Ljava/lang/String;': (self) => self.$extra ?? null,
 };
@@ -833,6 +847,13 @@ const WEB_VIEW_TRANSPORT_METHODS = {
   'getWebView()Landroid/webkit/WebView;': (self) => self.$webView ?? null,
 };
 
+/** 把字节数装箱成 java.lang.Long，供 ValueCallback<Long> 使用。 */
+function webStorageLong(vm, value) {
+  const object = vm.allocateRawObject('Ljava/lang/Long;');
+  object.$peer = { value: BigInt(Math.trunc(Number(value) || 0)) };
+  return object;
+}
+
 function webStorageObject(vm) {
   if (!vm.$webStorage) {
     const object = vm.allocateRawObject('Landroid/webkit/WebStorage;');
@@ -843,8 +864,20 @@ function webStorageObject(vm) {
 }
 
 const WEB_STORAGE_METHODS = {
-  'getOriginQuota(Ljava/lang/String;)J': () => 0,
-  'getOriginUsage(Ljava/lang/String;)J': () => 0,
+  'getUsageForOrigin(Ljava/lang/String;Landroid/webkit/ValueCallback;)V': (self, [origin, callback], vm) => {
+    const entry = self.origins?.get(jsString(origin) ?? '');
+    if (callback) {
+      try { vm.invokeByName('onReceiveValue', '(Ljava/lang/Object;)V', callback, [webStorageLong(vm, entry?.usage ?? 0)]); } catch (_) { /* ignore */ }
+    }
+  },
+  'getQuotaForOrigin(Ljava/lang/String;Landroid/webkit/ValueCallback;)V': (self, [origin, callback], vm) => {
+    const entry = self.origins?.get(jsString(origin) ?? '');
+    if (callback) {
+      try { vm.invokeByName('onReceiveValue', '(Ljava/lang/Object;)V', callback, [webStorageLong(vm, entry?.quota ?? 5 * 1024 * 1024)]); } catch (_) { /* ignore */ }
+    }
+  },
+  'getOriginQuota(Ljava/lang/String;)J': (self, [origin]) => BigInt(self.origins?.get(jsString(origin) ?? '')?.quota ?? 5 * 1024 * 1024),
+  'getOriginUsage(Ljava/lang/String;)J': (self, [origin]) => BigInt(self.origins?.get(jsString(origin) ?? '')?.usage ?? 0),
   'getOrigins(Landroid/webkit/ValueCallback;)V': (_self, [callback], vm) => {
     if (callback) {
       const object = vm.allocateRawObject('Ljava/util/HashSet;');
@@ -852,9 +885,16 @@ const WEB_STORAGE_METHODS = {
       try { vm.invokeByName('onReceiveValue', '(Ljava/lang/Object;)V', callback, [object]); } catch (_) { /* ignore */ }
     }
   },
-  'deleteOrigin(Ljava/lang/String;)V': () => undefined,
-  'deleteAllData()V': () => undefined,
-  'setQuotaForOrigin(Ljava/lang/String;J)V': () => undefined,
+  'deleteOrigin(Ljava/lang/String;)V': (self, [origin]) => {
+    self.origins?.delete(jsString(origin) ?? '');
+  },
+  'deleteAllData()V': (self) => { self.origins?.clear(); },
+  'setQuotaForOrigin(Ljava/lang/String;J)V': (self, [origin, quota]) => {
+    if (!self.origins) self.origins = new Map();
+    const key = jsString(origin) ?? '';
+    const entry = self.origins.get(key) ?? { usage: 0 };
+    self.origins.set(key, { usage: entry.usage ?? 0, quota: Number(quota) || 0 });
+  },
 };
 
 const WEB_MESSAGE_METHODS = {

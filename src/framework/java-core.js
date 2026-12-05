@@ -2925,7 +2925,16 @@ JAVA_CORE_CLASSES['Ljava/nio/charset/StandardCharsets;'] = nativeDef('Ljava/nio/
   ),
 });
 
-JAVA_CORE_CLASSES['Landroid/animation/TimeInterpolator;'] = nativeDef('Landroid/animation/TimeInterpolator;', { super: 'Ljava/lang/Object;' });
+JAVA_CORE_CLASSES['Landroid/animation/TimeInterpolator;'] = nativeDef('Landroid/animation/TimeInterpolator;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'getInterpolation(F)F': (self, [input]) => {
+      const value = Number(input) || 0;
+      self.lastInterpolation = value;
+      return value;
+    },
+  },
+});
 JAVA_CORE_CLASSES['Landroid/view/animation/Interpolator;'] = nativeDef('Landroid/view/animation/Interpolator;', { super: 'Ljava/lang/Object;' });
 JAVA_CORE_CLASSES['Landroid/view/animation/LinearInterpolator;'] = nativeDef('Landroid/view/animation/LinearInterpolator;', {
   super: 'Ljava/lang/Object;',
@@ -3575,6 +3584,7 @@ JAVA_CORE_CLASSES['Landroid/graphics/drawable/ColorDrawable;'] = nativeDef('Land
     'getOpacity()I': () => -1,
     'draw(Landroid/graphics/Canvas;)V': () => undefined,
     'setColorFilter(Landroid/graphics/ColorFilter;)V': () => undefined,
+    'getXfermode()Landroid/graphics/Xfermode;': (self) => self.xfermode ?? null,
   },
 });
 
@@ -3600,6 +3610,7 @@ JAVA_CORE_CLASSES['Landroid/graphics/drawable/GradientDrawable;'] = nativeDef('L
     'setCornerRadius(F)V': (self, [radius]) => { self.cornerRadius = Number(radius) || 0; },
     'setCornerRadii([F)V': (self, [radii]) => { self.cornerRadii = arrayValues(radii) || null; },
     'setGradientType(I)V': () => undefined,
+    'setAntiAlias(Z)V': (self, [value]) => { self.antiAlias = !!value; },
   },
 });
 
@@ -13058,7 +13069,12 @@ JAVA_CORE_CLASSES['Landroid/animation/PropertyValuesHolder;'] = nativeDef('Landr
 
 /* ---- Evaluator / Property / 插值器 ---- */
 
-JAVA_CORE_CLASSES['Landroid/animation/TypeEvaluator;'] = nativeDef('Landroid/animation/TypeEvaluator;', { super: 'Ljava/lang/Object;' });
+JAVA_CORE_CLASSES['Landroid/animation/TypeEvaluator;'] = nativeDef('Landroid/animation/TypeEvaluator;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'evaluate(FLjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;': (_self, [_fraction, _start, end]) => end ?? null,
+  },
+});
 JAVA_CORE_CLASSES['Landroid/animation/TypeConverter;'] = nativeDef('Landroid/animation/TypeConverter;', {
   super: 'Ljava/lang/Object;',
   methods: {
@@ -13073,7 +13089,15 @@ JAVA_CORE_CLASSES['Landroid/animation/TypeConverter;'] = nativeDef('Landroid/ani
     'getTargetType()Ljava/lang/Class;': (self) => self.toClass ?? null,
   },
 });
-JAVA_CORE_CLASSES['Landroid/animation/ValueAnimator$AnimatorUpdateListener;'] = nativeDef('Landroid/animation/ValueAnimator$AnimatorUpdateListener;', { super: 'Ljava/lang/Object;' });
+JAVA_CORE_CLASSES['Landroid/animation/ValueAnimator$AnimatorUpdateListener;'] = nativeDef('Landroid/animation/ValueAnimator$AnimatorUpdateListener;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'onAnimationUpdate(Landroid/animation/ValueAnimator;)V': (self, [animator]) => {
+      self.lastUpdateAnimator = animator ?? null;
+      self.updateCount = (Number(self.updateCount) | 0) + 1;
+    },
+  },
+});
 JAVA_CORE_CLASSES['Landroid/animation/Animator$AnimatorPauseListener;'] = nativeDef('Landroid/animation/Animator$AnimatorPauseListener;', {
   super: 'Ljava/lang/Object;',
   methods: {
@@ -13100,6 +13124,8 @@ JAVA_CORE_CLASSES['Landroid/animation/FloatEvaluator;'] = nativeDef('Landroid/an
     '<init>()V': () => undefined,
     'evaluate(FLjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;': (_self, [fraction, start, end], vm) =>
       boxAnimationValue(vm, 'float', lerpNumber(animationNumber(start), animationNumber(end), Number(fraction) || 0)),
+    'evaluate(FLjava/lang/Number;Ljava/lang/Number;)Ljava/lang/Float;': (_self, [fraction, start, end], vm) =>
+      boxAnimationValue(vm, 'float', lerpNumber(animationNumber(start), animationNumber(end), Number(fraction) || 0)),
   },
 });
 
@@ -13109,6 +13135,8 @@ JAVA_CORE_CLASSES['Landroid/animation/IntEvaluator;'] = nativeDef('Landroid/anim
   methods: {
     '<init>()V': () => undefined,
     'evaluate(FLjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;': (_self, [fraction, start, end], vm) =>
+      boxAnimationValue(vm, 'int', Math.round(lerpNumber(animationNumber(start), animationNumber(end), Number(fraction) || 0))),
+    'evaluate(FLjava/lang/Integer;Ljava/lang/Integer;)Ljava/lang/Integer;': (_self, [fraction, start, end], vm) =>
       boxAnimationValue(vm, 'int', Math.round(lerpNumber(animationNumber(start), animationNumber(end), Number(fraction) || 0))),
   },
 });
@@ -13162,6 +13190,13 @@ function interpolatorDef(descriptor, evaluator) {
       '<init>()V': () => undefined,
       '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': () => undefined,
       'getInterpolation(F)F': (_self, [input]) => evaluator(Number(input) || 0),
+      'createNativeInterpolator()J': (self, _args, vm) => {
+        if (self.nativeInterpolator === undefined) {
+          vm.nativeInterpolatorCounter = (vm.nativeInterpolatorCounter | 0) + 1;
+          self.nativeInterpolator = vm.nativeInterpolatorCounter;
+        }
+        return BigInt(self.nativeInterpolator);
+      },
     },
   });
 }

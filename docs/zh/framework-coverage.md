@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：486
-- 方法/构造函数键（静态统计）：13072
+- 注册的 native 类：487
+- 方法/构造函数键（静态统计）：13131
 
 ## Native 类清单
 
@@ -305,6 +305,7 @@
 | `Landroid/widget/ListView;` | registry.js |
 | `Landroid/widget/MultiAutoCompleteTextView;` | registry.js |
 | `Landroid/widget/NumberPicker;` | registry.js |
+| `Landroid/widget/NumberPicker$Formatter;` | registry.js |
 | `Landroid/widget/OverScroller;` | registry.js |
 | `Landroid/widget/PopupWindow;` | registry.js |
 | `Landroid/widget/ProgressBar;` | registry.js |

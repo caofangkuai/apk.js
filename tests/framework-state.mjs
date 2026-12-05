@@ -7833,6 +7833,309 @@ assert.equal(cfg.locales, null);
   menuItem.actionView = { $peer: {} };
   menuItem.actionViewExpanded = true;
   assert.equal(call(MENUITEM, 'requiresOverflow()Z', menuItem), false);
+
+  {
+  // AnalogClock：now()/onTimeChanged 生成当前时刻
+  const CLOCK = 'Landroid/widget/AnalogClock;';
+  const analogClock = {};
+  const clockNow = call(CLOCK, 'now()Ljava/time/Instant;', analogClock, [], vm);
+  assert.equal(typeof clockNow.$peer.epochMilli, 'bigint');
+  assert.ok(clockNow.$peer.epochMilli > 0n);
+  call(CLOCK, 'onTimeChanged()V', analogClock, [], vm);
+  assert.equal(typeof analogClock.time.$peer.epochMilli, 'bigint');
+  assert.ok(analogClock.lastTimeChanged > 0);
+
+  // NumberPicker：两位格式化器与当前选中显示值
+  const NP = 'Landroid/widget/NumberPicker;';
+  const twoDigitFormatter = stat(NP, 'getTwoDigitFormatter()Landroid/widget/NumberPicker$Formatter;', []);
+  assert.equal(stat(NP, 'getTwoDigitFormatter()Landroid/widget/NumberPicker$Formatter;', []), twoDigitFormatter);
+  assert.equal(call('Landroid/widget/NumberPicker$Formatter;', 'format(I)Ljava/lang/String;', twoDigitFormatter, [7]), '07');
+  assert.equal(call('Landroid/widget/NumberPicker$Formatter;', 'format(I)Ljava/lang/String;', twoDigitFormatter, [100]), '');
+  const pickerPeer = { view: { value: 5, minValue: 3, displayedValues: ['a', 'b', 'c', 'd'] } };
+  assert.equal(call(NP, 'getDisplayedValueForCurrentSelection()Ljava/lang/CharSequence;', pickerPeer, [], vm), 'c');
+
+  // EditText：全选与扩展选择
+  const ET = 'Landroid/widget/EditText;';
+  const editView = {
+    text: 'abcd',
+    selectionStart: 1,
+    selectionEnd: 1,
+    getText() { return this.text; },
+    invalidate() { this.invalidated = true; },
+  };
+  const editPeer = { view: editView };
+  call(ET, 'selectAll()V', editPeer);
+  assert.equal(editView.selectionStart, 0);
+  assert.equal(editView.selectionEnd, 4);
+  call(ET, 'extendSelection(I)V', editPeer, [2]);
+  assert.equal(editView.selectionEnd, 2);
+
+  // LinearLayout：divider 宽度与分隔线插入判定
+  const LL = 'Landroid/widget/LinearLayout;';
+  const linearView = {
+    orientation: 0,
+    showDividers: 2,
+    dividerDrawable: { $peer: { intrinsicWidth: 6 } },
+    children: [{ visibility: 8 }, { visibility: 0 }],
+  };
+  const linearPeer = { view: linearView };
+  assert.equal(call(LL, 'getDividerWidth()I', linearPeer), 6);
+  assert.equal(call(LL, 'hasDividerBeforeChildAt(I)Z', linearPeer, [1]), false);
+  assert.equal(call(LL, 'hasDividerBeforeChildAt(I)Z', linearPeer, [2]), false);
+  linearView.showDividers = 5;
+  assert.equal(call(LL, 'hasDividerBeforeChildAt(I)Z', linearPeer, [0]), true);
+  assert.equal(call(LL, 'hasDividerBeforeChildAt(I)Z', linearPeer, [2]), true);
+
+  // GridLayout：Printer 读写
+  const GL = 'Landroid/widget/GridLayout;';
+  const gridPeer = {};
+  const gridPrinter = { $peer: {} };
+  call(GL, 'setPrinter(Landroid/util/Printer;)V', gridPeer, [gridPrinter]);
+  assert.equal(call(GL, 'getPrinter()Landroid/util/Printer;', gridPeer), gridPrinter);
+
+  // AlertDialog/Builder：消息排版与 View 内边距/回收测量
+  const AD = 'Landroid/app/AlertDialog;';
+  const dialogPeer = { messageView: {} };
+  const movementMethod = { $peer: {} };
+  call(AD, 'setMessageMovementMethod(Landroid/text/method/MovementMethod;)V', dialogPeer, [movementMethod]);
+  assert.equal(dialogPeer.messageMovementMethod, movementMethod);
+  call(AD, 'setMessageHyphenationFrequency(I)V', dialogPeer, [3]);
+  assert.equal(dialogPeer.messageHyphenationFrequency, 3);
+  assert.equal(dialogPeer.messageView.hyphenationFrequency, 3);
+  const ADB = 'Landroid/app/AlertDialog$Builder;';
+  const builderPeer = {};
+  const dialogView = { $peer: {} };
+  assert.equal(call(ADB, 'setView(Landroid/view/View;IIII)Landroid/app/AlertDialog$Builder;', builderPeer, [dialogView, 1, 2, 3, 4]),
+    builderPeer);
+  assert.deepEqual(builderPeer.viewInsets, [1, 2, 3, 4]);
+  assert.equal(call(ADB, 'setRecycleOnMeasureEnabled(Z)Landroid/app/AlertDialog$Builder;', builderPeer, [true]), builderPeer);
+  assert.equal(builderPeer.recycleOnMeasure, true);
+
+  // Spinner：popup 显示状态与内部 item 点击监听
+  const SPINNER = 'Landroid/widget/Spinner;';
+  const spinnerPeer = {};
+  assert.equal(call(SPINNER, 'isPopupShowing()Z', spinnerPeer), 0);
+  spinnerPeer.popupShowing = true;
+  assert.equal(call(SPINNER, 'isPopupShowing()Z', spinnerPeer), 1);
+  const spinnerItemListener = { $peer: {} };
+  call(SPINNER, 'setOnItemClickListenerInt(Landroid/widget/AdapterView$OnItemClickListener;)V', spinnerPeer, [spinnerItemListener]);
+  assert.equal(spinnerPeer.itemClickListenerInt, spinnerItemListener);
+
+  // BaseAdapter：autofill options 读写
+  const BA = 'Landroid/widget/BaseAdapter;';
+  const adapterPeer = {};
+  assert.equal(call(BA, 'getAutofillOptions()[Ljava/lang/CharSequence;', adapterPeer, [], vm), null);
+  call(BA, 'setAutofillOptions([Ljava/lang/CharSequence;)V', adapterPeer,
+    [vm.newArray('[Ljava/lang/CharSequence;', 2, ['hint-a', 'hint-b'])]);
+  assert.deepEqual(adapterPeer.autofillOptions, ['hint-a', 'hint-b']);
+  const autofill = call(BA, 'getAutofillOptions()[Ljava/lang/CharSequence;', adapterPeer, [], vm);
+  assert.deepEqual(Array.from(autofill.$data), ['hint-a', 'hint-b']);
+
+  // AccessibilityAction：Parcelable 写入
+  const AA = 'Landroid/view/accessibility/AccessibilityNodeInfo$AccessibilityAction;';
+  const actionPeer = { id: 16, label: 'click' };
+  assert.equal(call(AA, 'describeContents()I', actionPeer), 0);
+  const actionParcel = { $peer: {} };
+  call(AA, 'writeToParcel(Landroid/os/Parcel;I)V', actionPeer, [actionParcel, 0]);
+  assert.equal(actionParcel.$peer.written[0].kind, 'AccessibilityAction');
+  assert.equal(actionParcel.$peer.written[0].id, 16);
+  assert.equal(actionParcel.$peer.written[0].label, 'click');
+
+  // DecelerateInterpolator：Resources 构造读取 factor，并申请原生句柄
+  const DECEL = 'Landroid/view/animation/DecelerateInterpolator;';
+  const decelPeer = {};
+  call(DECEL, '<init>(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;)V',
+    decelPeer, [null, null, { attrs: [{ name: 'android:factor', value: 3 }] }]);
+  assert.equal(decelPeer.factor, 3);
+  const decelHandle = call(DECEL, 'createNativeInterpolator()J', decelPeer, [], vm);
+  assert.equal(typeof decelHandle, 'bigint');
+  assert.equal(call(DECEL, 'createNativeInterpolator()J', decelPeer, [], vm), decelHandle);
+
+  // JSONObject：append 数组累积与 keySet
+  const JO = 'Lorg/json/JSONObject;';
+  const jsonPeer = { map: Object.create(null) };
+  call(JO, 'append(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;', jsonPeer, ['list', 'a'], vm);
+  call(JO, 'append(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;', jsonPeer, ['list', 'b'], vm);
+  assert.deepEqual(jsonPeer.map.list, ['a', 'b']);
+  jsonPeer.map.single = 'x';
+  const keySet = call(JO, 'keySet()Ljava/util/Set;', jsonPeer, [], vm);
+  assert.deepEqual(keySet.$peer.setItems.sort(), ['list', 'single']);
+
+  // TextPaint：set 复制绘制状态与下划线设置
+  const TP = 'Landroid/text/TextPaint;';
+  const paintPeer = { paint: { textSize: 12 } };
+  const sourcePaintPeer = { paint: { textSize: 20, color: 7 }, underlineColor: 9, underlineThickness: 2 };
+  call(TP, 'set(Landroid/text/TextPaint;)V', paintPeer, [sourcePaintPeer]);
+  assert.equal(paintPeer.paint.textSize, 20);
+  assert.notEqual(paintPeer.paint, sourcePaintPeer.paint);
+  assert.equal(paintPeer.underlineColor, 9);
+  call(TP, 'setUnderlineText(IF)V', paintPeer, [0xff00ff00, 1.5]);
+  assert.equal(paintPeer.underlineColor, 0xff00ff00);
+  assert.equal(paintPeer.underlineThickness, 1.5);
+
+  // Shader$TileMode：values/valueOf 枚举缓存
+  const TILE = 'Landroid/graphics/Shader$TileMode;';
+  const tileValues = stat(TILE, 'values()[Landroid/graphics/Shader$TileMode;', []);
+  assert.deepEqual(Array.from(tileValues.$data, (item) => item.$peer.name), ['CLAMP', 'REPEAT', 'MIRROR']);
+  assert.equal(stat(TILE, 'valueOf(Ljava/lang/String;)Landroid/graphics/Shader$TileMode;', ['REPEAT']),
+    stat(TILE, 'valueOf(Ljava/lang/String;)Landroid/graphics/Shader$TileMode;', ['REPEAT']));
+  assert.throws(() => stat(TILE, 'valueOf(Ljava/lang/String;)Landroid/graphics/Shader$TileMode;', ['BOGUS']));
+
+  // 长整型颜色 Shader 与浮点 InsetDrawable 构造
+  const LG = 'Landroid/graphics/LinearGradient;';
+  const linearGradientPeer = {};
+  call(LG, '<init>(FFFF[J[FLandroid/graphics/Shader$TileMode;)V', linearGradientPeer,
+    [0, 0, 10, 10, vm.newArray('[J', 2, [0xffff0000n, 0xff00ff00n]), vm.newArray('[F', 2, [numberToFloatBits(0), numberToFloatBits(1)])]);
+  assert.deepEqual(linearGradientPeer.colors, [0xffff0000, 0xff00ff00]);
+  assert.deepEqual(linearGradientPeer.positions, [0, 1]);
+  const linearPeer2 = {};
+  call(LG, '<init>(FFFFJJLandroid/graphics/Shader$TileMode;)V', linearPeer2, [0, 0, 5, 5, 0xff0000ffn, 0xffffffffn]);
+  assert.deepEqual(linearPeer2.colors, [0xff0000ff, 0xffffffff]);
+  const SG = 'Landroid/graphics/SweepGradient;';
+  const sweepPeer = {};
+  call(SG, '<init>(FF[J[F)V', sweepPeer,
+    [0, 0, vm.newArray('[J', 2, [0xff112233n, 0xff445566n]), vm.newArray('[F', 2, [numberToFloatBits(0), numberToFloatBits(1)])]);
+  assert.deepEqual(sweepPeer.colors, [0xff112233, 0xff445566]);
+  const sweepPeer2 = {};
+  call(SG, '<init>(FFJJ)V', sweepPeer2, [0, 0, 0xffaabbccn, 0xffddeeffn]);
+  assert.deepEqual(sweepPeer2.colors, [0xffaabbcc, 0xffddeeff]);
+  const ID = 'Landroid/graphics/drawable/InsetDrawable;';
+  const insetPeer = { vm: { resources: { displayMetrics: { density: 2 } } } };
+  call(ID, '<init>(Landroid/graphics/drawable/Drawable;F)V', insetPeer, [null, 4]);
+  assert.equal(insetPeer.insetLeft, 8);
+  const insetPeer2 = { vm: { resources: { displayMetrics: { density: 2 } } } };
+  call(ID, '<init>(Landroid/graphics/drawable/Drawable;FFFF)V', insetPeer2, [null, 1, 2, 3, 4]);
+  assert.deepEqual([insetPeer2.insetLeft, insetPeer2.insetTop, insetPeer2.insetRight, insetPeer2.insetBottom], [2, 4, 6, 8]);
+  }
+
+  {
+  // StateListDrawable：状态数量与 constant state
+  const SLD = 'Landroid/graphics/drawable/StateListDrawable;';
+  const stateListPeer = { layers: [] };
+  call(SLD, 'addState([ILandroid/graphics/drawable/Drawable;)V', stateListPeer,
+    [vm.newArray('[I', 1, [0x0101009e]), { $peer: {} }]);
+  call(SLD, 'addState([ILandroid/graphics/drawable/Drawable;)V', stateListPeer,
+    [vm.newArray('[I', 0, []), { $peer: {} }]);
+  assert.equal(call(SLD, 'getStateCount()I', stateListPeer), 2);
+  const constantState = { $peer: {} };
+  call(SLD, 'setConstantState(Landroid/graphics/drawable/DrawableContainer$DrawableContainerState;)V',
+    stateListPeer, [constantState]);
+  assert.equal(stateListPeer.constantState, constantState);
+
+  // WebStorage：按 origin 的真实配额/使用量与 ValueCallback 回调
+  const WS = 'Landroid/webkit/WebStorage;';
+  const storage = stat(WS, 'getInstance()Landroid/webkit/WebStorage;', []);
+  call(WS, 'setQuotaForOrigin(Ljava/lang/String;J)V', storage.$peer, ['https://a', 1024n]);
+  const storageCallbackDef = new NativeClassDef('Ltest/WebStorageCallback;', {
+    methods: {
+      'onReceiveValue(Ljava/lang/Object;)V': (callback, [value]) => { callback.received = value; },
+    },
+  });
+  vm.registry.registerNative(storageCallbackDef);
+  const quotaCallback = vm.allocateRawObject('Ltest/WebStorageCallback;');
+  call(WS, 'getQuotaForOrigin(Ljava/lang/String;Landroid/webkit/ValueCallback;)V', storage.$peer,
+    ['https://a', quotaCallback], vm);
+  assert.equal(quotaCallback.received.$peer.value, 1024n);
+  const usageCallback = vm.allocateRawObject('Ltest/WebStorageCallback;');
+  call(WS, 'getUsageForOrigin(Ljava/lang/String;Landroid/webkit/ValueCallback;)V', storage.$peer,
+    ['https://a', usageCallback], vm);
+  assert.equal(usageCallback.received.$peer.value, 0n);
+  assert.equal(call(WS, 'getOriginQuota(Ljava/lang/String;)J', storage.$peer, ['https://a']), 1024n);
+  assert.equal(call(WS, 'getOriginUsage(Ljava/lang/String;)J', storage.$peer, ['https://a']), 0n);
+  call(WS, 'deleteOrigin(Ljava/lang/String;)V', storage.$peer, ['https://a']);
+  assert.equal(call(WS, 'getOriginQuota(Ljava/lang/String;)J', storage.$peer, ['https://a']), 5242880n);
+
+  // WebHistoryItem：id 与 clone
+  const WHI = 'Landroid/webkit/WebHistoryItem;';
+  const historyItemPeer = { $id: 7, $url: 'https://example.com', $title: 'Example', $time: 123 };
+  assert.equal(call(WHI, 'getId()I', historyItemPeer), 7);
+  const historyClone = call(WHI, 'clone()Landroid/webkit/WebHistoryItem;', historyItemPeer, [], vm);
+  assert.equal(historyClone.$peer.$id, 7);
+  assert.equal(historyClone.$peer.$url, 'https://example.com');
+  assert.equal(historyClone.$peer.$title, 'Example');
+
+  // JsResult：ResultReceiver 构造与 getResult
+  const JSR = 'Landroid/webkit/JsResult;';
+  const jsResult = {};
+  const jsReceiver = { $peer: {} };
+  call(JSR, '<init>(Landroid/webkit/JsResult$ResultReceiver;)V', jsResult, [jsReceiver]);
+  assert.equal(jsResult.$receiver, jsReceiver);
+  assert.equal(call(JSR, 'getResult()Z', jsResult), false);
+  call(JSR, 'confirm()V', jsResult);
+  assert.equal(call(JSR, 'getResult()Z', jsResult), true);
+
+  // HitTestResult：type/extra 写入
+  const HTR = 'Landroid/webkit/WebView$HitTestResult;';
+  const hitPeer = {};
+  call(HTR, 'setType(I)V', hitPeer, [5]);
+  call(HTR, 'setExtra(Ljava/lang/String;)V', hitPeer, ['https://example.com']);
+  assert.equal(call(HTR, 'getType()I', hitPeer), 5);
+  assert.equal(call(HTR, 'getExtra()Ljava/lang/String;', hitPeer), 'https://example.com');
+
+  // Point：flattenToString 与静态 unflattenFromString
+  const PT = 'Landroid/graphics/Point;';
+  assert.equal(call(PT, 'flattenToString()Ljava/lang/String;', { x: 3, y: 4 }), '3,4');
+  const flatPoint = stat(PT, 'unflattenFromString(Ljava/lang/String;)Landroid/graphics/Point;', ['3,4']);
+  const flatPointPeer = vm.registry.getPeer(flatPoint, PT);
+  assert.equal(flatPointPeer.x, 3);
+  assert.equal(flatPointPeer.y, 4);
+  assert.equal(stat(PT, 'unflattenFromString(Ljava/lang/String;)Landroid/graphics/Point;', ['3;4']), null);
+  assert.equal(stat(PT, 'unflattenFromString(Ljava/lang/String;)Landroid/graphics/Point;', ['a,b']), null);
+
+  // MeasureSpec：makeSafeMeasureSpec 与 toString
+  const MS = 'Landroid/view/View$MeasureSpec;';
+  const exactSpec = stat(MS, 'makeSafeMeasureSpec(II)I', [100, 1 << 30]);
+  assert.equal(exactSpec, 100 | (1 << 30));
+  assert.equal(stat(MS, 'toString(I)Ljava/lang/String;', [exactSpec]), 'MeasureSpec: EXACTLY 100');
+  assert.equal(stat(MS, 'toString(I)Ljava/lang/String;', [(200 | (2 << 30))]), 'MeasureSpec: AT_MOST 200');
+  assert.equal(stat(MS, 'toString(I)Ljava/lang/String;', [0]), 'MeasureSpec: UNSPECIFIED 0');
+  assert.equal(stat(MS, 'makeSafeMeasureSpec(II)I', [50, 0]), 50);
+
+  // TimeInterpolator 默认线性插值
+  const TI = 'Landroid/animation/TimeInterpolator;';
+  const timeInterpolatorPeer = {};
+  assert.equal(call(TI, 'getInterpolation(F)F', timeInterpolatorPeer, [0.5]), 0.5);
+  assert.equal(timeInterpolatorPeer.lastInterpolation, 0.5);
+
+  // LinearInterpolator 原生句柄
+  const LINIT = 'Landroid/view/animation/LinearInterpolator;';
+  const linearInterpolatorPeer = {};
+  const linearHandle = call(LINIT, 'createNativeInterpolator()J', linearInterpolatorPeer, [], vm);
+  assert.equal(typeof linearHandle, 'bigint');
+  assert.equal(call(LINIT, 'createNativeInterpolator()J', linearInterpolatorPeer, [], vm), linearHandle);
+
+  // ColorDrawable Xfermode 与 GradientDrawable antiAlias
+  const CD = 'Landroid/graphics/drawable/ColorDrawable;';
+  const xfermode = { $peer: {} };
+  assert.equal(call(CD, 'getXfermode()Landroid/graphics/Xfermode;', { xfermode }), xfermode);
+  assert.equal(call(CD, 'getXfermode()Landroid/graphics/Xfermode;', {}), null);
+  const GD = 'Landroid/graphics/drawable/GradientDrawable;';
+  const gradientPeer = {};
+  call(GD, 'setAntiAlias(Z)V', gradientPeer, [true]);
+  assert.equal(gradientPeer.antiAlias, true);
+  call(GD, 'setAntiAlias(Z)V', gradientPeer, [false]);
+  assert.equal(gradientPeer.antiAlias, false);
+
+  // TypeEvaluator 与 AnimatorUpdateListener 默认实现
+  const TE = 'Landroid/animation/TypeEvaluator;';
+  assert.equal(call(TE, 'evaluate(FLjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;', {}, [0.5, 'start', 'end']), 'end');
+  const AUL = 'Landroid/animation/ValueAnimator$AnimatorUpdateListener;';
+  const updateListenerPeer = {};
+  const updateAnimator = { $peer: {} };
+  call(AUL, 'onAnimationUpdate(Landroid/animation/ValueAnimator;)V', updateListenerPeer, [updateAnimator]);
+  assert.equal(updateListenerPeer.lastUpdateAnimator, updateAnimator);
+  assert.equal(updateListenerPeer.updateCount, 1);
+
+  // FloatEvaluator/IntEvaluator Boxed Number 重载
+  const FE = 'Landroid/animation/FloatEvaluator;';
+  const floatResult = call(FE, 'evaluate(FLjava/lang/Number;Ljava/lang/Number;)Ljava/lang/Float;',
+    {}, [0.5, 2, 10], vm);
+  assert.equal(floatResult.$peer.value, 6);
+  const IE = 'Landroid/animation/IntEvaluator;';
+  const intResult = call(IE, 'evaluate(FLjava/lang/Integer;Ljava/lang/Integer;)Ljava/lang/Integer;',
+    {}, [0.5, 2, 5], vm);
+  assert.equal(intResult.$peer.value, 4);
+  }
 }
 
 console.log('framework state OK');

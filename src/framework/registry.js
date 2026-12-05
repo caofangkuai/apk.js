@@ -14998,6 +14998,31 @@ function vmShowChild(self, index) {
         'getSecondHandTintBlendMode()Landroid/graphics/BlendMode;': (self) => self.secondHandBlendMode ?? null,
         'getTimeZone()Ljava/lang/String;': (self) => self.timeZone ?? '',
         'setTimeZone(Ljava/lang/String;)V': (self, [zone]) => { self.timeZone = jsString(zone); },
+        'now()Ljava/time/Instant;': (self, _args, vm) => {
+          const instant = vm.allocateRawObject('Ljava/time/Instant;');
+          instant.$peer = { vm, epochMilli: BigInt(Date.now()), timeZone: self.timeZone ?? null };
+          instant.epochMilli = instant.$peer.epochMilli;
+          return instant;
+        },
+        'onTimeChanged()V': (self, _args, vm) => {
+          const instant = vm.allocateRawObject('Ljava/time/Instant;');
+          instant.$peer = { vm, epochMilli: BigInt(Date.now()), timeZone: self.timeZone ?? null };
+          self.time = instant;
+          self.lastTimeChanged = Date.now();
+        },
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef('Landroid/widget/NumberPicker$Formatter;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'format(I)Ljava/lang/String;': (self, [value]) => {
+          const number = toInt(value) | 0;
+          if (number < 0 || number > 99) return '';
+          return String(number).padStart(2, '0');
+        },
       },
     })
   );
@@ -15093,6 +15118,33 @@ function vmShowChild(self, index) {
           }
         },
         'getTextSize()F': (self) => Number(self.view?.pickerTextSize || self.textSize) || 0,
+        'getDisplayedValueForCurrentSelection()Ljava/lang/CharSequence;': (self, _args, vm) => {
+          const value = (self.view?.value ?? self.value) | 0;
+          if (self.formatter) {
+            try {
+              return vm.invokeInterface(self.formatter, 'format', '(I)Ljava/lang/String;', [value]);
+            } catch (_error) {
+              void _error;
+            }
+          }
+          const displayed = self.view?.displayedValues;
+          if (Array.isArray(displayed)) {
+            const index = value - ((self.view?.minValue ?? self.minValue) | 0);
+            if (index >= 0 && index < displayed.length) return displayed[index] ?? '';
+          }
+          if (typeof self.view?.label === 'function') return String(self.view.label(value) ?? '');
+          return String(value);
+        },
+      },
+      staticMethods: {
+        'getTwoDigitFormatter()Landroid/widget/NumberPicker$Formatter;': (_self, _args, vm) => {
+          if (!vm.$twoDigitFormatter) {
+            const formatter = vm.allocateRawObject('Landroid/widget/NumberPicker$Formatter;');
+            formatter.$peer = { twoDigit: true };
+            vm.$twoDigitFormatter = formatter;
+          }
+          return vm.$twoDigitFormatter;
+        },
       },
     })
   );
@@ -15477,6 +15529,20 @@ function vmShowChild(self, index) {
           if (self.view) self.view.inputType = type | 0;
         },
         'showSoftInput()V': (self) => self.view?.showKeyboard?.(),
+        'selectAll()V': (self) => {
+          const view = self.view;
+          if (!view) return;
+          view.selectionStart = 0;
+          view.selectionEnd = view.getText().length;
+          view.invalidate?.();
+        },
+        'extendSelection(I)V': (self, [index]) => {
+          const view = self.view;
+          if (!view) return;
+          const length = view.getText().length;
+          view.selectionEnd = Math.max(0, Math.min(length, index | 0));
+          view.invalidate?.();
+        },
       },
     })
   );
@@ -16684,6 +16750,28 @@ function vmShowChild(self, index) {
           const peer = params?.$peer || params || {};
           return linearLayoutParams(vm, peer.width ?? -2, peer.height ?? -2);
         },
+        'getDividerWidth()I': (self) => {
+          const drawable = self.view?.dividerDrawable;
+          if (!drawable) return 0;
+          const peer = drawable.$peer ?? drawable;
+          const vertical = (self.view?.orientation | 0) === 1;
+          const value = vertical ? peer?.intrinsicHeight : peer?.intrinsicWidth;
+          return Number.isFinite(value) ? value | 0 : 0;
+        },
+        'hasDividerBeforeChildAt(I)Z': (self, [childIndex]) => {
+          const view = self.view;
+          if (!view) return false;
+          const index = childIndex | 0;
+          const count = view.children?.length || 0;
+          const showDividers = view.showDividers | 0;
+          if (index === 0) return (showDividers & 1) !== 0; // SHOW_DIVIDER_BEGINNING
+          if (index === count) return (showDividers & 4) !== 0; // SHOW_DIVIDER_END
+          if (showDividers === 0) return false;
+          for (let i = index - 1; i >= 0; i--) {
+            if ((view.children?.[i]?.visibility | 0) !== 8) return true; // GONE 跳过
+          }
+          return false;
+        },
       },
       staticFields: new Map([['HORIZONTAL:I', 0], ['VERTICAL:I', 1]]),
     })
@@ -16795,6 +16883,8 @@ function vmShowChild(self, index) {
         'getColumnCount()I': (self) => self.view?.columnCount | 0,
         'getUseDefaultMargins()Z': (self) => !!self.view?.useDefaultMargins,
         'setUseDefaultMargins(Z)V': (self, [value]) => { if (self.view) self.view.useDefaultMargins = !!value; },
+        'getPrinter()Landroid/util/Printer;': (self) => self.printer ?? null,
+        'setPrinter(Landroid/util/Printer;)V': (self, [printer]) => { self.printer = printer ?? null; },
         'getAlignmentMode()I': (self) => self.view?.alignmentMode | 0,
         'setAlignmentMode(I)V': (self, [value]) => { if (self.view) self.view.alignmentMode = value | 0; },
         'isRowOrderPreserved()Z': (self) => self.view?.rowOrderPreserved !== false,
@@ -17202,6 +17292,13 @@ function vmShowChild(self, index) {
         'setIcon(Landroid/graphics/drawable/Drawable;)V': (self, [drawable]) => { self.icon = drawable ?? null; },
         'setIconAttribute(I)V': (self, [attrId]) => { self.iconAttribute = attrId | 0; },
         'setInverseBackgroundForced(Z)V': (self, [value]) => { self.inverseBackgroundForced = !!value; },
+        'setMessageMovementMethod(Landroid/text/method/MovementMethod;)V': (self, [method]) => {
+          self.messageMovementMethod = method ?? null;
+        },
+        'setMessageHyphenationFrequency(I)V': (self, [frequency]) => {
+          self.messageHyphenationFrequency = frequency | 0;
+          if (self.messageView) self.messageView.hyphenationFrequency = frequency | 0;
+        },
       },
     })
   );
@@ -17324,6 +17421,15 @@ function vmShowChild(self, index) {
         'setCancelable(Z)Landroid/app/AlertDialog$Builder;': (self, [value]) => { self.cancelable = !!value; return self.$object ?? self; },
         'setNeutralButton(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;': (self, [text, listener]) => { self.neutralText = jsString(text); self.neutralListener = listener; return self.$object ?? self; },
         'setView(Landroid/view/View;)Landroid/app/AlertDialog$Builder;': (self, [view]) => { self.contentView = view ?? null; return self.$object ?? self; },
+        'setView(Landroid/view/View;IIII)Landroid/app/AlertDialog$Builder;': (self, [view, left, top, right, bottom]) => {
+          self.contentView = view ?? null;
+          self.viewInsets = [left | 0, top | 0, right | 0, bottom | 0];
+          return self.$object ?? self;
+        },
+        'setRecycleOnMeasureEnabled(Z)Landroid/app/AlertDialog$Builder;': (self, [enabled]) => {
+          self.recycleOnMeasure = !!enabled;
+          return self.$object ?? self;
+        },
         'setAdapter(Landroid/widget/ListAdapter;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;': (self, [adapter, listener], vm) => {
           self.adapter = adapter ?? null;
           self.itemListener = listener;
@@ -18222,6 +18328,7 @@ function vmShowChild(self, index) {
           for (let index = 0; index < count; index += 1) {
             try { items.push(jsString(vm.invokeByName('getItem', '(I)Ljava/lang/Object;', self.adapter, [index]))); } catch (_) { items.push(String(index)); }
           }
+          self.popupShowing = true;
           const dialogPeer = {
             vm,
             title: self.hint ?? '',
@@ -18240,6 +18347,10 @@ function vmShowChild(self, index) {
           dialogShow(dialogPeer);
           return true;
         },
+        'isPopupShowing()Z': (self) => (self.popupShowing ? 1 : 0),
+        'setOnItemClickListenerInt(Landroid/widget/AdapterView$OnItemClickListener;)V': (self, [listener]) => {
+          self.itemClickListenerInt = listener ?? null;
+        },
         '<init>(Landroid/content/Context;Landroid/util/AttributeSet;III)V': (self) => { if (self.view) self.view.clickable = true; },
         '<init>(Landroid/content/Context;Landroid/util/AttributeSet;IIILandroid/content/res/Resources$Theme;)V': (self) => { if (self.view) self.view.clickable = true; },
         'getPopupContext()Landroid/content/Context;': (self) => self.popupContext ?? self.context ?? null,
@@ -18256,6 +18367,7 @@ function vmShowChild(self, index) {
         'getDropDownWidth()I': (self) => self.dropDownWidth | 0,
         'setOnItemClickListener(Landroid/widget/AdapterView$OnItemClickListener;)V': (self, [listener]) => { self.itemClickListener = listener ?? null; },
         'onClick(Landroid/content/DialogInterface;I)V': (self, [dialog, position]) => {
+          self.popupShowing = false;
           self.selectedPosition = position | 0;
           try {
             const item = self.adapter ? self.vm?.invokeByName('getItem', '(I)Ljava/lang/Object;', self.adapter, [position | 0]) : null;
@@ -18459,6 +18571,16 @@ function vmShowChild(self, index) {
           }
         },
         'notifyDataSetInvalidated()V': (self) => { self.$dirty = (self.$dirty | 0) + 1; },
+        'getAutofillOptions()[Ljava/lang/CharSequence;': (self, _args, vm) => {
+          const list = self.autofillOptions;
+          if (!Array.isArray(list)) return null;
+          return vm.newArray('[Ljava/lang/CharSequence;', list.length, list.map((item) => String(item ?? '')));
+        },
+        'setAutofillOptions([Ljava/lang/CharSequence;)V': (self, [options]) => {
+          self.autofillOptions = options === null || options === undefined
+            ? null
+            : Array.from(options.$data || options, (item) => jsString(item));
+        },
       },
     })
   );
@@ -20186,6 +20308,14 @@ function vmShowChild(self, index) {
         '<init>(ILjava/lang/CharSequence;)V': (self, [id, label]) => { self.id = id | 0; self.label = label ?? null; },
         'getId()I': (self) => self.id | 0,
         'getLabel()Ljava/lang/CharSequence;': (self) => self.label ?? null,
+        'describeContents()I': () => 0,
+        'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+          writeParcelSnapshot(parcel, {
+            kind: 'AccessibilityAction',
+            id: self.id | 0,
+            label: self.label ?? null,
+          });
+        },
       },
     })
   );
@@ -20484,10 +20614,28 @@ function vmShowChild(self, index) {
         '<init>()V': (self) => { self.factor = 1; },
         '<init>(F)V': (self, [factor]) => { self.factor = Number(factor) || 1; },
         '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': () => undefined,
+        '<init>(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;)V': (self, [_resources, _theme, attrs]) => {
+          const node = attrs?.$attrNode ?? attrs;
+          let factor = 1;
+          for (const attr of node?.attrs || []) {
+            if (String(attr?.name || '').endsWith(':factor') || attr?.name === 'factor') {
+              const value = Number(attr.value ?? attr.data);
+              if (Number.isFinite(value)) factor = value;
+            }
+          }
+          self.factor = factor;
+        },
         'getInterpolation(F)F': (self, [input]) => {
           const value = Math.max(0, Math.min(1, Number(input) || 0));
           const factor = Number(self.factor) || 1;
           return 1 - Math.pow(1 - value, 2 * factor);
+        },
+        'createNativeInterpolator()J': (self, _args, vm) => {
+          if (self.nativeInterpolator === undefined) {
+            vm.nativeInterpolatorCounter = (vm.nativeInterpolatorCounter | 0) + 1;
+            self.nativeInterpolator = vm.nativeInterpolatorCounter;
+          }
+          return BigInt(self.nativeInterpolator);
         },
       },
     })
@@ -22584,6 +22732,23 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           self.map[jsString(key)] = jsonUnbox(vm, value);
           return self.$object ?? self;
         },
+        'append(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;': (self, [key, value], vm) => {
+          const name = jsString(key);
+          const current = self.map[name];
+          if (current === undefined || current === null) {
+            self.map[name] = [jsonUnbox(vm, value)];
+          } else if (Array.isArray(current)) {
+            current.push(jsonUnbox(vm, value));
+          } else {
+            vm.throwException('Lorg/json/JSONException;', `JSONObject[${name}] is not a JSONArray.`);
+          }
+          return self.$object ?? self;
+        },
+        'keySet()Ljava/util/Set;': (self, _args, vm) => {
+          const object = vm.allocateRawObject('Ljava/util/Set;');
+          object.$peer = { setItems: Object.keys(self.map || {}) };
+          return object;
+        },
         'accumulate(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;': (self, [key, value], vm) => {
           const name = jsString(key);
           const current = self.map[name];
@@ -23404,6 +23569,20 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
       super: 'Landroid/graphics/Paint;',
       ctor: class TextPaintPeer {
         constructor() { this.paint = new Paint(); }
+      },
+      methods: {
+        'set(Landroid/text/TextPaint;)V': (self, [other]) => {
+          const source = other?.$peer ?? other ?? {};
+          const sourcePaint = source.paint ?? {};
+          self.paint = { ...sourcePaint };
+          for (const name of ['baselineShift', 'bgColor', 'linkColor', 'drawableState', 'density', 'underlineColor', 'underlineThickness']) {
+            if (source[name] !== undefined) self[name] = source[name];
+          }
+        },
+        'setUnderlineText(IF)V': (self, [color, thickness]) => {
+          self.underlineColor = toInt(color) >>> 0;
+          self.underlineThickness = Number(thickness) || 0;
+        },
       },
     })
   );
@@ -35553,9 +35732,23 @@ function coreGraphicDefs() {
         },
         'hashCode()I': (self) => ((31 * (self.x | 0)) + (self.y | 0)) | 0,
         'toString()Ljava/lang/String;': (self) => `Point(${self.x | 0}, ${self.y | 0})`,
+        'flattenToString()Ljava/lang/String;': (self) => `${self.x | 0},${self.y | 0}`,
         'describeContents()I': () => 0,
         'writeToParcel(Landroid/os/Parcel;I)V': () => undefined,
         'readFromParcel(Landroid/os/Parcel;)V': () => undefined,
+      },
+      staticMethods: {
+        'unflattenFromString(Ljava/lang/String;)Landroid/graphics/Point;': (_self, [value], vm) => {
+          const text = jsString(value) ?? '';
+          const parts = text.split(',');
+          if (parts.length !== 2) return null;
+          if (!/^[+-]?\d+$/.test(parts[0].trim()) || !/^[+-]?\d+$/.test(parts[1].trim())) return null;
+          const point = vm.allocateRawObject('Landroid/graphics/Point;');
+          const peer = vm.registry.getPeer(point, 'Landroid/graphics/Point;');
+          peer.x = Number.parseInt(parts[0], 10) | 0;
+          peer.y = Number.parseInt(parts[1], 10) | 0;
+          return point;
+        },
       },
       instanceFields: new Map([['x:I', 0], ['y:I', 0]]),
     }),
@@ -35991,6 +36184,16 @@ function coreGraphicDefs() {
         },
         'getMode(I)I': (_self, [spec]) => MeasureSpec.getMode(toInt(spec)),
         'getSize(I)I': (_self, [spec]) => MeasureSpec.getSize(toInt(spec)),
+        'makeSafeMeasureSpec(II)I': (_self, [size, mode]) => MeasureSpec.makeMeasureSpec(toInt(size), toInt(mode)),
+        'toString(I)Ljava/lang/String;': (_self, [spec]) => {
+          const value = toInt(spec);
+          const mode = MeasureSpec.getMode(value);
+          const size = MeasureSpec.getSize(value);
+          if (mode === MeasureSpec.UNSPECIFIED) return `MeasureSpec: UNSPECIFIED ${size}`;
+          if (mode === MeasureSpec.EXACTLY) return `MeasureSpec: EXACTLY ${size}`;
+          if (mode === MeasureSpec.AT_MOST) return `MeasureSpec: AT_MOST ${size}`;
+          return `MeasureSpec: ${mode} ${size}`;
+        },
       },
     }),
     nativeDef('Landroid/widget/Toast$Length;', { super: 'Ljava/lang/Object;' }),
