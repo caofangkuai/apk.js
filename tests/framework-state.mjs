@@ -3404,4 +3404,73 @@ const allCells = call(SIG, 'getCellSignalStrengths(Ljava/lang/Class;)Ljava/util/
 assert.equal(allCells.$peer.items.length, 6);
 }
 
+/* 48. TextUtils：空值/大小写/省略号、范围打包与 span 工具 */
+{
+const TU = 'Landroid/text/TextUtils;';
+const tu = (key, args = []) => stat(TU, key, args);
+
+assert.equal(tu('getEllipsisString(Landroid/text/TextUtils$TruncateAt;)Ljava/lang/String;', [{ $peer: { name: 'END' } }]), '\u2026');
+assert.equal(tu('getEllipsisString(Landroid/text/TextUtils$TruncateAt;)Ljava/lang/String;', [{ $peer: { name: 'MARQUEE' } }]), '');
+assert.equal(tu('nullIfEmpty(Ljava/lang/String;)Ljava/lang/String;', ['']), null);
+assert.equal(tu('nullIfEmpty(Ljava/lang/String;)Ljava/lang/String;', ['x']), 'x');
+assert.equal(tu('emptyIfNull(Ljava/lang/String;)Ljava/lang/String;', [null]), '');
+assert.equal(tu('firstNotEmpty(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', ['', 'b']), 'b');
+assert.equal(tu('firstNotEmpty(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', ['a', 'b']), 'a');
+assert.equal(tu('length(Ljava/lang/String;)I', ['abc']), 3);
+assert.equal(tu('length(Ljava/lang/String;)I', [null]), 0);
+assert.equal(tu('safeIntern(Ljava/lang/String;)Ljava/lang/String;', ['x']), 'x');
+assert.equal(tu('toUpperCase(Ljava/util/Locale;Ljava/lang/CharSequence;Z)Ljava/lang/CharSequence;',
+  [{ $peer: { language: 'en', country: 'US' } }, 'abc', false]), 'ABC');
+
+let ellipsized = null;
+const ellipsisResult = tu('ellipsize(Ljava/lang/CharSequence;Landroid/text/TextPaint;FLandroid/text/TextUtils$TruncateAt;ZLandroid/text/TextUtils$EllipsizeCallback;Landroid/text/TextDirectionHeuristic;Ljava/lang/String;)Ljava/lang/CharSequence;',
+  ['abcdefghij', null, 16, { $peer: { name: 'END' } }, false,
+    { $peer: { ellipsized(start, end) { ellipsized = [start, end]; } } }, null, '\u2026']);
+assert.equal(ellipsisResult, 'a\u2026');
+assert.deepEqual(ellipsized, [1, 10]);
+assert.equal(tu('ellipsize(Ljava/lang/CharSequence;Landroid/text/TextPaint;FLandroid/text/TextUtils$TruncateAt;ZLandroid/text/TextUtils$EllipsizeCallback;Landroid/text/TextDirectionHeuristic;Ljava/lang/String;)Ljava/lang/CharSequence;',
+  ['abc', null, 800, null, false, null, null, '\u2026']), 'abc');
+assert.equal(tu('commaEllipsize(Ljava/lang/CharSequence;Landroid/text/TextPaint;FLjava/lang/String;Ljava/lang/String;Landroid/text/TextDirectionHeuristic;)Ljava/lang/CharSequence;',
+  ['abcdefghij', null, 16, 'more', null, null]), 'a\u2026');
+assert.equal(tu('commaEllipsize(Ljava/lang/CharSequence;Landroid/text/TextPaint;FLjava/lang/String;Ljava/lang/String;Landroid/text/TextDirectionHeuristic;)Ljava/lang/CharSequence;',
+  ['abcdefghij', null, 16, 'one', '2 more', null]), 'a\u2026, 2 more');
+
+assert.equal(tu('isPrintableAscii(C)Z', [65]), true);
+assert.equal(tu('isPrintableAscii(C)Z', [10]), false);
+assert.equal(tu('isPrintableAsciiOnly(Ljava/lang/CharSequence;)Z', ['Hello']), true);
+assert.equal(tu('isPrintableAsciiOnly(Ljava/lang/CharSequence;)Z', ['Hé']), false);
+assert.equal(tu('delimitedStringContains(Ljava/lang/String;CLjava/lang/String;)Z', ['a,b,c', 44, 'b']), true);
+assert.equal(tu('delimitedStringContains(Ljava/lang/String;CLjava/lang/String;)Z', ['a,b,c', 44, 'd']), false);
+
+const spans = vm.newArray('[Ljava/lang/Object;', 2, [
+  { $peer: { start: 0, end: 0 } },
+  { $peer: { start: 1, end: 3 } },
+]);
+const filteredSpans = tu('removeEmptySpans([Ljava/lang/Object;Landroid/text/Spanned;Ljava/lang/Class;)[Ljava/lang/Object;', [spans, null, null]);
+assert.equal(filteredSpans.$data.length, 1);
+
+const packed = tu('packRangeInLong(II)J', [5, 9]);
+assert.equal(tu('unpackRangeStartFromLong(J)I', [packed]), 5);
+assert.equal(tu('unpackRangeEndFromLong(J)I', [packed]), 9);
+
+assert.equal(tu('formatSelectedCount(I)Ljava/lang/CharSequence;', [3]), '3 selected');
+assert.equal(tu('formatSimple(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;',
+  ['a %s b %d', vm.newArray('[Ljava/lang/Object;', 2, ['x', 7])]), 'a x b 7');
+assert.equal(tu('hasStyleSpan(Landroid/text/Spanned;)Z', [{ $peer: { spans: [{ $descriptor: 'Landroid/text/style/StyleSpan;' }] } }]), true);
+assert.equal(tu('hasStyleSpan(Landroid/text/Spanned;)Z', [{ $peer: { spans: [] } }]), false);
+assert.equal(tu('trimNoCopySpans(Ljava/lang/CharSequence;)Ljava/lang/CharSequence;', ['  x  ']), 'x');
+
+const builder = { $peer: { parts: ['text'] } };
+tu('wrap(Ljava/lang/StringBuilder;Ljava/lang/String;Ljava/lang/String;)V', [builder, '[', ']']);
+assert.deepEqual(builder.$peer.parts, ['[', 'text', ']']);
+
+assert.equal(tu('trimToParcelableSize(Ljava/lang/CharSequence;)Ljava/lang/CharSequence;', ['x']), 'x');
+assert.equal(tu('trimToSize(Ljava/lang/CharSequence;I)Ljava/lang/CharSequence;', ['  abc  ', 2]), 'ab');
+assert.equal(tu('trimToSize(Ljava/lang/CharSequence;I)Ljava/lang/CharSequence;', [' a ', 10]), 'a');
+assert.equal(tu('trimToLengthWithEllipsis(Ljava/lang/CharSequence;I)Ljava/lang/CharSequence;', ['abcdef', 4]), 'abc\u2026');
+assert.equal(tu('trimToLengthWithEllipsis(Ljava/lang/CharSequence;I)Ljava/lang/CharSequence;', ['abc', 4]), 'abc');
+assert.equal(tu('withoutPrefix(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', ['pre-value', 'pre-']), 'value');
+assert.equal(tu('withoutPrefix(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', ['value', 'pre-']), 'value');
+}
+
 console.log('framework state OK');

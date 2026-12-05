@@ -22560,6 +22560,153 @@ function vmShowChild(self, index) {
         'getCapsMode(Ljava/lang/CharSequence;II)I': () => 0,
         'getLayoutDirectionFromLocale(Ljava/util/Locale;)I': () => 0,
         'makeSafeForPresentation(Ljava/lang/String;IFI)Ljava/lang/CharSequence;': (_self, [text]) => text ?? null,
+        'getEllipsisString(Landroid/text/TextUtils$TruncateAt;)Ljava/lang/String;': (_self, [where]) => {
+          const name = String(where?.$peer?.name ?? where?.name ?? where?.$descriptor ?? where ?? '');
+          return name.includes('MARQUEE') ? '' : '\u2026';
+        },
+        'nullIfEmpty(Ljava/lang/String;)Ljava/lang/String;': (_self, [text]) => {
+          if (text === null || text === undefined) return null;
+          const value = jsString(text);
+          return value === '' ? null : value;
+        },
+        'emptyIfNull(Ljava/lang/String;)Ljava/lang/String;': (_self, [text]) =>
+          (text === null || text === undefined ? '' : jsString(text)),
+        'firstNotEmpty(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;': (_self, [first, second]) => {
+          if (first !== null && first !== undefined) {
+            const a = jsString(first);
+            if (a !== '') return a;
+          }
+          return second;
+        },
+        'length(Ljava/lang/String;)I': (_self, [text]) => {
+          if (text === null || text === undefined) return 0;
+          const value = jsString(text);
+          return value === null || value === undefined ? 0 : value.length;
+        },
+        'safeIntern(Ljava/lang/String;)Ljava/lang/String;': (_self, [text]) =>
+          (text === null || text === undefined ? null : jsString(text)),
+        'toUpperCase(Ljava/util/Locale;Ljava/lang/CharSequence;Z)Ljava/lang/CharSequence;': (_self, [locale, text]) => {
+          const value = text === null || text === undefined ? '' : (jsString(text) ?? '');
+          const peer = locale?.$peer ?? locale ?? {};
+          const tag = peer.language ? `${peer.language}${peer.country ? `-${peer.country}` : ''}` : undefined;
+          try {
+            return tag ? value.toLocaleUpperCase(tag) : value.toUpperCase();
+          } catch (_) {
+            return value.toUpperCase();
+          }
+        },
+        'ellipsize(Ljava/lang/CharSequence;Landroid/text/TextPaint;FLandroid/text/TextUtils$TruncateAt;ZLandroid/text/TextUtils$EllipsizeCallback;Landroid/text/TextDirectionHeuristic;Ljava/lang/String;)Ljava/lang/CharSequence;': (_self, [text, _paint, avail, where, _preserve, callback, _dir, ellipsis], vm) => {
+          const source = jsString(text) ?? '';
+          const ellipsisText = ellipsis === null || ellipsis === undefined ? '\u2026' : (jsString(ellipsis) ?? '\u2026');
+          const result = textEllipsize(source, avail, ellipsisText);
+          if (result !== source && callback) {
+            const name = String(where?.$peer?.name ?? where?.name ?? where ?? '');
+            const removed = source.length - result.length + ellipsisText.length;
+            const start = name.includes('START') ? 0 : (name.includes('MIDDLE') ? Math.floor((source.length - removed) / 2) : result.length - ellipsisText.length);
+            const end = start + removed;
+            const from = Math.max(0, start);
+            const to = Math.min(source.length, end);
+            const callbackPeer = callback?.$peer ?? callback;
+            if (callbackPeer && typeof callbackPeer.ellipsized === 'function') {
+              callbackPeer.ellipsized(from, to);
+            } else {
+              try {
+                vm.invokeInterface(callback, 'ellipsized', '(II)V', [from, to]);
+              } catch (_) { /* 回调异常不影响排版 */ }
+            }
+          }
+          return result;
+        },
+        'commaEllipsize(Ljava/lang/CharSequence;Landroid/text/TextPaint;FLjava/lang/String;Ljava/lang/String;Landroid/text/TextDirectionHeuristic;)Ljava/lang/CharSequence;': (_self, [text, _paint, avail, oneMore, more]) => {
+          const source = jsString(text) ?? '';
+          const result = textEllipsize(source, avail, '\u2026');
+          if (result === source) return source;
+          const moreText = more === null || more === undefined ? null : jsString(more);
+          if (moreText) return `${result}, ${moreText}`;
+          return oneMore === null || oneMore === undefined || !jsString(oneMore) ? result : `${result}`;
+        },
+        'isPrintableAscii(C)Z': (_self, [ch]) => {
+          const code = typeof ch === 'number' ? ch : (jsString(ch) ?? '').charCodeAt(0);
+          return code >= 0x20 && code <= 0x7e;
+        },
+        'isPrintableAsciiOnly(Ljava/lang/CharSequence;)Z': (_self, [text]) => {
+          const value = jsString(text) ?? '';
+          for (const char of value) {
+            const code = char.codePointAt(0);
+            if (code < 0x20 || code > 0x7e) return false;
+          }
+          return true;
+        },
+        'delimitedStringContains(Ljava/lang/String;CLjava/lang/String;)Z': (_self, [haystack, delimiter, needle]) => {
+          const value = jsString(haystack) ?? '';
+          const target = jsString(needle) ?? '';
+          const sep = String.fromCharCode(toInt(delimiter));
+          return value.split(sep).includes(target);
+        },
+        'removeEmptySpans([Ljava/lang/Object;Landroid/text/Spanned;Ljava/lang/Class;)[Ljava/lang/Object;': (_self, [spans], vm) => {
+          const values = Array.from(spans?.$data ?? []).filter((span) => {
+            const peer = span?.$peer ?? span ?? {};
+            return Number(peer.start ?? 0) !== Number(peer.end ?? 0);
+          });
+          return vm.newArray('[Ljava/lang/Object;', values.length, values);
+        },
+        'packRangeInLong(II)J': (_self, [start, end]) =>
+          (BigInt.asIntN(64, BigInt(toInt(start))) << 32n) | BigInt(BigInt.asUintN(32, BigInt(toInt(end)))),
+        'unpackRangeStartFromLong(J)I': (_self, [packed]) =>
+          Number(BigInt.asIntN(64, BigInt(packed ?? 0)) >> 32n) | 0,
+        'unpackRangeEndFromLong(J)I': (_self, [packed]) =>
+          Number(BigInt.asUintN(64, BigInt(packed ?? 0)) & 0xffffffffn) | 0,
+        'formatSelectedCount(I)Ljava/lang/CharSequence;': (_self, [count]) => `${toInt(count)} selected`,
+        'formatSimple(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;': (_self, [format, args]) => {
+          const values = Array.from(args?.$data ?? []);
+          let index = 0;
+          return String(jsString(format) ?? '').replace(/%[sd]/g, (token) => {
+            const value = values[index++];
+            return token === '%d' ? String(toInt(value)) : String(jsString(value) ?? 'null');
+          });
+        },
+        'hasStyleSpan(Landroid/text/Spanned;)Z': (_self, [spanned]) => {
+          const peer = spanned?.$peer ?? spanned ?? {};
+          const spans = peer.spans ?? peer.spanList ?? [];
+          return Array.from(spans).some((span) => {
+            const descriptor = String(span?.$descriptor ?? span?.constructor?.$descriptor
+              ?? span?.$nativeClass ?? span?.spanClass ?? '');
+            return descriptor.includes('StyleSpan');
+          });
+        },
+        'trimNoCopySpans(Ljava/lang/CharSequence;)Ljava/lang/CharSequence;': (_self, [text]) =>
+          (text === null || text === undefined ? '' : (jsString(text) ?? '').trim()),
+        'wrap(Ljava/lang/StringBuilder;Ljava/lang/String;Ljava/lang/String;)V': (_self, [builder, prefix, suffix]) => {
+          const peer = builder?.$peer ?? builder ?? {};
+          if (!Array.isArray(peer.parts)) peer.parts = [];
+          const pre = jsString(prefix);
+          const post = jsString(suffix);
+          if (pre !== null && pre !== undefined) peer.parts.unshift(pre);
+          if (post !== null && post !== undefined) peer.parts.push(post);
+        },
+        'trimToParcelableSize(Ljava/lang/CharSequence;)Ljava/lang/CharSequence;': (_self, [text]) => {
+          const value = text === null || text === undefined ? '' : (jsString(text) ?? '');
+          const limit = 1024 * 1024;
+          return value.length <= limit ? value : value.slice(0, limit);
+        },
+        'trimToSize(Ljava/lang/CharSequence;I)Ljava/lang/CharSequence;': (_self, [text, size]) => {
+          const value = (text === null || text === undefined ? '' : (jsString(text) ?? '')).trim();
+          const limit = Math.max(0, toInt(size));
+          return value.length <= limit ? value : value.slice(0, limit);
+        },
+        'trimToLengthWithEllipsis(Ljava/lang/CharSequence;I)Ljava/lang/CharSequence;': (_self, [text, size]) => {
+          const value = text === null || text === undefined ? '' : (jsString(text) ?? '');
+          const limit = Math.max(0, toInt(size));
+          if (value.length <= limit) return value;
+          if (limit === 0) return '';
+          return `${value.slice(0, Math.max(0, limit - 1))}\u2026`;
+        },
+        'withoutPrefix(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;': (_self, [text, prefix]) => {
+          const value = jsString(text) ?? '';
+          const head = jsString(prefix);
+          if (head === null || head === undefined || head === '') return value;
+          return value.startsWith(head) ? value.slice(head.length) : value;
+        },
       },
     })
   );
