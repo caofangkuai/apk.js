@@ -6023,4 +6023,162 @@ assert.equal(cfg.locales, null);
   assert.equal(call(MCI, 'getCanonicalName()Ljava/lang/String;', fromList.$peer), 'c2.android.aac.decoder');
 }
 
+/* 75. GridView / View$AccessibilityDelegate / StreamConfigurationMap / PointerIcon / LocaleList / Paint */
+{
+  // GridView：间距、列宽与重力
+  const GV = 'Landroid/widget/GridView;';
+  const grid = new (defOf(GV).ctor)(vm, vm.allocateRawObject(GV));
+  call(GV, 'setGravity(I)V', grid, [0x11]);
+  assert.equal(call(GV, 'getGravity()I', grid), 0x11);
+  call(GV, 'setHorizontalSpacing(I)V', grid, [12]);
+  assert.equal(call(GV, 'getHorizontalSpacing()I', grid), 12);
+  assert.equal(call(GV, 'getRequestedHorizontalSpacing()I', grid), 12);
+  call(GV, 'setVerticalSpacing(I)V', grid, [7]);
+  assert.equal(call(GV, 'getVerticalSpacing()I', grid), 7);
+  call(GV, 'setColumnWidth(I)V', grid, [120]);
+  assert.equal(call(GV, 'getColumnWidth()I', grid), 120);
+  assert.equal(call(GV, 'getRequestedColumnWidth()I', grid), 120);
+
+  // View$AccessibilityDelegate：转发到 host 的内部实现
+  const AD = 'Landroid/view/View$AccessibilityDelegate;';
+  const a11yHostDef = new NativeClassDef('Lcom/example/A11yHost;', {
+    methods: {
+      'dispatchPopulateAccessibilityEventInternal(Landroid/view/accessibility/AccessibilityEvent;)Z': (self) => {
+        self.dispatched = (self.dispatched || 0) + 1;
+        return 1;
+      },
+      'onPopulateAccessibilityEventInternal(Landroid/view/accessibility/AccessibilityEvent;)V': (self) => {
+        self.populated = (self.populated || 0) + 1;
+      },
+      'onInitializeAccessibilityEventInternal(Landroid/view/accessibility/AccessibilityEvent;)V': (self) => {
+        self.initializedEvent = (self.initializedEvent || 0) + 1;
+      },
+      'onInitializeAccessibilityNodeInfoInternal(Landroid/view/accessibility/AccessibilityNodeInfo;)V': (self) => {
+        self.initializedNode = (self.initializedNode || 0) + 1;
+      },
+      'addExtraDataToAccessibilityNodeInfo(Landroid/view/accessibility/AccessibilityNodeInfo;Ljava/lang/String;Landroid/os/Bundle;)V': (self) => {
+        self.extra = (self.extra || 0) + 1;
+      },
+      'onRequestSendAccessibilityEventInternal(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z': (self) => {
+        self.requested = (self.requested || 0) + 1;
+        return 1;
+      },
+      'getAccessibilityNodeProvider()Landroid/view/accessibility/AccessibilityNodeProvider;': (self) => {
+        self.providerAsked = true;
+        return null;
+      },
+      'createAccessibilityNodeInfo()Landroid/view/accessibility/AccessibilityNodeInfo;': (self) => {
+        self.nodeCreated = true;
+        return null;
+      },
+    },
+  });
+  vm.registry.registerNative(a11yHostDef);
+  const a11yHost = vm.allocateRawObject('Lcom/example/A11yHost;');
+  const delegate = { $peer: {} };
+  const a11yEvent = { $peer: {} };
+  const a11yInfo = { $peer: {} };
+  assert.equal(call(AD, 'dispatchPopulateAccessibilityEvent(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z', delegate, [a11yHost, a11yEvent]), 1);
+  call(AD, 'onPopulateAccessibilityEvent(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)V', delegate, [a11yHost, a11yEvent]);
+  call(AD, 'onInitializeAccessibilityEvent(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)V', delegate, [a11yHost, a11yEvent]);
+  call(AD, 'onInitializeAccessibilityNodeInfo(Landroid/view/View;Landroid/view/accessibility/AccessibilityNodeInfo;)V', delegate, [a11yHost, a11yInfo]);
+  call(AD, 'addExtraDataToAccessibilityNodeInfo(Landroid/view/View;Landroid/view/accessibility/AccessibilityNodeInfo;Ljava/lang/String;Landroid/os/Bundle;)V',
+    delegate, [a11yHost, a11yInfo, 'key', null]);
+  assert.equal(call(AD, 'onRequestSendAccessibilityEvent(Landroid/view/ViewGroup;Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z',
+    delegate, [a11yHost, a11yHost, a11yEvent]), 1);
+  assert.equal(call(AD, 'getAccessibilityNodeProvider(Landroid/view/View;)Landroid/view/accessibility/AccessibilityNodeProvider;', delegate, [a11yHost]), null);
+  assert.equal(call(AD, 'createAccessibilityNodeInfo(Landroid/view/View;)Landroid/view/accessibility/AccessibilityNodeInfo;', delegate, [a11yHost]), null);
+  assert.equal(a11yHost.dispatched, 1);
+  assert.equal(a11yHost.populated, 1);
+  assert.equal(a11yHost.initializedEvent, 1);
+  assert.equal(a11yHost.initializedNode, 1);
+  assert.equal(a11yHost.extra, 1);
+  assert.equal(a11yHost.requested, 1);
+  assert.equal(a11yHost.providerAsked, true);
+  assert.equal(a11yHost.nodeCreated, true);
+
+  // StreamConfigurationMap：构造派生格式、尺寸支持与静态换算
+  const SCM = 'Landroid/hardware/camera2/params/StreamConfigurationMap;';
+  const scmCtorKeys = [...defOf(SCM).methods.keys()].filter((key) => key.startsWith('<init>'));
+  assert.equal(scmCtorKeys.length, 2);
+  const scm = {};
+  const outputConfigs = { $data: [{ $peer: { format: 35 } }, { $peer: { format: 256 } }] };
+  const inputConfigs = { $data: [{ $peer: { format: 32 } }] };
+  call(SCM, scmCtorKeys[0], scm,
+    [outputConfigs, null, null, inputConfigs, null, null, null, null, null, null, null, null, null, null, false]);
+  assert.deepEqual(scm.formats, [35, 256]);
+  assert.deepEqual(scm.inputFormats, [32]);
+  assert.equal(call(SCM, 'isOutputSupportedFor(Landroid/util/Size;I)Z', scm, [{ $peer: { width: 1920, height: 1080 } }, 35]), 1);
+  assert.equal(call(SCM, 'isOutputSupportedFor(Landroid/util/Size;I)Z', scm, [{ $peer: { width: 1920, height: 1080 } }, 34]), 0);
+  assert.equal(call(SCM, 'isOutputSupportedFor(Landroid/util/Size;I)Z', scm, [{ $peer: { width: 0, height: 0 } }, 35]), 0);
+  assert.equal(stat(SCM, 'imageFormatToPublic(I)I', [35]), 35);
+  assert.equal(stat(SCM, 'depthFormatToPublic(I)I', [0x101]), 0x101);
+  assert.deepEqual(stat(SCM, 'imageFormatToInternal([I)[I', [intArray([256, 35])]).$data, [33, 35]);
+  assert.equal(stat(SCM, 'compareSizes(IIII)I', [640, 480, 1280, 720]), -1);
+  assert.equal(stat(SCM, 'compareSizes(IIII)I', [1280, 720, 1280, 720]), 0);
+  assert.equal(stat(SCM, 'formatToString(I)Ljava/lang/String;', [0x101]), 'DEPTH16');
+  assert.equal(stat(SCM, 'formatToString(I)Ljava/lang/String;', [35]), 'YUV_420_888');
+
+  // PointerIcon：空图标、创建/加载、类型与 Parcel
+  const PI = 'Landroid/view/PointerIcon;';
+  const nullIcon = stat(PI, 'getNullIcon()Landroid/view/PointerIcon;');
+  assert.equal(call(PI, 'getType()I', nullIcon), 0);
+  stat(PI, 'setUseLargeIcons(Z)V', [true]);
+  assert.equal(vm.$useLargePointerIcons, true);
+  const created = stat(PI, 'create(Landroid/graphics/Bitmap;FF)Landroid/view/PointerIcon;',
+    [{ $peer: { image: { width: 2, height: 2 } } }, 1.5, 2.5]);
+  assert.equal(call(PI, 'getType()I', created), -1);
+  assert.equal(created.hotSpotX, 1.5);
+  assert.equal(created.hotSpotY, 2.5);
+  const loaded = stat(PI, 'load(Landroid/content/res/Resources;I)Landroid/view/PointerIcon;', [{ $peer: {} }, 0x7f010001]);
+  assert.equal(loaded.resourceId, 0x7f010001);
+  const iconPeer = { type: 1002, hotSpotX: 3, hotSpotY: 4, resourceId: 0 };
+  assert.equal(call(PI, 'describeContents()I', iconPeer), 0);
+  const iconParcel = { $peer: { written: [] } };
+  call(PI, 'writeToParcel(Landroid/os/Parcel;I)V', iconPeer, [iconParcel, 0]);
+  assert.equal(iconParcel.$peer.pointerIcon.type, 1002);
+  assert.equal(iconParcel.$peer.pointerIcon.hotSpotY, 4);
+  assert.equal(call(PI, 'load(Landroid/content/Context;)Landroid/view/PointerIcon;', iconPeer), iconPeer);
+
+  // LocaleList：首匹配、英语兜底、伪语言与按用户设置默认
+  const LL = 'Landroid/os/LocaleList;';
+  const localeList = stat(LL, 'forLanguageTags(Ljava/lang/String;)Landroid/os/LocaleList;', ['en-US,fr-FR']);
+  const tags = (values) => vm.newArray('[Ljava/lang/String;', values.length, values);
+  assert.equal(call(LL, 'getFirstMatchIndex([Ljava/lang/String;)I', localeList.$peer, [tags(['fr'])]), 1);
+  assert.equal(call(LL, 'getFirstMatchIndex([Ljava/lang/String;)I', localeList.$peer, [tags(['ja'])]), -1);
+  const primaryLocale = { $peer: { language: 'de', country: 'DE' } };
+  const combined = {};
+  call(LL, '<init>(Ljava/util/Locale;Landroid/os/LocaleList;)V', combined, [primaryLocale, localeList]);
+  assert.equal(combined.locales[0], primaryLocale);
+  assert.equal(combined.locales.length, 3);
+  assert.equal(call(LL, 'getFirstMatchWithEnglishSupported([Ljava/lang/String;)Ljava/util/Locale;', combined, [tags(['ja'])]), combined.locales[1]);
+  assert.equal(call(LL, 'getFirstMatchIndexWithEnglishSupported([Ljava/lang/String;)I', combined, [tags(['ja'])]), 1);
+  assert.equal(call(LL, 'getFirstMatchIndexWithEnglishSupported(Ljava/util/Collection;)I', combined, [{ $peer: { items: ['ja'] } }]), 1);
+  assert.equal(stat(LL, 'isPseudoLocale(Ljava/util/Locale;)Z', [{ $peer: { language: 'en', country: 'XA' } }]), 1);
+  assert.equal(stat(LL, 'isPseudoLocalesOnly([Ljava/lang/String;)Z', [tags(['en-XA', 'ar-XB'])]), 1);
+  assert.equal(stat(LL, 'isPseudoLocalesOnly([Ljava/lang/String;)Z', [tags(['en-XA', 'fr-FR'])]), 0);
+  stat(LL, 'setDefault(Landroid/os/LocaleList;I)V', [localeList, 10]);
+
+  // Paint：兼容缩放、原生句柄、双向标志、Rasterizer、阴影层与文本游标
+  const PT = 'Landroid/graphics/Paint;';
+  const paint = new (defOf(PT).ctor)(vm, vm.allocateRawObject(PT));
+  vm.$paintNativeIds = 0;
+  call(PT, 'setCompatibilityScaling(F)V', paint, [2.5]);
+  assert.equal(paint.$compatibilityScaling, 2.5);
+  assert.equal(call(PT, 'getNativeInstance()J', paint), 1n);
+  assert.equal(call(PT, 'getNativeInstance()J', paint), 1n);
+  assert.equal(call(PT, 'getBidiFlags()I', {}), 2);
+  call(PT, 'setBidiFlags(I)V', paint, [3]);
+  assert.equal(call(PT, 'getBidiFlags()I', paint), 3);
+  const rasterizer = { $peer: {} };
+  assert.equal(call(PT, 'setRasterizer(Landroid/graphics/Rasterizer;)Landroid/graphics/Rasterizer;', paint, [rasterizer]), null);
+  assert.equal(call(PT, 'getRasterizer()Landroid/graphics/Rasterizer;', paint), rasterizer);
+  assert.equal(call(PT, 'setRasterizer(Landroid/graphics/Rasterizer;)Landroid/graphics/Rasterizer;', paint, [null]), rasterizer);
+  assert.equal(call(PT, 'hasShadowLayer()Z', paint), 0);
+  paint.paint.shadowLayer = { color: 0xff000000 };
+  assert.equal(call(PT, 'hasShadowLayer()Z', paint), 1);
+  assert.equal(call(PT, 'getTextRunCursor(Ljava/lang/String;IIZII)I', paint, ['ab😀cd', 0, 6, false, 3, 0]), 4);
+  assert.equal(call(PT, 'getTextRunCursor(Ljava/lang/String;IIZII)I', paint, ['ab😀cd', 0, 6, false, 3, 2]), 2);
+}
+
 console.log('framework state OK');

@@ -403,6 +403,7 @@ function rangeIntersect(vm, aLower, aUpper, bLower, bUpper) {
 }
 
 let defaultLocaleList = null;
+let defaultLocaleListByUser = new Map();
 
 function localeListObject(vm, locales) {
   const object = vm.allocateRawObject('Landroid/os/LocaleList;');
@@ -425,6 +426,27 @@ function localeFromTag(vm, tag) {
   const object = vm.allocateRawObject('Ljava/util/Locale;');
   object.$peer = { language: (language || 'en').toLowerCase(), country: (country || '').toUpperCase() };
   return object;
+}
+
+/** 返回 locales 中第一个匹配 supportedTags 的下标，匹配规则与 LocaleList 一致。 */
+function firstLocaleMatchIndex(locales, supportedTags) {
+  const supported = (supportedTags || []).map((tag) => String(tag).toLowerCase());
+  for (let i = 0; i < (locales || []).length; i++) {
+    const identity = localeTagOf(locales[i]).toLowerCase();
+    if (!identity) continue;
+    for (const tag of supported) {
+      if (identity === tag || identity.startsWith(`${tag}-`) || identity.startsWith(`${tag}_`)) return i;
+    }
+  }
+  return -1;
+}
+
+/** 返回 locales 中第一个英语区域的下标。 */
+function firstEnglishLocaleIndex(locales) {
+  return (locales || []).findIndex((locale) => {
+    const peer = locale?.$peer || locale || {};
+    return String(peer.language ?? locale?.$fields?.language ?? '').toLowerCase() === 'en';
+  });
 }
 
 const WINDOW_INSET_TYPE_GESTURES = 1 << 4;
@@ -2750,6 +2772,28 @@ function cameraSizeArray(vm) {
   const array = vm.newArray('[Landroid/util/Size;', sizes.length, null);
   sizes.forEach(([w, h], index) => { array.$data[index] = cameraSize(vm, w, h); });
   return array;
+}
+
+/** 从 StreamConfiguration 数组提取去重的输出/输入格式。 */
+function streamConfigurationFormats(configurations) {
+  const formats = [];
+  for (const entry of configurations?.$data ?? []) {
+    const format = entry?.$peer?.format ?? entry?.format;
+    if (typeof format === 'number' && !formats.includes(format)) formats.push(format);
+  }
+  return formats;
+}
+
+/** 按 AOSP 构造参数顺序保存流配置数组，并派生可用格式列表。 */
+function applyStreamConfigurations(self, args) {
+  self.outputConfigurations = args[0] ?? null;
+  self.inputConfigurations = args[3] ?? null;
+  self.depthOutputConfigurations = args[6] ?? null;
+  self.depthInputConfigurations = args[9] ?? null;
+  self.highSpeedVideoConfigurations = args[12] ?? null;
+  self.reprocessFormatsMap = args[13] ?? null;
+  self.formats = streamConfigurationFormats(self.outputConfigurations);
+  self.inputFormats = streamConfigurationFormats(self.inputConfigurations);
 }
 
 function cameraStringList(vm, values) {
@@ -17007,8 +17051,28 @@ function vmShowChild(self, index) {
         '<init>(Landroid/content/Context;Landroid/util/AttributeSet;I)V': () => undefined,
         'setNumColumns(I)V': (self, [columns]) => { self.numColumns = columns | 0; if (self.view) self.view.numColumns = columns | 0; self.view?.requestLayout?.(); },
         'getNumColumns()I': (self) => self.numColumns | 0,
-        'setHorizontalSpacing(I)V': (self, [value]) => { self.horizontalSpacing = value | 0; },
-        'setVerticalSpacing(I)V': (self, [value]) => { self.verticalSpacing = value | 0; },
+        'setGravity(I)V': (self, [value]) => { self.gravity = toInt(value); self.view?.requestLayout?.(); },
+        'getGravity()I': (self) => (self.gravity === undefined ? 48 : toInt(self.gravity)),
+        'setHorizontalSpacing(I)V': (self, [value]) => {
+          self.requestedHorizontalSpacing = toInt(value);
+          self.horizontalSpacing = toInt(value);
+          self.view?.requestLayout?.();
+        },
+        'getHorizontalSpacing()I': (self) => toInt(self.horizontalSpacing ?? 0),
+        'getRequestedHorizontalSpacing()I': (self) => toInt(self.requestedHorizontalSpacing ?? self.horizontalSpacing ?? 0),
+        'setVerticalSpacing(I)V': (self, [value]) => {
+          self.requestedVerticalSpacing = toInt(value);
+          self.verticalSpacing = toInt(value);
+          self.view?.requestLayout?.();
+        },
+        'getVerticalSpacing()I': (self) => toInt(self.verticalSpacing ?? 0),
+        'setColumnWidth(I)V': (self, [value]) => {
+          self.requestedColumnWidth = toInt(value);
+          self.columnWidth = toInt(value);
+          self.view?.requestLayout?.();
+        },
+        'getColumnWidth()I': (self) => toInt(self.columnWidth ?? 0),
+        'getRequestedColumnWidth()I': (self) => toInt(self.requestedColumnWidth ?? self.columnWidth ?? 0),
         'setStretchMode(I)V': (self, [value]) => { self.stretchMode = value | 0; },
         'getStretchMode()I': (self) => self.stretchMode | 0,
       },
@@ -18968,6 +19032,34 @@ function vmShowChild(self, index) {
       super: 'Ljava/lang/Object;',
       methods: {
         '<init>()V': () => undefined,
+        'dispatchPopulateAccessibilityEvent(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z': (_self, [host, event], vm) => (
+          host ? vm.invokeByName('dispatchPopulateAccessibilityEventInternal', '(Landroid/view/accessibility/AccessibilityEvent;)Z', host, [event]) : false
+        ),
+        'onPopulateAccessibilityEvent(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)V': (_self, [host, event], vm) => {
+          if (host) vm.invokeByName('onPopulateAccessibilityEventInternal', '(Landroid/view/accessibility/AccessibilityEvent;)V', host, [event]);
+        },
+        'onInitializeAccessibilityEvent(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)V': (_self, [host, event], vm) => {
+          if (host) vm.invokeByName('onInitializeAccessibilityEventInternal', '(Landroid/view/accessibility/AccessibilityEvent;)V', host, [event]);
+        },
+        'onInitializeAccessibilityNodeInfo(Landroid/view/View;Landroid/view/accessibility/AccessibilityNodeInfo;)V': (_self, [host, info], vm) => {
+          if (host) vm.invokeByName('onInitializeAccessibilityNodeInfoInternal', '(Landroid/view/accessibility/AccessibilityNodeInfo;)V', host, [info]);
+        },
+        'addExtraDataToAccessibilityNodeInfo(Landroid/view/View;Landroid/view/accessibility/AccessibilityNodeInfo;Ljava/lang/String;Landroid/os/Bundle;)V': (_self, [host, info, extraDataKey, arguments_], vm) => {
+          if (host) {
+            vm.invokeByName('addExtraDataToAccessibilityNodeInfo',
+              '(Landroid/view/accessibility/AccessibilityNodeInfo;Ljava/lang/String;Landroid/os/Bundle;)V',
+              host, [info, extraDataKey, arguments_]);
+          }
+        },
+        'onRequestSendAccessibilityEvent(Landroid/view/ViewGroup;Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z': (_self, [host, child, event], vm) => (
+          host ? vm.invokeByName('onRequestSendAccessibilityEventInternal', '(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z', host, [child, event]) : false
+        ),
+        'getAccessibilityNodeProvider(Landroid/view/View;)Landroid/view/accessibility/AccessibilityNodeProvider;': (_self, [host], vm) => (
+          host ? vm.invokeByName('getAccessibilityNodeProvider', '()Landroid/view/accessibility/AccessibilityNodeProvider;', host, []) : null
+        ),
+        'createAccessibilityNodeInfo(Landroid/view/View;)Landroid/view/accessibility/AccessibilityNodeInfo;': (_self, [host], vm) => (
+          host ? vm.invokeByName('createAccessibilityNodeInfo', '()Landroid/view/accessibility/AccessibilityNodeInfo;', host, []) : null
+        ),
         'sendAccessibilityEvent(Landroid/view/View;I)V': () => undefined,
         'sendAccessibilityEventUnchecked(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)V': () => undefined,
         'performAccessibilityAction(Landroid/view/View;ILandroid/os/Bundle;)Z': () => false,
@@ -20765,6 +20857,19 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
     nativeDef('Landroid/hardware/camera2/params/StreamConfigurationMap;', {
       super: 'Ljava/lang/Object;',
       methods: {
+        '<init>([Landroid/hardware/camera2/params/StreamConfiguration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfiguration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfiguration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfiguration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/HighSpeedVideoConfiguration;Landroid/hardware/camera2/params/ReprocessFormatsMap;Z)V':
+          (self, args) => applyStreamConfigurations(self, args),
+        '<init>([Landroid/hardware/camera2/params/StreamConfiguration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfiguration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfiguration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfiguration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/StreamConfigurationDuration;[Landroid/hardware/camera2/params/HighSpeedVideoConfiguration;Landroid/hardware/camera2/params/ReprocessFormatsMap;ZZ)V':
+          (self, args) => {
+            applyStreamConfigurations(self, args);
+            self.extraFlags = [!!args[14], !!args[15]];
+          },
+        'isOutputSupportedFor(Landroid/util/Size;I)Z': (self, [size, format]) => {
+          const peer = size?.$peer ?? size;
+          if (!peer || !(Number(peer.width) > 0) || !(Number(peer.height) > 0)) return 0;
+          if (Array.isArray(self.formats) && self.formats.length && !self.formats.includes(toInt(format))) return 0;
+          return 1;
+        },
         'getOutputSizes(I)[Landroid/util/Size;': (_self, _args, vm) => cameraSizeArray(vm),
         'getOutputSizes(Ljava/lang/Class;)[Landroid/util/Size;': (_self, _args, vm) => cameraSizeArray(vm),
         'getOutputFormats()[I': (_self, _args, vm) => {
@@ -20804,6 +20909,27 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
       },
       staticMethods: {
         'isOutputSupportedFor(Ljava/lang/Class;)Z': () => true,
+        'imageFormatToPublic(I)I': (_self, [format]) => toInt(format),
+        'depthFormatToPublic(I)I': (_self, [format]) => toInt(format),
+        'imageFormatToInternal([I)[I': (_self, [formats], vm) => {
+          const source = formats?.$data ?? formats ?? [];
+          const values = Array.from(source, (value) => (toInt(value) === 256 ? 0x21 : toInt(value)));
+          return vm.newArray('[I', values.length, values);
+        },
+        'compareSizes(IIII)I': (_self, [width1, height1, width2, height2]) => {
+          const area1 = Number(width1) * Number(height1);
+          const area2 = Number(width2) * Number(height2);
+          return area1 < area2 ? -1 : area1 > area2 ? 1 : 0;
+        },
+        'formatToString(I)Ljava/lang/String;': (_self, [format]) => {
+          const names = {
+            35: 'YUV_420_888', 256: 'JPEG', 34: 'PRIVATE', 842094169: 'YV12',
+            32: 'RAW_SENSOR', 33: 'BLOB', 0x101: 'DEPTH16', 0x100: 'DEPTH_POINT_CLOUD',
+            37: 'RAW10', 38: 'RAW12', 39: 'RAW_PRIVATE', 40: 'YUV_422_888',
+          };
+          const value = toInt(format);
+          return names[value] ?? String(value);
+        },
       },
     })
   );
@@ -20811,13 +20937,55 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
   defs.push(
     nativeDef('Landroid/view/PointerIcon;', {
       super: 'Ljava/lang/Object;',
+      ctor: class PointerIconPeer {
+        constructor(vm, object) {
+          this.vm = vm;
+          this.object = object;
+          this.type = 1000;
+          this.bitmap = null;
+          this.hotSpotX = 0;
+          this.hotSpotY = 0;
+          this.resourceId = 0;
+        }
+      },
       staticFields: new Map([
         ['TYPE_DEFAULT:I', 1000], ['TYPE_HAND:I', 1002], ['TYPE_ARROW:I', 1000],
         ['TYPE_TEXT:I', 1008], ['TYPE_CROSSHAIR:I', 1001],
       ]),
+      methods: {
+        'getType()I': (self) => toInt(self.type ?? 0),
+        'describeContents()I': () => 0,
+        'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel]) => {
+          const peer = parcel?.$peer ?? parcel;
+          if (!peer) return;
+          const value = {
+            type: toInt(self.type ?? 0),
+            hotSpotX: Number(self.hotSpotX) || 0,
+            hotSpotY: Number(self.hotSpotY) || 0,
+            resourceId: toInt(self.resourceId ?? 0),
+          };
+          peer.pointerIcon = value;
+          if (Array.isArray(peer.written)) peer.written.push({ kind: 'PointerIcon', value });
+        },
+        'load(Landroid/content/Context;)Landroid/view/PointerIcon;': (self) => self,
+      },
       staticMethods: {
         'getSystemIcon(Landroid/content/Context;I)Landroid/view/PointerIcon;': (_self, [type]) => ({ $descriptor: 'Landroid/view/PointerIcon;', type: type | 0 }),
         'getDefaultIcon(Landroid/content/Context;)Landroid/view/PointerIcon;': () => ({ $descriptor: 'Landroid/view/PointerIcon;', type: 1000 }),
+        'getNullIcon()Landroid/view/PointerIcon;': () => ({ $descriptor: 'Landroid/view/PointerIcon;', type: 0 }),
+        'setUseLargeIcons(Z)V': (_self, [value], vm) => { if (vm) vm.$useLargePointerIcons = !!value; },
+        'create(Landroid/graphics/Bitmap;FF)Landroid/view/PointerIcon;': (_self, [bitmap, hotSpotX, hotSpotY]) => ({
+          $descriptor: 'Landroid/view/PointerIcon;',
+          type: -1,
+          bitmap: bitmap?.$peer?.image ?? bitmap?.image ?? null,
+          hotSpotX: Number(hotSpotX) || 0,
+          hotSpotY: Number(hotSpotY) || 0,
+        }),
+        'load(Landroid/content/res/Resources;I)Landroid/view/PointerIcon;': (_self, [_resources, resId]) => ({
+          $descriptor: 'Landroid/view/PointerIcon;',
+          type: -1,
+          resourceId: toInt(resId),
+        }),
       },
     })
   );
@@ -21298,6 +21466,24 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           defaultLocaleList ?? localeListObject(vm, [makeDefaultLocaleObject(vm)])
         ),
         'setDefault(Landroid/os/LocaleList;)V': (_self, [list]) => { defaultLocaleList = list ?? null; },
+        'setDefault(Landroid/os/LocaleList;I)V': (_self, [list, userId]) => {
+          const id = toInt(userId);
+          defaultLocaleListByUser.set(id, list ?? null);
+          if (id === 0 || id < 0) defaultLocaleList = list ?? null;
+        },
+        'isPseudoLocale(Ljava/util/Locale;)Z': (_self, [locale]) => {
+          const tag = localeTagOf(locale).toLowerCase();
+          return (tag === 'en-xa' || tag === 'ar-xb') ? 1 : 0;
+        },
+        'isPseudoLocalesOnly([Ljava/lang/String;)Z': (_self, [tags]) => {
+          const values = tags?.$data ?? tags ?? [];
+          for (const tag of values) {
+            const text = String(jsString(tag) ?? '').toLowerCase();
+            if (!text) continue;
+            if (text !== 'en-xa' && text !== 'ar-xb') return 0;
+          }
+          return 1;
+        },
         'isPseudoLocale(Landroid/icu/util/ULocale;)Z': (_self, [locale]) => {
           const tag = localeTagOf(locale).toLowerCase();
           return (tag === 'en-xa' || tag === 'ar-xb') ? 1 : 0;
@@ -21315,6 +21501,29 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           const list = Array.isArray(locales) ? [...locales] : [];
           if (primary && !list.includes(primary)) list.unshift(primary);
           self.locales = list;
+        },
+        '<init>(Ljava/util/Locale;Landroid/os/LocaleList;)V': (self, [primary, rest]) => {
+          const list = [...(rest?.$peer?.locales ?? [])];
+          if (primary) list.unshift(primary);
+          self.locales = list;
+        },
+        'getFirstMatchIndex([Ljava/lang/String;)I': (self, [tags]) => (
+          firstLocaleMatchIndex(self.locales, tags?.$data ?? tags ?? [])
+        ),
+        'getFirstMatchIndexWithEnglishSupported([Ljava/lang/String;)I': (self, [tags]) => {
+          const index = firstLocaleMatchIndex(self.locales, tags?.$data ?? tags ?? []);
+          return index >= 0 ? index : firstEnglishLocaleIndex(self.locales);
+        },
+        'getFirstMatchIndexWithEnglishSupported(Ljava/util/Collection;)I': (self, [collection]) => {
+          const peer = collection?.$peer ?? collection ?? {};
+          const values = peer.items ?? peer.list ?? peer.setItems ?? [];
+          const index = firstLocaleMatchIndex(self.locales, values);
+          return index >= 0 ? index : firstEnglishLocaleIndex(self.locales);
+        },
+        'getFirstMatchWithEnglishSupported([Ljava/lang/String;)Ljava/util/Locale;': (self, [tags], vm) => {
+          let index = firstLocaleMatchIndex(self.locales, tags?.$data ?? tags ?? []);
+          if (index < 0) index = firstEnglishLocaleIndex(self.locales);
+          return index >= 0 ? (self.locales || [])[index] : null;
         },
         'isEmpty()Z': (self) => ((self.locales || []).length === 0 ? 1 : 0),
         'size()I': (self) => (self.locales ? self.locales.length : 1),
@@ -21541,6 +21750,38 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         'getTextScaleX()F': (self) => Number(self.paint?.textScaleX) || 1,
 
         // —— 标志 / 度量 ——
+        'setCompatibilityScaling(F)V': (self, [scale]) => { self.$compatibilityScaling = Number(scale) || 0; },
+        'getNativeInstance()J': (self, _args, vm) => {
+          if (self.$nativeInstance === undefined) {
+            vm.$paintNativeIds = (vm.$paintNativeIds || 0) + 1;
+            self.$nativeInstance = BigInt(vm.$paintNativeIds);
+          }
+          return self.$nativeInstance;
+        },
+        'getBidiFlags()I': (self) => toInt(self.$bidiFlags ?? 2),
+        'setBidiFlags(I)V': (self, [flags]) => { self.$bidiFlags = toInt(flags); },
+        'getRasterizer()Landroid/graphics/Rasterizer;': (self) => self.paint?.rasterizer ?? null,
+        'setRasterizer(Landroid/graphics/Rasterizer;)Landroid/graphics/Rasterizer;': (self, [rasterizer]) => {
+          const previous = self.paint?.rasterizer ?? null;
+          if (self.paint) self.paint.rasterizer = rasterizer ?? null;
+          return previous;
+        },
+        'hasShadowLayer()Z': (self) => (self.paint?.shadowLayer ? 1 : 0),
+        'getTextRunCursor(Ljava/lang/String;IIZII)I': (_self, [text, contextStart, contextEnd, _isRtl, offset, cursorOpt]) => {
+          const value = String(jsString(text) ?? '');
+          const length = value.length;
+          const start = Math.max(0, Math.min(toInt(contextStart), length));
+          const end = Math.max(start, Math.min(toInt(contextEnd), length));
+          let cursor = Math.max(start, Math.min(toInt(offset), end));
+          const option = toInt(cursorOpt);
+          if (option === 1) cursor = Math.min(end, cursor + 1);
+          else if (option === 2) cursor = Math.max(start, cursor - 1);
+          if (cursor > start && cursor < end) {
+            const code = value.charCodeAt(cursor - 1);
+            if (code >= 0xd800 && code <= 0xdbff) cursor = Math.min(end, cursor + 1);
+          }
+          return cursor;
+        },
         'getFlags()I': (self) => toInt(self.$flags ?? 0),
         'setFlags(I)V': (self, [flags]) => { self.$flags = toInt(flags); },
         'getHinting()I': (self) => toInt(self.$hinting ?? 0),
