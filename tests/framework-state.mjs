@@ -4831,4 +4831,127 @@ assert.equal(cfg.locales, null);
   assert.deepEqual(built.amplitudes, [0, 128]);
 }
 
+/* 64. Camera / MediaStore / OverScroller：相机状态、媒体扫描与过滚动 */
+{
+  const CAM = 'Landroid/hardware/Camera;';
+  const camera = stat(CAM, 'open(I)Landroid/hardware/Camera;', [0]);
+  const cpeer = camera.$peer;
+  const cc = (key, args = []) => call(CAM, key, cpeer, args);
+  cc('startPreview()V');
+  assert.equal(cc('previewEnabled()Z'), 1);
+  cc('stopPreview()V');
+  assert.equal(cc('previewEnabled()Z'), 0);
+  const surface = { $descriptor: 'Landroid/view/Surface;' };
+  cc('setPreviewSurface(Landroid/view/Surface;)V', [surface]);
+  assert.equal(cpeer.previewSurface, surface);
+  const buffer = vm.newArray('[B', 3, [1, 2, 3]);
+  cc('addRawImageCallbackBuffer([B)V', [buffer]);
+  assert.equal(cpeer.rawImageBuffers.length, 1);
+  const allocation = cc('createPreviewAllocation(Landroid/renderscript/RenderScript;I)Landroid/renderscript/Allocation;', [null, 256]);
+  assert.equal(allocation.$peer.usage, 256);
+  assert.equal(allocation.$peer.byteCount, 1920 * 1080 * 4);
+  cc('setPreviewCallbackAllocation(Landroid/renderscript/Allocation;)V', [allocation]);
+  assert.equal(cpeer.previewCallbackAllocation, allocation);
+  assert.equal(cc('disableShutterSound()Z'), true);
+  assert.equal(cpeer.shutterSoundDisabled, true);
+  const detailed = { $descriptor: 'Landroid/hardware/Camera$ErrorCallback;' };
+  cc('setDetailedErrorCallback(Landroid/hardware/Camera$ErrorCallback;)V', [detailed]);
+  assert.equal(cpeer.detailedErrorCallback, detailed);
+  cc('setAudioRestriction(I)V', [2]);
+  assert.equal(cc('getAudioRestriction()I'), 2);
+
+  const legacy = stat(CAM, 'openLegacy(II)Landroid/hardware/Camera;', [1, 256]);
+  assert.equal(legacy.$peer.legacy, true);
+  assert.equal(legacy.$peer.halVersion, 256);
+  const uninitialized = stat(CAM, 'openUninitialized()Landroid/hardware/Camera;');
+  assert.equal(uninitialized.$peer.connected, false);
+  assert.equal(uninitialized.$peer.id, -1);
+  assert.equal(stat(CAM, 'checkInitErrors(I)Z', [0]), 0);
+  assert.equal(stat(CAM, 'checkInitErrors(I)Z', [1]), 1);
+  const empty = stat(CAM, 'getEmptyParameters()Landroid/hardware/Camera$Parameters;');
+  assert.equal(empty.$peer.values, undefined);
+  const source = stat(CAM, 'getEmptyParameters()Landroid/hardware/Camera$Parameters;');
+  source.$peer.values = new Map([['zoom', '5']]);
+  const copied = stat(CAM, 'getParametersCopy(Landroid/hardware/Camera$Parameters;)Landroid/hardware/Camera$Parameters;', [source]);
+  assert.equal(copied.$peer.values.get('zoom'), '5');
+  copied.$peer.values.set('zoom', '9');
+  assert.equal(source.$peer.values.get('zoom'), '5');
+
+  // MediaStore
+  const MS = 'Landroid/provider/MediaStore;';
+  const builder = vm.allocateRawObject('Landroid/net/Uri$Builder;');
+  builder.$peer = { $query: 'foo=1' };
+  const pendingBuilder = stat(MS, 'setIncludePending(Landroid/net/Uri$Builder;)Landroid/net/Uri$Builder;', [builder]);
+  assert.equal(pendingBuilder, builder);
+  assert.equal(builder.$peer.$query, 'foo=1&include-pending=true');
+  assert.equal(stat(MS, 'getIncludePending(Landroid/net/Uri;)Z',
+    [{ $peer: { $query: 'include-pending=true' } }]), 1);
+  assert.equal(stat(MS, 'getIncludePending(Landroid/net/Uri;)Z', [{ $peer: { $query: 'foo=1' } }]), 0);
+  const legacyUri = stat(MS, 'rewriteToLegacy(Landroid/net/Uri;)Landroid/net/Uri;',
+    [{ $peer: { $scheme: 'content', $authority: 'media', $path: '/external/images/media/5' } }]);
+  assert.equal(legacyUri.$peer.$value, 'file:///storage/emulated/0/images/media/5');
+  assert.equal(stat(MS, 'rewriteToLegacy(Landroid/net/Uri;)Landroid/net/Uri;',
+    [{ $peer: { $scheme: 'content', $authority: 'media', $path: '/internal/images/media/5' } }]), null);
+
+  stat(MS, 'startLegacyMigration(Landroid/content/ContentResolver;Ljava/lang/String;)V', [null, 'external_primary']);
+  assert.equal(vm.__mediaStoreMigrations.get('external_primary').state, 'started');
+  stat(MS, 'finishLegacyMigration(Landroid/content/ContentResolver;Ljava/lang/String;)V', [null, 'external_primary']);
+  assert.equal(vm.__mediaStoreMigrations.get('external_primary').state, 'finished');
+  assert.equal(stat(MS, 'getVolumeName(Ljava/io/File;)Ljava/lang/String;', [vm.makeFile('/storage/emulated/0/DCIM')]), 'external_primary');
+  assert.equal(stat(MS, 'getVolumeName(Ljava/io/File;)Ljava/lang/String;', [vm.makeFile('/storage/1A2B-3C4D/x')]), '1A2B-3C4D');
+  assert.equal(stat(MS, 'getVolumeName(Ljava/io/File;)Ljava/lang/String;', [vm.makeFile('/data/local/tmp')]), null);
+  assert.equal(stat(MS, 'checkArgumentVolumeName(Ljava/lang/String;)Ljava/lang/String;', ['external_primary']), 'external_primary');
+  assert.throws(() => stat(MS, 'checkArgumentVolumeName(Ljava/lang/String;)Ljava/lang/String;', ['../evil']));
+  assert.equal(stat(MS, 'getGeneration(Landroid/content/ContentResolver;Ljava/lang/String;)J', [null, 'external_primary']), 1n);
+  vm.__mediaStoreGenerations.set('external_primary', 7n);
+  assert.equal(stat(MS, 'getGeneration(Landroid/content/ContentResolver;Ljava/lang/String;)J', [null, 'external_primary']), 7n);
+  stat(MS, 'resolvePlaylistMembers(Landroid/content/ContentResolver;Landroid/net/Uri;)V',
+    [null, { $peer: { $value: 'content://media/external/playlists/1' } }]);
+  assert.deepEqual(vm.__mediaStorePlaylistResolves, ['content://media/external/playlists/1']);
+  stat(MS, 'runIdleMaintenance(Landroid/content/ContentResolver;)V', [null]);
+  assert.ok(vm.__mediaStoreIdleMaintenanceAt > 0);
+  stat(MS, 'waitForIdle(Landroid/content/ContentResolver;)V', [null]);
+  assert.ok(vm.__mediaStoreWaitForIdleAt > 0);
+  const scanned = stat(MS, 'scanFile(Landroid/content/ContentResolver;Ljava/io/File;)Landroid/net/Uri;',
+    [null, vm.makeFile('/storage/emulated/0/DCIM/a.jpg')]);
+  assert.equal(scanned.$peer.$value, 'content://media/external/images/media/1');
+  stat(MS, 'scanVolume(Landroid/content/ContentResolver;Ljava/lang/String;)V', [null, 'external_primary']);
+  assert.equal(vm.__mediaStoreVolumeScans.length, 1);
+  assert.equal(vm.__mediaStoreVolumeScans[0].volume, 'external_primary');
+  assert.ok(vm.__mediaStoreVolumeScans[0].scannedAt > 0);
+
+  // OverScroller
+  const OS = 'Landroid/widget/OverScroller;';
+  const scroller = vm.allocateRawObject(OS);
+  const sc = (key, args = []) => call(OS, key, scroller, args);
+  sc('<init>(Landroid/content/Context;Landroid/view/animation/Interpolator;FF)V', [null, null, true, 0.015]);
+  assert.equal(scroller.scrollerFlywheel, true);
+  assert.equal(scroller.scrollerFriction, 0.015);
+  sc('startScroll(IIIII)V', [0, 0, 100, 0, 1000]);
+  assert.equal(sc('getDuration()I'), 1000);
+  assert.ok(sc('getCurrVelocity()F') > 0);
+  sc('setFinalX(I)V', [50]);
+  assert.equal(sc('getFinalX()I'), 50);
+  sc('setFinalY(I)V', [40]);
+  assert.equal(sc('getFinalY()I'), 40);
+  sc('fling(IIIIIIII)V', [100, 100, 1000, 0, 0, 500, 0, 500]);
+  assert.equal(sc('getFinalX()I'), 300);
+  assert.equal(scroller.scrollerMaxX, 500);
+  sc('fling(IIIIIIIIII)V', [0, 0, 10000, 0, 0, 100, 50, 0, 100, 50]);
+  assert.equal(sc('getFinalX()I'), 150);
+  scroller.scrollerCurrX = 160;
+  assert.equal(sc('isOverScrolled()Z'), 1);
+  scroller.scrollerCurrX = 100;
+  assert.equal(sc('isOverScrolled()Z'), 0);
+  sc('forceFinished(Z)V', [false]);
+  sc('startScroll(IIIII)V', [0, 0, 100, 0, 1000]);
+  assert.equal(sc('isScrollingInDirection(FF)Z', [100, 0]), 1);
+  assert.equal(sc('isScrollingInDirection(FF)Z', [-100, 0]), 0);
+  sc('notifyHorizontalEdgeReached(III)V', [0, 100, 20]);
+  assert.equal(sc('getStartX()I'), 100);
+  assert.equal(sc('getFinalX()I'), 120);
+  sc('springBack(IIIIII)Z', [120, 0, 0, 100, 0, 100]);
+  assert.equal(sc('getFinalX()I'), 100);
+}
+
 console.log('framework state OK');

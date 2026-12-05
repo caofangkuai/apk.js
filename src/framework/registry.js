@@ -9037,6 +9037,75 @@ function osStructObject(vm, descriptor, fields) {
       staticMethods: {
         'setIncludePending(Landroid/net/Uri;)Landroid/net/Uri;': (_self, [uri], vm) =>
           cloneMediaUri(vm, uri, 'include-pending=true'),
+        'setIncludePending(Landroid/net/Uri$Builder;)Landroid/net/Uri$Builder;': (_self, [builder]) => {
+          if (!builder) return null;
+          const peer = builder.$peer ?? builder;
+          const pair = 'include-pending=true';
+          peer.$query = peer.$query ? `${peer.$query}&${pair}` : pair;
+          return builder;
+        },
+        'getIncludePending(Landroid/net/Uri;)Z': (_self, [uri]) => {
+          const query = String((uri?.$peer ?? uri)?.$query ?? '');
+          return query.split('&').includes('include-pending=true') ? 1 : 0;
+        },
+        'rewriteToLegacy(Landroid/net/Uri;)Landroid/net/Uri;': (_self, [uri], vm) => {
+          const peer = uri?.$peer ?? uri;
+          if (!peer || peer.$scheme !== 'content' || peer.$authority !== 'media') return null;
+          const segments = String(peer.$path ?? '').split('/').filter(Boolean);
+          if (segments[0] !== 'external') return null;
+          const rest = segments.slice(1).join('/');
+          return uriObject(vm, `file:///storage/emulated/0/${rest}`);
+        },
+        'startLegacyMigration(Landroid/content/ContentResolver;Ljava/lang/String;)V': (_self, [_resolver, volume], vm) => {
+          if (!vm.__mediaStoreMigrations) vm.__mediaStoreMigrations = new Map();
+          vm.__mediaStoreMigrations.set(jsString(volume), { state: 'started', startedAt: Date.now() });
+        },
+        'finishLegacyMigration(Landroid/content/ContentResolver;Ljava/lang/String;)V': (_self, [_resolver, volume], vm) => {
+          if (!vm.__mediaStoreMigrations) vm.__mediaStoreMigrations = new Map();
+          const key = jsString(volume);
+          const entry = vm.__mediaStoreMigrations.get(key) ?? { startedAt: Date.now() };
+          vm.__mediaStoreMigrations.set(key, { ...entry, state: 'finished', finishedAt: Date.now() });
+        },
+        'getVolumeName(Ljava/io/File;)Ljava/lang/String;': (_self, [file]) => {
+          const path = String((file?.$peer ?? file)?.path ?? jsString(file));
+          const match = /^\/storage\/([^/]+)\//.exec(path);
+          if (!match) return null;
+          return match[1] === 'emulated' ? 'external_primary' : match[1];
+        },
+        'checkArgumentVolumeName(Ljava/lang/String;)Ljava/lang/String;': (_self, [volume]) => {
+          const name = jsString(volume);
+          if (!name || name === '.' || name === '..' || name.includes('/')) {
+            throw new Error(`invalid volume name: ${name}`);
+          }
+          return name;
+        },
+        'getGeneration(Landroid/content/ContentResolver;Ljava/lang/String;)J': (_self, [_resolver, volume], vm) => {
+          if (!vm.__mediaStoreGenerations) vm.__mediaStoreGenerations = new Map();
+          const key = jsString(volume);
+          if (!vm.__mediaStoreGenerations.has(key)) vm.__mediaStoreGenerations.set(key, 1n);
+          return vm.__mediaStoreGenerations.get(key);
+        },
+        'resolvePlaylistMembers(Landroid/content/ContentResolver;Landroid/net/Uri;)V': (_self, [_resolver, uri], vm) => {
+          if (!vm.__mediaStorePlaylistResolves) vm.__mediaStorePlaylistResolves = [];
+          vm.__mediaStorePlaylistResolves.push(String((uri?.$peer ?? uri)?.$value ?? ''));
+        },
+        'runIdleMaintenance(Landroid/content/ContentResolver;)V': (_self, _args, vm) => {
+          vm.__mediaStoreIdleMaintenanceAt = Date.now();
+        },
+        'waitForIdle(Landroid/content/ContentResolver;)V': (_self, _args, vm) => {
+          vm.__mediaStoreWaitForIdleAt = Date.now();
+        },
+        'scanFile(Landroid/content/ContentResolver;Ljava/io/File;)Landroid/net/Uri;': (_self, [_resolver, file], vm) => {
+          const path = String((file?.$peer ?? file)?.path ?? jsString(file));
+          if (!vm.__mediaStoreScans) vm.__mediaStoreScans = [];
+          const id = vm.__mediaStoreScans.length + 1;
+          vm.__mediaStoreScans.push({ path, id, scannedAt: Date.now() });
+          return uriObject(vm, `content://media/external/images/media/${id}`);
+        },
+        'scanVolume(Landroid/content/ContentResolver;Ljava/lang/String;)V': (_self, [_resolver, volume], vm) => {
+          if (!vm.__mediaStoreVolumeScans) vm.__mediaStoreVolumeScans = [];
+          vm.__mediaStoreVolumeScans.push({ volume: jsString(volume), scannedAt: Date.now() });
+        },
         'setRequireOriginal(Landroid/net/Uri;)Landroid/net/Uri;': (_self, [uri], vm) =>
           cloneMediaUri(vm, uri, 'require-original=true'),
         'getRequireOriginal(Landroid/net/Uri;)Z': (_self, [uri]) =>
@@ -14847,6 +14916,23 @@ function vmShowChild(self, index) {
       methods: {
         '<init>(Landroid/content/Context;)V': (self) => { resetScroller(self); },
         '<init>(Landroid/content/Context;Landroid/view/animation/Interpolator;)V': (self) => { resetScroller(self); },
+        '<init>(Landroid/content/Context;Landroid/view/animation/Interpolator;Z)V': (self, [context, interpolator, flywheel]) => {
+          void context; void interpolator;
+          resetScroller(self);
+          self.scrollerFlywheel = !!flywheel;
+        },
+        '<init>(Landroid/content/Context;Landroid/view/animation/Interpolator;FF)V': (self, [context, interpolator, flywheel, friction]) => {
+          void context; void interpolator;
+          resetScroller(self);
+          self.scrollerFlywheel = !!flywheel;
+          self.scrollerFriction = Number(friction) || 0;
+        },
+        '<init>(Landroid/content/Context;Landroid/view/animation/Interpolator;FFZ)V': (self, [context, interpolator, flywheel, friction, flywheel2]) => {
+          void context; void interpolator;
+          resetScroller(self);
+          self.scrollerFlywheel = !!(flywheel || flywheel2);
+          self.scrollerFriction = Number(friction) || 0;
+        },
         'startScroll(IIII)V': (self, [sx, sy, dx, dy]) => startScroller(self, sx, sy, dx, dy, 250),
         'startScroll(IIIII)V': (self, [sx, sy, dx, dy, duration]) => startScroller(self, sx, sy, dx, dy, duration),
         'computeScrollOffset()Z': (self) => {
@@ -14873,19 +14959,69 @@ function vmShowChild(self, index) {
         'getStartY()I': (self) => self.scrollerStartY | 0,
         'getFinalX()I': (self) => self.scrollerFinalX | 0,
         'getFinalY()I': (self) => self.scrollerFinalY | 0,
-        'fling(IIIIIIIIII)Z': (self, [sx, sy, vx, vy, minX, maxX, minY, maxY]) => {
+        'setFinalX(I)V': (self, [value]) => { self.scrollerFinalX = value | 0; },
+        'setFinalY(I)V': (self, [value]) => { self.scrollerFinalY = value | 0; },
+        'getDuration()I': (self) => self.scrollerDuration | 0,
+        'getCurrVelocity()F': (self) => {
+          const remaining = Math.max(1, (self.scrollerDuration | 0) - (Date.now() - (self.scrollerStartTime || Date.now())));
+          if (self.scrollerFinished) return 0;
+          const velocityX = ((self.scrollerFinalX - self.scrollerCurrX) / remaining) * 1000;
+          const velocityY = ((self.scrollerFinalY - self.scrollerCurrY) / remaining) * 1000;
+          return Math.abs(velocityX) >= Math.abs(velocityY) ? velocityX : velocityY;
+        },
+        'fling(IIIIIIII)V': (self, [sx, sy, vx, vy, minX, maxX, minY, maxY]) => {
           const targetX = Math.max(minX | 0, Math.min(maxX | 0, (sx | 0) + Math.round((vx | 0) * 0.2)));
           const targetY = Math.max(minY | 0, Math.min(maxY | 0, (sy | 0) + Math.round((vy | 0) * 0.2)));
+          self.scrollerMinX = minX | 0;
+          self.scrollerMaxX = maxX | 0;
+          self.scrollerMinY = minY | 0;
+          self.scrollerMaxY = maxY | 0;
+          startScroller(self, sx | 0, sy | 0, targetX - (sx | 0), targetY - (sy | 0), 300);
+          return true;
+        },
+        'fling(IIIIIIIIII)V': (self, [sx, sy, vx, vy, minX, maxX, overX, minY, maxY, overY]) => {
+          const targetX = Math.max((minX | 0) - (overX | 0), Math.min((maxX | 0) + (overX | 0), (sx | 0) + Math.round((vx | 0) * 0.2)));
+          const targetY = Math.max((minY | 0) - (overY | 0), Math.min((maxY | 0) + (overY | 0), (sy | 0) + Math.round((vy | 0) * 0.2)));
+          self.scrollerMinX = minX | 0;
+          self.scrollerMaxX = maxX | 0;
+          self.scrollerMinY = minY | 0;
+          self.scrollerMaxY = maxY | 0;
           startScroller(self, sx | 0, sy | 0, targetX - (sx | 0), targetY - (sy | 0), 300);
           return true;
         },
         'springBack(IIIIII)Z': (self, [sx, sy, minX, maxX, minY, maxY]) => {
           const targetX = Math.max(minX | 0, Math.min(maxX | 0, sx | 0));
           const targetY = Math.max(minY | 0, Math.min(maxY | 0, sy | 0));
+          self.scrollerMinX = minX | 0;
+          self.scrollerMaxX = maxX | 0;
+          self.scrollerMinY = minY | 0;
+          self.scrollerMaxY = maxY | 0;
           startScroller(self, sx | 0, sy | 0, targetX - (sx | 0), targetY - (sy | 0), 250);
           return true;
         },
-        'setFriction(F)V': () => undefined,
+        'notifyHorizontalEdgeReached(III)V': (self, [startX, finalX, overX]) => {
+          void startX;
+          startScroller(self, finalX | 0, self.scrollerCurrY | 0, overX | 0, 0, 300);
+        },
+        'notifyVerticalEdgeReached(III)V': (self, [startY, finalY, overY]) => {
+          void startY;
+          startScroller(self, self.scrollerCurrX | 0, finalY | 0, 0, overY | 0, 300);
+        },
+        'isOverScrolled()Z': (self) => {
+          const x = self.scrollerCurrX | 0;
+          const y = self.scrollerCurrY | 0;
+          return (x < (self.scrollerMinX | 0) || x > (self.scrollerMaxX | 0)
+            || y < (self.scrollerMinY | 0) || y > (self.scrollerMaxY | 0)) ? 1 : 0;
+        },
+        'isScrollingInDirection(FF)Z': (self, [velocityX, velocityY]) => {
+          if (self.scrollerFinished) return 0;
+          const deltaX = (self.scrollerFinalX | 0) - (self.scrollerCurrX | 0);
+          const deltaY = (self.scrollerFinalY | 0) - (self.scrollerCurrY | 0);
+          const sameX = deltaX === 0 || Math.sign(deltaX) === Math.sign(Number(velocityX) || 0);
+          const sameY = deltaY === 0 || Math.sign(deltaY) === Math.sign(Number(velocityY) || 0);
+          return sameX && sameY ? 1 : 0;
+        },
+        'setFriction(F)V': (self, [friction]) => { self.scrollerFriction = Number(friction) || 0; },
         'extendDuration(I)V': () => undefined,
         'timePassed()I': (self) => (Date.now() - (self.scrollerStartTime || Date.now())) | 0,
       },
@@ -19466,12 +19602,12 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
       super: 'Ljava/lang/Object;',
       ctor: class CameraPeer { constructor(vm, id) { this.vm = vm; this.id = id | 0; } },
       methods: {
-        'release()V': () => undefined,
-        'lock()V': () => undefined,
-        'unlock()V': () => undefined,
-        'setPreviewDisplay(Landroid/view/SurfaceHolder;)V': () => undefined,
-        'startPreview()V': () => undefined,
-        'stopPreview()V': () => undefined,
+        'release()V': (self) => { self.released = true; self.previewRunning = false; },
+        'lock()V': (self) => { self.locked = true; },
+        'unlock()V': (self) => { self.locked = false; },
+        'setPreviewDisplay(Landroid/view/SurfaceHolder;)V': (self, [holder]) => { self.previewDisplay = holder ?? null; },
+        'startPreview()V': (self) => { self.previewRunning = true; },
+        'stopPreview()V': (self) => { self.previewRunning = false; },
         'setParameters(Landroid/hardware/Camera$Parameters;)V': () => undefined,
         'getParameters()Landroid/hardware/Camera$Parameters;': (self, _args, vm) => cameraParameters(vm),
         'finalize()V': () => undefined,
@@ -19494,12 +19630,60 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         'setFaceDetectionListener(Landroid/hardware/Camera$FaceDetectionListener;)V': () => undefined,
         'startFaceDetection()V': () => undefined,
         'stopFaceDetection()V': () => undefined,
-        'setErrorCallback(Landroid/hardware/Camera$ErrorCallback;)V': () => undefined,
+        'setErrorCallback(Landroid/hardware/Camera$ErrorCallback;)V': (self, [callback]) => { self.errorCallback = callback ?? null; },
+        'setDetailedErrorCallback(Landroid/hardware/Camera$ErrorCallback;)V': (self, [callback]) => { self.detailedErrorCallback = callback ?? null; },
+        'setPreviewSurface(Landroid/view/Surface;)V': (self, [surface]) => { self.previewSurface = surface ?? null; },
+        'previewEnabled()Z': (self) => (self.previewRunning ? 1 : 0),
+        'addRawImageCallbackBuffer([B)V': (self, [buffer]) => {
+          self.rawImageBuffers = Array.isArray(self.rawImageBuffers) ? self.rawImageBuffers : [];
+          self.rawImageBuffers.push(buffer ?? null);
+        },
+        'createPreviewAllocation(Landroid/renderscript/RenderScript;I)Landroid/renderscript/Allocation;': (self, [_rs, usage], vm) => {
+          const allocation = vm.allocateRawObject('Landroid/renderscript/Allocation;');
+          allocation.$peer = {
+            vm,
+            usage: usage | 0,
+            preview: true,
+            width: 1920,
+            height: 1080,
+            byteCount: 1920 * 1080 * 4,
+          };
+          self.previewAllocation = allocation;
+          return allocation;
+        },
+        'setPreviewCallbackAllocation(Landroid/renderscript/Allocation;)V': (self, [allocation]) => {
+          self.previewCallbackAllocation = allocation ?? null;
+        },
+        'disableShutterSound()Z': (self) => {
+          self.shutterSoundDisabled = true;
+          return true;
+        },
+        'setAudioRestriction(I)V': (self, [mode]) => { self.audioRestriction = mode | 0; },
+        'getAudioRestriction()I': (self) => self.audioRestriction | 0,
       },
       staticMethods: {
         'getNumberOfCameras()I': () => 2,
         'open()Landroid/hardware/Camera;': (_self, _args, vm) => cameraInstance(vm, 0),
         'open(I)Landroid/hardware/Camera;': (_self, [id], vm) => cameraInstance(vm, id | 0),
+        'openLegacy(II)Landroid/hardware/Camera;': (_self, [id, halVersion], vm) => {
+          const camera = cameraInstance(vm, id | 0);
+          camera.$peer.legacy = true;
+          camera.$peer.halVersion = halVersion | 0;
+          return camera;
+        },
+        'openUninitialized()Landroid/hardware/Camera;': (_self, _args, vm) => {
+          const camera = cameraInstance(vm, -1);
+          camera.$peer.connected = false;
+          return camera;
+        },
+        'checkInitErrors(I)Z': (_self, [status]) => ((status | 0) !== 0 ? 1 : 0),
+        'getEmptyParameters()Landroid/hardware/Camera$Parameters;': (_self, _args, vm) => cameraParameters(vm),
+        'getParametersCopy(Landroid/hardware/Camera$Parameters;)Landroid/hardware/Camera$Parameters;': (_self, [source], vm) => {
+          const copy = cameraParameters(vm);
+          const values = source?.values ?? source?.$peer?.values;
+          if (values instanceof Map) copy.$peer.values = new Map(values);
+          return copy;
+        },
         'getCameraInfo(ILandroid/hardware/Camera$CameraInfo;)V': (_self, [id, info]) => {
           if (!info) return;
           const facing = (id | 0) === 0 ? 1 : 0;
