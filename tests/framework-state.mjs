@@ -6760,6 +6760,168 @@ assert.equal(cfg.locales, null);
   call(RD, 'setForceSoftware(Z)V', rippleDrawable, [true]);
   assert.equal(rippleDrawable.forceSoftware, true);
   assert.throws(() => call(RD, 'setEffectColor(Landroid/content/res/ColorStateList;)V', rippleDrawable, [null], vm));
+
+  // TypedValue：复杂值编码/解码、尺寸构造与 noisy 换算
+  const TV = 'Landroid/util/TypedValue;';
+  assert.equal(stat(TV, 'intToComplex(I)I', [1]), 256);
+  assert.equal(stat(TV, 'complexToFloat(I)F', [256]), 1);
+  assert.equal(stat(TV, 'intToComplex(I)I', [-2]), -512);
+  assert.equal(stat(TV, 'complexToFloat(I)F', [-512]), -2);
+  const floatComplex = stat(TV, 'floatToComplex(F)I', [1.5]);
+  assert.equal(stat(TV, 'complexToFloat(I)F', [floatComplex]), 1.5);
+  const tinyComplex = stat(TV, 'floatToComplex(F)I', [0.5]);
+  assert.equal(stat(TV, 'complexToFloat(I)F', [tinyComplex]), 0.5);
+  const complexPx = stat(TV, 'createComplexDimension(II)I', [16, 1]);
+  assert.equal(call(TV, 'getComplexUnit()I', { data: complexPx }), 1);
+  assert.equal(stat(TV, 'complexToFloat(I)F', [complexPx]), 16);
+  assert.equal(stat(TV, 'complexToDimensionNoisy(ILandroid/util/DisplayMetrics;)F',
+    [complexPx, { $peer: { density: 2 } }]), 32);
+  const floatDp = stat(TV, 'createComplexDimension(FI)I', [1.5, 1]);
+  assert.equal(stat(TV, 'complexToFloat(I)F', [floatDp]), 1.5);
+  assert.throws(() => stat(TV, 'intToComplex(I)I', [8388608]));
+  assert.throws(() => stat(TV, 'floatToComplex(F)I', [1e9]));
+  assert.throws(() => stat(TV, 'createComplexDimension(II)I', [1, 9]));
+
+  // AttributeSet：列表匹配、无符号整数与带默认值的资源读取
+  const AS = 'Landroid/util/AttributeSet;';
+  const attributeNode = {
+    attrs: [
+      { name: 'android:gravity', value: 'center', dataType: 0x03, data: 0x11 },
+      { name: 'android:count', value: '-5', dataType: 0x10, data: -5 },
+      { name: 'android:res', value: null, dataType: 0x01, data: 0x7f010001 },
+      { name: 'android:number', value: '42', dataType: 0x10, data: 42 },
+    ],
+  };
+  const attributeSet = { $attrNode: attributeNode };
+  const attributeOptions = vm.newArray('[Ljava/lang/String;', 3, ['left', 'center', 'right']);
+  assert.equal(call(AS, 'getAttributeListValue(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;I)I',
+    attributeSet, [null, 'gravity', attributeOptions, 0]), 1);
+  assert.equal(call(AS, 'getAttributeListValue(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;I)I',
+    attributeSet, [null, 'missing', attributeOptions, 2]), 2);
+  assert.equal(call(AS, 'getAttributeListValue(I[Ljava/lang/String;I)I', attributeSet, [0, attributeOptions, -1]), 1);
+  assert.equal(call(AS, 'getAttributeUnsignedIntValue(Ljava/lang/String;Ljava/lang/String;I)I',
+    attributeSet, [null, 'count', 10]), 10);
+  assert.equal(call(AS, 'getAttributeUnsignedIntValue(Ljava/lang/String;Ljava/lang/String;I)I',
+    attributeSet, [null, 'number', 0]), 42);
+  assert.equal(call(AS, 'getAttributeUnsignedIntValue(II)I', attributeSet, [1, 7]), 7);
+  assert.equal(call(AS, 'getAttributeUnsignedIntValue(II)I', attributeSet, [3, 0]), 42);
+  assert.equal(call(AS, 'getAttributeResourceValue(II)I', attributeSet, [2, 0x0def]), 0x7f010001);
+  assert.equal(call(AS, 'getAttributeResourceValue(II)I', attributeSet, [0, 0x0def]), 0x0def);
+
+  // SystemProperties：可写属性、Handle 读取、变更回调与 SHA-1 摘要
+  const SP = 'Landroid/os/SystemProperties;';
+  stat(SP, 'set(Ljava/lang/String;Ljava/lang/String;)V', ['debug.test.p', 'hello']);
+  stat(SP, 'set(Ljava/lang/String;Ljava/lang/String;)V', ['debug.test.i', '42']);
+  stat(SP, 'set(Ljava/lang/String;Ljava/lang/String;)V', ['debug.test.b', 'true']);
+  assert.equal(stat(SP, 'get(Ljava/lang/String;)Ljava/lang/String;', ['debug.test.p']), 'hello');
+  const stringHandle = stat(SP, 'find(Ljava/lang/String;)Landroid/os/SystemProperties$Handle;', ['debug.test.p']);
+  assert.equal(call('Landroid/os/SystemProperties$Handle;', 'get()Ljava/lang/String;', stringHandle.$peer), 'hello');
+  const intHandle = stat(SP, 'find(Ljava/lang/String;)Landroid/os/SystemProperties$Handle;', ['debug.test.i']);
+  assert.equal(call('Landroid/os/SystemProperties$Handle;', 'getInt(I)I', intHandle.$peer, [0]), 42);
+  assert.equal(call('Landroid/os/SystemProperties$Handle;', 'getLong(J)J', intHandle.$peer, [0n]), 42n);
+  const boolHandle = stat(SP, 'find(Ljava/lang/String;)Landroid/os/SystemProperties$Handle;', ['debug.test.b']);
+  assert.equal(call('Landroid/os/SystemProperties$Handle;', 'getBoolean(Z)Z', boolHandle.$peer, [false]), 1);
+  assert.equal(stat(SP, 'find(Ljava/lang/String;)Landroid/os/SystemProperties$Handle;', ['debug.test.missing']), null);
+  const runnableDef = new NativeClassDef('Ltest/SysPropRunnable;', {
+    methods: { 'run()V': (self) => { self.runs = (self.runs || 0) + 1; } },
+  });
+  vm.registry.registerNative(runnableDef);
+  const runnable = vm.allocateRawObject('Ltest/SysPropRunnable;');
+  stat(SP, 'addChangeCallback(Ljava/lang/Runnable;)V', [runnable]);
+  stat(SP, 'reportSyspropChanged()V');
+  assert.equal(runnable.runs, 1);
+  stat(SP, 'removeChangeCallback(Ljava/lang/Runnable;)V', [runnable]);
+  stat(SP, 'reportSyspropChanged()V');
+  assert.equal(runnable.runs, 1);
+  const digestKeys = vm.newArray('[Ljava/lang/String;', 2, ['debug.test.p', 'debug.test.i']);
+  assert.equal(stat(SP, 'digestOf([Ljava/lang/String;)Ljava/lang/String;', [digestKeys]),
+    'f32056e9267c6436d6d697a44f343be6a702b5b0');
+
+  // Gravity：带偏移的 apply、applyDisplay 边界修正与 toString
+  const GR = 'Landroid/view/Gravity;';
+  const gravityContainer = { $peer: { left: 0, top: 0, right: 100, bottom: 200 } };
+  const gravityOut = { $peer: {} };
+  stat(GR, 'apply(IIILandroid/graphics/Rect;IILandroid/graphics/Rect;)V',
+    [0x55, 20, 10, gravityContainer, 5, 6, gravityOut]);
+  assert.deepEqual(gravityOut.$peer, { left: 85, top: 196, right: 105, bottom: 206 });
+  const gravityDirOut = { $peer: {} };
+  stat(GR, 'apply(IIILandroid/graphics/Rect;IILandroid/graphics/Rect;I)V',
+    [0x00800003, 20, 10, gravityContainer, 0, 0, gravityDirOut, 1]);
+  assert.equal(gravityDirOut.$peer.left, 80);
+  const displayRect = { $peer: { left: 0, top: 0, right: 100, bottom: 100 } };
+  const inoutRect = { $peer: { left: -10, top: -10, right: 20, bottom: 20 } };
+  stat(GR, 'applyDisplay(ILandroid/graphics/Rect;Landroid/graphics/Rect;)V', [0, displayRect, inoutRect]);
+  assert.deepEqual(inoutRect.$peer, { left: 0, top: 0, right: 30, bottom: 30 });
+  const clippedRect = { $peer: { left: -5, top: -5, right: 50, bottom: 120 } };
+  stat(GR, 'applyDisplay(ILandroid/graphics/Rect;Landroid/graphics/Rect;I)V',
+    [0x10000000, displayRect, clippedRect, 0]);
+  assert.equal(clippedRect.$peer.top, 0);
+  assert.equal(clippedRect.$peer.bottom, 100);
+  assert.equal(stat(GR, 'toString(I)Ljava/lang/String;', [0x11]), 'CENTER');
+  assert.equal(stat(GR, 'toString(I)Ljava/lang/String;', [0]), 'NO GRAVITY');
+  assert.equal(stat(GR, 'toString(I)Ljava/lang/String;', [0x30 | 0x03]), 'TOP LEFT CENTER');
+  assert.equal(stat(GR, 'toString(I)Ljava/lang/String;', [0x00800003]), 'START CENTER_HORIZONTAL');
+  assert.equal(stat(GR, 'toString(I)Ljava/lang/String;', [0x10000000]), 'NO GRAVITY DISPLAY_CLIP_VERTICAL');
+
+  // FragmentManager：回退栈 pop 语义、监听器与 openTransaction
+  const FM = 'Landroid/app/FragmentManager;';
+  const fragmentManager = {
+    backStack: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }, { id: 3, name: 'c' }],
+    backStackListeners: [],
+  };
+  const backStackListenerDef = new NativeClassDef('Ltest/BackStackListener;', {
+    methods: { 'onBackStackChanged()V': (self) => { self.changes = (self.changes || 0) + 1; } },
+  });
+  vm.registry.registerNative(backStackListenerDef);
+  const backStackListener = vm.allocateRawObject('Ltest/BackStackListener;');
+  call(FM, 'addOnBackStackChangedListener(Landroid/app/FragmentManager$OnBackStackChangedListener;)V',
+    fragmentManager, [backStackListener]);
+  assert.equal(call(FM, 'popBackStackImmediate(II)Z', fragmentManager, [2, 0]), true);
+  assert.deepEqual(fragmentManager.backStack.map((entry) => entry.id), [1, 2]);
+  assert.equal(backStackListener.changes, 1);
+  call(FM, 'popBackStack(II)V', fragmentManager, [2, 1]);
+  assert.deepEqual(fragmentManager.backStack.map((entry) => entry.id), [1]);
+  assert.equal(backStackListener.changes, 2);
+  fragmentManager.beginTransaction = () => 'transaction';
+  assert.equal(call(FM, 'openTransaction()Landroid/app/FragmentTransaction;', fragmentManager), 'transaction');
+  call(FM, 'removeOnBackStackChangedListener(Landroid/app/FragmentManager$OnBackStackChangedListener;)V',
+    fragmentManager, [backStackListener]);
+  call(FM, 'popBackStack()V', fragmentManager);
+  assert.equal(fragmentManager.backStack.length, 0);
+  assert.equal(backStackListener.changes, 2);
+  assert.equal(call(FM, 'popBackStackImmediate(II)Z', fragmentManager, [1, 0]), false);
+
+  // WebChromeClient：数据库/缓存配额回调、JS 超时、历史与文件选择
+  const WCC = 'Landroid/webkit/WebChromeClient;';
+  const chromeClient = {};
+  assert.equal(call(WCC, 'onJsTimeout()Z', chromeClient), 1);
+  const quotaUpdaterDef = new NativeClassDef('Ltest/QuotaUpdater;', {
+    methods: { 'updateQuota(J)V': (self, [quota]) => { self.quota = quota; } },
+  });
+  vm.registry.registerNative(quotaUpdaterDef);
+  const quotaUpdater = vm.allocateRawObject('Ltest/QuotaUpdater;');
+  call(WCC, 'onExceededDatabaseQuota(Ljava/lang/String;Ljava/lang/String;JJJLandroid/webkit/WebStorage$QuotaUpdater;)V',
+    chromeClient, ['https://example.com', 'db1', 100n, 200n, 150n, quotaUpdater]);
+  assert.equal(chromeClient.lastDatabaseQuotaRequest.quota, 200n);
+  assert.equal(quotaUpdater.quota, 200n);
+  call(WCC, 'onReachedMaxAppCacheSize(JJLandroid/webkit/WebStorage$QuotaUpdater;)V',
+    chromeClient, [1024n, 4096n, quotaUpdater]);
+  assert.equal(chromeClient.lastAppCacheQuotaRequest.totalUsedQuota, 4096n);
+  assert.equal(quotaUpdater.quota, 4096n);
+  const valueCallbackDef = new NativeClassDef('Ltest/ValueCallback;', {
+    methods: { 'onReceiveValue(Ljava/lang/Object;)V': (self, [value]) => { self.value = value; } },
+  });
+  vm.registry.registerNative(valueCallbackDef);
+  const historyCallback = vm.allocateRawObject('Ltest/ValueCallback;');
+  const history = vm.newArray('[Ljava/lang/String;', 1, ['https://example.com']);
+  chromeClient.visitedHistory = history;
+  call(WCC, 'getVisitedHistory(Landroid/webkit/ValueCallback;)V', chromeClient, [historyCallback]);
+  assert.equal(historyCallback.value, history);
+  const chooserCallback = vm.allocateRawObject('Ltest/ValueCallback;');
+  call(WCC, 'openFileChooser(Landroid/webkit/ValueCallback;Ljava/lang/String;Ljava/lang/String;)V',
+    chromeClient, [chooserCallback, 'image/*', 'camera']);
+  assert.equal(chooserCallback.value, null);
+  assert.equal(chromeClient.lastFileChooserRequest.acceptType, 'image/*');
 }
 
 console.log('framework state OK');

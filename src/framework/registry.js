@@ -271,6 +271,8 @@ function traceState(vm) {
   return vm.$trace;
 }
 
+const SYSTEM_PROPERTY_CALLBACKS = [];
+
 function systemProperties() {
   if (cachedSystemProperties) return cachedSystemProperties;
   const built = buildSystemProperties();
@@ -1486,6 +1488,7 @@ const RELATIVE_RULES_HORIZONTAL = [
 function rectField(rect, name) {
   if (!rect) return 0;
   if (rect.$peer?.rect) return Number(rect.$peer.rect[name]) || 0;
+  if (rect.$peer && rect.$peer[name] !== undefined) return Number(rect.$peer[name]) || 0;
   const v = rect.$fields?.get('Landroid/graphics/Rect;->' + name + ':I');
   return Number(v) || 0;
 }
@@ -1502,7 +1505,7 @@ function setRectField(rect, name, value) {
   if (!wrote) rect.$fields.set('Landroid/graphics/Rect;->' + name + ':I', value | 0);
 }
 
-function applyGravity(gravity, width, height, container, out, layoutDirection = 0) {
+function applyGravity(gravity, width, height, container, out, layoutDirection = 0, xAdj = 0, yAdj = 0) {
   if (!out) return;
   let g = gravity;
   if (layoutDirection === 1) {
@@ -1523,10 +1526,96 @@ function applyGravity(gravity, width, height, container, out, layoutDirection = 
   const vgravity = g & 0x70;
   if (vgravity === 0x50) y = containerH - height;
   else if (vgravity !== 0x30) y = Math.trunc((containerH - height) / 2);
+  x += Number(xAdj) || 0;
+  y += Number(yAdj) || 0;
   setRectField(out, 'left', cl + x);
   setRectField(out, 'top', ct + y);
   setRectField(out, 'right', cl + x + width);
   setRectField(out, 'bottom', ct + y + height);
+}
+
+/** AOSP Gravity.applyDisplay：把 out 拉回 display 范围内。 */
+function gravityApplyDisplay(gravity, display, inout, layoutDirection = 0) {
+  if (!display || !inout) return;
+  let g = Number(gravity) | 0;
+  const dir = Number(layoutDirection) | 0;
+  if (dir === 1) {
+    if ((g & 0x00800003) === 0x00800003) g = (g & ~0x00800003) | 0x00800005;
+    else if ((g & 0x00800005) === 0x00800005) g = (g & ~0x00800005) | 0x00800003;
+    if ((g & 0x00800000) === 0x00800000) g &= ~0x00800000;
+  }
+  const dTop = rectField(display, 'top');
+  const dBottom = rectField(display, 'bottom');
+  let top = rectField(inout, 'top');
+  let bottom = rectField(inout, 'bottom');
+  if ((g & 0x10000000) !== 0) {
+    if (top < dTop) top = dTop;
+    if (bottom > dBottom) bottom = dBottom;
+  } else {
+    let offset = 0;
+    if (top < dTop) offset = dTop - top;
+    else if (bottom > dBottom) offset = dBottom - bottom;
+    if (offset !== 0) {
+      if (bottom - top > dBottom - dTop) {
+        top = dTop;
+        bottom = dBottom;
+      } else {
+        top += offset;
+        bottom += offset;
+      }
+    }
+  }
+  setRectField(inout, 'top', top);
+  setRectField(inout, 'bottom', bottom);
+  const dLeft = rectField(display, 'left');
+  const dRight = rectField(display, 'right');
+  let left = rectField(inout, 'left');
+  let right = rectField(inout, 'right');
+  if ((g & 0x01000000) !== 0) {
+    if (left < dLeft) left = dLeft;
+    if (right > dRight) right = dRight;
+  } else {
+    let offset = 0;
+    if (left < dLeft) offset = dLeft - left;
+    else if (right > dRight) offset = dRight - right;
+    if (offset !== 0) {
+      if (right - left > dRight - dLeft) {
+        left = dLeft;
+        right = dRight;
+      } else {
+        left += offset;
+        right += offset;
+      }
+    }
+  }
+  setRectField(inout, 'left', left);
+  setRectField(inout, 'right', right);
+}
+
+/** AOSP Gravity.toString：把重力位掩码还原成可读名称。 */
+function gravityToString(gravity) {
+  const g = Number(gravity) | 0;
+  let result = '';
+  if ((g & 0x77) === 0x77) result += 'FILL ';
+  else if ((g & 0x70) === 0x70) result += 'FILL_VERTICAL ';
+  else {
+    if ((g & 0x30) === 0x30) result += 'TOP ';
+    if ((g & 0x50) === 0x50) result += 'BOTTOM ';
+  }
+  if ((g & 0x07) === 0x07) result += 'FILL_HORIZONTAL ';
+  else if ((g & 0x00800003) === 0x00800003) result += 'START ';
+  else if ((g & 0x03) === 0x03) result += 'LEFT ';
+  if ((g & 0x00800005) === 0x00800005) result += 'END ';
+  else if ((g & 0x05) === 0x05) result += 'RIGHT ';
+  if ((g & 0x11) === 0x11) result += 'CENTER ';
+  else {
+    if ((g & 0x10) === 0x10) result += 'CENTER_VERTICAL ';
+    if ((g & 0x01) === 0x01) result += 'CENTER_HORIZONTAL ';
+  }
+  if (result.length === 0) result += 'NO GRAVITY ';
+  if ((g & 0x10000000) === 0x10000000) result += 'DISPLAY_CLIP_VERTICAL ';
+  if ((g & 0x01000000) === 0x01000000) result += 'DISPLAY_CLIP_HORIZONTAL ';
+  return result.slice(0, -1);
 }
 
 function popupLayout(peer) {
@@ -6953,6 +7042,33 @@ export function buildFrameworkDefinitions(vm) {
           return value * ((Number(base) || 0) ? (Number(pBase) || 1) : 1);
         },
         'coerceToString(II)Ljava/lang/String;': (_self, [type, data], vm) => typedValueCoerce({ type, data }, vm),
+        'complexToDimensionNoisy(ILandroid/util/DisplayMetrics;)F': (_self, [complex, metrics], vm) =>
+          typedValueDimension(complex, metrics, vm),
+        'intToComplex(I)I': (_self, [value], vm) => {
+          const v = toInt(value);
+          if (v < -8388608 || v >= 8388608) {
+            vm?.throwException?.('Ljava/lang/IllegalArgumentException;', `Magnitude of the value is too large: ${v}`);
+            return 0;
+          }
+          return typedValueCreateComplex(v, 0, vm);
+        },
+        'floatToComplex(F)I': (_self, [value], vm) => typedValueFloatToComplex(value, vm),
+        'createComplexDimension(II)I': (_self, [value, unit], vm) => {
+          const u = toInt(unit);
+          if (u < 0 || u > 5) {
+            vm?.throwException?.('Ljava/lang/IllegalArgumentException;', `Must be a valid COMPLEX_UNIT_*: ${u}`);
+            return 0;
+          }
+          return typedValueCreateComplex(toInt(value), 0, vm) | u;
+        },
+        'createComplexDimension(FI)I': (_self, [value, unit], vm) => {
+          const u = toInt(unit);
+          if (u < 0 || u > 5) {
+            vm?.throwException?.('Ljava/lang/IllegalArgumentException;', `Must be a valid COMPLEX_UNIT_*: ${u}`);
+            return 0;
+          }
+          return typedValueFloatToComplex(value, vm) | u;
+        },
       },
     })
   );
@@ -7198,6 +7314,28 @@ export function buildFrameworkDefinitions(vm) {
         'getAttributeFloatValue(IF)F': (self, [i, def]) => {
           const a = attributeSetNode(self)?.attrs?.[i | 0];
           return a ? Number(asInt(a.value)) : def;
+        },
+        'getAttributeListValue(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;I)I': (self, [_ns, name, options, def]) =>
+          attributeListIndex(attributeValueForNode(attributeSetNode(self), jsString(name)), options, def),
+        'getAttributeListValue(I[Ljava/lang/String;I)I': (self, [i, options, def]) => {
+          const a = attributeSetNode(self)?.attrs?.[toInt(i)];
+          return attributeListIndex(a ? a.value : undefined, options, def);
+        },
+        'getAttributeUnsignedIntValue(Ljava/lang/String;Ljava/lang/String;I)I': (self, [_ns, name, def]) => {
+          const v = attributeValueForNode(attributeSetNode(self), jsString(name));
+          if (v === undefined || v === null) return toInt(def);
+          const value = asInt(v) | 0;
+          return value < 0 ? toInt(def) : value;
+        },
+        'getAttributeUnsignedIntValue(II)I': (self, [i, def]) => {
+          const a = attributeSetNode(self)?.attrs?.[toInt(i)];
+          if (!a) return toInt(def);
+          const value = asInt(a.value) | 0;
+          return value < 0 ? toInt(def) : value;
+        },
+        'getAttributeResourceValue(II)I': (self, [i, def]) => {
+          const a = attributeSetNode(self)?.attrs?.[toInt(i)];
+          return a && ((a.dataType & 0xff) === 0x01) ? (a.data >>> 0) : toInt(def);
         },
         'getPositionDescription()Ljava/lang/String;': () => 'attributeSet',
         'getClassAttribute()Ljava/lang/String;': () => null,
@@ -8021,7 +8159,66 @@ export function buildFrameworkDefinitions(vm) {
           if (value === null || value === '') return Boolean(fallback);
           return value === '1' || value.toLowerCase() === 'true';
         },
-        'set(Ljava/lang/String;Ljava/lang/String;)V': () => undefined,
+        'set(Ljava/lang/String;Ljava/lang/String;)V': (_self, [key, value]) => {
+          const properties = systemProperties();
+          properties[jsString(key)] = value === null || value === undefined ? '' : jsString(value);
+          cachedSystemProperties = properties;
+        },
+        'addChangeCallback(Ljava/lang/Runnable;)V': (_self, [callback]) => {
+          if (callback && !SYSTEM_PROPERTY_CALLBACKS.includes(callback)) SYSTEM_PROPERTY_CALLBACKS.push(callback);
+        },
+        'removeChangeCallback(Ljava/lang/Runnable;)V': (_self, [callback]) => {
+          const index = SYSTEM_PROPERTY_CALLBACKS.indexOf(callback);
+          if (index >= 0) SYSTEM_PROPERTY_CALLBACKS.splice(index, 1);
+        },
+        'reportSyspropChanged()V': (_self, _args, vm) => {
+          for (const callback of [...SYSTEM_PROPERTY_CALLBACKS]) {
+            try {
+              vm?.invokeInterface?.(callback, 'run', '()V', []);
+            } catch (_error) {
+              // 单个回调异常不影响其它回调。
+            }
+          }
+        },
+        'digestOf([Ljava/lang/String;)Ljava/lang/String;': (_self, [keys]) => {
+          const names = (keys?.$data || keys || []).map((key) => jsString(key)).sort();
+          const text = names.map((key) => `${key}=${systemProperty(key)}\n`).join('');
+          const digest = sha1(Array.from(new TextEncoder().encode(text)));
+          return digest.map((byte) => byte.toString(16).padStart(2, '0')).join('');
+        },
+        'find(Ljava/lang/String;)Landroid/os/SystemProperties$Handle;': (_self, [key], vm) => {
+          const name = jsString(key);
+          if (!Object.prototype.hasOwnProperty.call(systemProperties(), name)) return null;
+          const handle = vm.allocateRawObject('Landroid/os/SystemProperties$Handle;');
+          handle.$peer = { vm, key: name };
+          return handle;
+        },
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef('Landroid/os/SystemProperties$Handle;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'get()Ljava/lang/String;': (self) => {
+          const value = systemProperty(self.key);
+          return value === '' ? null : value;
+        },
+        'getInt(I)I': (self, [fallback]) => {
+          const value = Number.parseInt(systemProperty(self.key), 10);
+          return Number.isFinite(value) ? value : toInt(fallback);
+        },
+        'getLong(J)J': (self, [fallback]) => {
+          const value = systemProperty(self.key);
+          const parsed = Number(value);
+          return Number.isFinite(parsed) && value !== '' ? BigInt(Math.trunc(parsed)) : BigInt(fallback ?? 0);
+        },
+        'getBoolean(Z)Z': (self, [fallback]) => {
+          const value = systemProperty(self.key);
+          if (value === '') return fallback ? 1 : 0;
+          return value === '1' || value.toLowerCase() === 'true' ? 1 : 0;
+        },
       },
     })
   );
@@ -10411,6 +10608,15 @@ function inputMethodManagerInstance(vm) {
           applyGravity(gravity | 0, w | 0, h | 0, container, out),
         'apply(IIILandroid/graphics/Rect;Landroid/graphics/Rect;I)V': (_self, [gravity, w, h, container, out, dir], vm) =>
           applyGravity(gravity | 0, w | 0, h | 0, container, out, dir | 0),
+        'apply(IIILandroid/graphics/Rect;IILandroid/graphics/Rect;)V': (_self, [gravity, w, h, container, xAdj, yAdj, out]) =>
+          applyGravity(gravity | 0, w | 0, h | 0, container, out, 0, xAdj, yAdj),
+        'apply(IIILandroid/graphics/Rect;IILandroid/graphics/Rect;I)V': (_self, [gravity, w, h, container, xAdj, yAdj, out, dir]) =>
+          applyGravity(gravity | 0, w | 0, h | 0, container, out, dir | 0, xAdj, yAdj),
+        'applyDisplay(ILandroid/graphics/Rect;Landroid/graphics/Rect;)V': (_self, [gravity, display, inout]) =>
+          gravityApplyDisplay(gravity, display, inout),
+        'applyDisplay(ILandroid/graphics/Rect;Landroid/graphics/Rect;I)V': (_self, [gravity, display, inout, dir]) =>
+          gravityApplyDisplay(gravity, display, inout, dir),
+        'toString(I)Ljava/lang/String;': (_self, [gravity]) => gravityToString(gravity),
       },
     })
   );
@@ -12754,6 +12960,7 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
       'findFragmentByTag(Ljava/lang/String;)Landroid/app/Fragment;': (self, [tag]) => self.findFragmentByTag?.(tag) ?? null,
       'findFragmentById(I)Landroid/app/Fragment;': (self, [id]) => self.findFragmentById?.(id) ?? null,
       'beginTransaction()Landroid/app/FragmentTransaction;': (self) => self.beginTransaction?.() ?? null,
+      'openTransaction()Landroid/app/FragmentTransaction;': (self) => self.openTransaction?.() ?? self.beginTransaction?.() ?? null,
       'executePendingTransactions()Z': (self) => self.executePendingTransactions?.() ?? true,
       'isDestroyed()Z': () => false,
       'getFragments()Ljava/util/List;': (self, _args, vm) => {
@@ -12769,10 +12976,25 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         entry.$peer = { id: index | 0, name: null };
         return entry;
       },
-      'popBackStack()V': (self) => { self.popBackStack?.(); },
-      'popBackStackImmediate()Z': () => false,
-      'popBackStack(Ljava/lang/String;I)V': () => undefined,
-      'popBackStackImmediate(Ljava/lang/String;I)Z': () => false,
+      'popBackStack()V': (self, _args, vm) => { self.popBackStack?.(); popFragmentBackStack(self, -1, 0, vm); },
+      'popBackStackImmediate()Z': (self, _args, vm) => popFragmentBackStack(self, -1, 0, vm),
+      'popBackStack(Ljava/lang/String;I)V': (self, [name, flags], vm) => {
+        popFragmentBackStackByName(self, jsString(name), flags, vm);
+      },
+      'popBackStackImmediate(Ljava/lang/String;I)Z': (self, [name, flags], vm) =>
+        popFragmentBackStackByName(self, jsString(name), flags, vm),
+      'popBackStack(II)V': (self, [id, flags], vm) => {
+        popFragmentBackStack(self, toInt(id), flags, vm);
+      },
+      'popBackStackImmediate(II)Z': (self, [id, flags], vm) =>
+        popFragmentBackStack(self, toInt(id), flags, vm),
+      'addOnBackStackChangedListener(Landroid/app/FragmentManager$OnBackStackChangedListener;)V': (self, [listener]) => {
+        if (!listener) return;
+        self.backStackListeners = [...(self.backStackListeners || []), listener];
+      },
+      'removeOnBackStackChangedListener(Landroid/app/FragmentManager$OnBackStackChangedListener;)V': (self, [listener]) => {
+        self.backStackListeners = (self.backStackListeners || []).filter((item) => item !== listener);
+      },
       'putFragment(Landroid/os/Bundle;Ljava/lang/String;Landroid/app/Fragment;)V': (_self) => undefined,
       'getFragment(Landroid/os/Bundle;Ljava/lang/String;)Landroid/app/Fragment;': () => null,
       'saveFragmentInstanceState(Landroid/app/Fragment;)Landroid/app/Fragment$SavedState;': () => null,
@@ -14167,6 +14389,48 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         'onReceivedTitle(Landroid/webkit/WebView;Ljava/lang/String;)V': () => undefined,
         'onJsAlert(Landroid/webkit/WebView;Ljava/lang/String;Ljava/lang/String;Landroid/webkit/JsResult;)Z': () => true,
         'onJsConfirm(Landroid/webkit/WebView;Ljava/lang/String;Ljava/lang/String;Landroid/webkit/JsResult;)Z': () => true,
+        'onExceededDatabaseQuota(Ljava/lang/String;Ljava/lang/String;JJJLandroid/webkit/WebStorage$QuotaUpdater;)V': (self, [url, databaseId, currentSize, quota, estimatedSize, quotaUpdater], vm) => {
+          self.lastDatabaseQuotaRequest = {
+            url: jsString(url),
+            databaseId: jsString(databaseId),
+            currentSize: BigInt(currentSize ?? 0),
+            quota: BigInt(quota ?? 0),
+            estimatedSize: BigInt(estimatedSize ?? 0),
+          };
+          try {
+            vm?.invokeInterface?.(quotaUpdater, 'updateQuota', '(J)V', [BigInt(quota ?? 0)]);
+          } catch (_error) {
+            // 更新器缺失时保持宿主状态。
+          }
+        },
+        'onReachedMaxAppCacheSize(JJLandroid/webkit/WebStorage$QuotaUpdater;)V': (self, [spaceNeeded, totalUsedQuota, quotaUpdater], vm) => {
+          self.lastAppCacheQuotaRequest = {
+            spaceNeeded: BigInt(spaceNeeded ?? 0),
+            totalUsedQuota: BigInt(totalUsedQuota ?? 0),
+          };
+          try {
+            vm?.invokeInterface?.(quotaUpdater, 'updateQuota', '(J)V', [BigInt(totalUsedQuota ?? 0)]);
+          } catch (_error) {
+            // 更新器缺失时保持宿主状态。
+          }
+        },
+        'onJsTimeout()Z': () => 1,
+        'getVisitedHistory(Landroid/webkit/ValueCallback;)V': (self, [callback], vm) => {
+          const history = self.visitedHistory ?? (vm?.newArray ? vm.newArray('Ljava/lang/String;', 0) : null);
+          try {
+            vm?.invokeInterface?.(callback, 'onReceiveValue', '(Ljava/lang/Object;)V', [history]);
+          } catch (_error) {
+            // 回调缺失时忽略。
+          }
+        },
+        'openFileChooser(Landroid/webkit/ValueCallback;Ljava/lang/String;Ljava/lang/String;)V': (self, [callback, acceptType, capture], vm) => {
+          self.lastFileChooserRequest = { acceptType: jsString(acceptType), capture: jsString(capture) };
+          try {
+            vm?.invokeInterface?.(callback, 'onReceiveValue', '(Ljava/lang/Object;)V', [null]);
+          } catch (_error) {
+            // 用户取消时回调 null。
+          }
+        },
       },
     })
   );
@@ -37003,13 +37267,43 @@ function mapVector(matrix, x, y) {
   return [a * x + c * y, b * x + d * y];
 }
 
+// AOSP TypedValue.RADIX_MULTS：按 radix（0..3）把 mantissa<<8 还原为浮点值。
+const TYPED_VALUE_RADIX_MULTS = [1 / 256, 1 / 32768, 1 / 8388608, 1 / 2147483648];
+
 /** TypedValue 复杂值解码（与 AOSP COMPLEX_RADIX 一致）。 */
 function complexToFloat(complex) {
   const value = Number(complex) | 0;
-  const mantissa = value >> 8;
-  const radix = value & 0xff;
-  const multiplier = radix <= 7 ? 1 / (1 << (8 - radix)) : 1 << (radix - 8);
-  return mantissa * multiplier;
+  return (value & 0xffffff00) * TYPED_VALUE_RADIX_MULTS[(value >> 4) & 0x3];
+}
+
+/** AOSP TypedValue.createComplex：校验 mantissa/radix 后拼成复杂值。 */
+function typedValueCreateComplex(mantissa, radix, vm) {
+  const m = Number(mantissa) | 0;
+  const r = Number(radix) | 0;
+  if (m < -8388608 || m >= 8388608) {
+    vm?.throwException?.('Ljava/lang/IllegalArgumentException;', `Magnitude of the value is too large: ${m}`);
+    return 0;
+  }
+  if (r < 0 || r > 3) {
+    vm?.throwException?.('Ljava/lang/IllegalArgumentException;', `Invalid radix: ${r}`);
+    return 0;
+  }
+  return ((m & 0xffffff) << 8) | (r << 4);
+}
+
+/** AOSP TypedValue.floatToComplex：按数值范围选择 radix。 */
+function typedValueFloatToComplex(value, vm) {
+  const v = Number(value) || 0;
+  if (!(v >= -8388608.0 && v < 8388607.5)) {
+    vm?.throwException?.('Ljava/lang/IllegalArgumentException;', `Magnitude of the value is too large: ${v}`);
+    return 0;
+  }
+  if (v === Math.trunc(v)) return typedValueCreateComplex(v, 0, vm);
+  const magnitude = Math.abs(v);
+  if (magnitude < 1) return typedValueCreateComplex(Math.round(v * 8388608), 3, vm);
+  if (magnitude < 256) return typedValueCreateComplex(Math.round(v * 32768), 2, vm);
+  if (magnitude < 65536) return typedValueCreateComplex(Math.round(v * 128), 1, vm);
+  return typedValueCreateComplex(Math.round(v), 0, vm);
 }
 
 /** TypedValue 复杂尺寸按 DisplayMetrics 换算成像素。 */
@@ -37053,6 +37347,52 @@ function fragmentTransactionChain(self, op) {
 }
 
 /** 提交 FragmentTransaction：本模拟器不维护真实回退栈，仅返回标识。 */
+/** 通知所有 FragmentManager 回退栈监听器。 */
+function notifyFragmentBackStackChanged(self, vm) {
+  for (const listener of [...(self.backStackListeners || [])]) {
+    try {
+      vm?.invokeInterface?.(listener, 'onBackStackChanged', '()V', []);
+    } catch (_error) {
+      // 单个监听器异常不影响其它监听器。
+    }
+  }
+}
+
+/** 按 AOSP popBackStack(id, flags) 语义裁剪回退栈。 */
+function popFragmentBackStack(self, id, flags, vm) {
+  const stack = self.backStack || [];
+  if (!stack.length) return false;
+  const inclusive = (toInt(flags) & 1) !== 0;
+  if (id < 0) {
+    stack.pop();
+  } else {
+    let index = -1;
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if ((Number(stack[i]?.id ?? i) | 0) === id) { index = i; break; }
+    }
+    if (index < 0) stack.length = 0;
+    else stack.splice(inclusive ? index : index + 1);
+  }
+  self.backStack = stack;
+  notifyFragmentBackStackChanged(self, vm);
+  return true;
+}
+
+/** 按名称弹出回退栈（对应 FragmentManager.popBackStack(String, int)）。 */
+function popFragmentBackStackByName(self, name, flags, vm) {
+  const stack = self.backStack || [];
+  if (!stack.length) return false;
+  let index = -1;
+  for (let i = stack.length - 1; i >= 0; i--) {
+    if (stack[i]?.name === name) { index = i; break; }
+  }
+  if (index < 0) return false;
+  const inclusive = (toInt(flags) & 1) !== 0;
+  stack.splice(inclusive ? index : index + 1);
+  notifyFragmentBackStackChanged(self, vm);
+  return true;
+}
+
 function commitFragmentTransaction(self) {
   for (const op of self.ops || []) {
     if (op.op === 'runOnCommit' && op.runnable) {
@@ -38673,6 +39013,15 @@ function findAttrByName(node, name) {
 function attributeValueForNode(node, name) {
   const a = findAttrByName(node, name);
   return a ? a.value : undefined;
+}
+
+/** AOSP AttributeSet.getAttributeListValue：返回匹配选项下标，否则默认值。 */
+function attributeListIndex(value, options, def) {
+  const list = options?.$data || options || [];
+  if (value === undefined || value === null) return toInt(def);
+  const target = jsString(value);
+  const index = list.findIndex((option) => jsString(option) === target);
+  return index >= 0 ? index : toInt(def);
 }
 
 function attributeResourceValueFor(node, name, def) {
