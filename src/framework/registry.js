@@ -22449,6 +22449,112 @@ function vmShowChild(self, index) {
       },
     })
   );
+/** Configuration 快照字段：proto dump 与 delta 共用。 */
+const CONFIG_SNAPSHOT_FIELDS = ['mcc', 'mnc', 'fontScale', 'uiMode', 'screenLayout', 'colorMode', 'orientation',
+  'screenWidthDp', 'screenHeightDp', 'smallestScreenWidthDp', 'densityDpi', 'touchscreen', 'keyboard',
+  'keyboardHidden', 'navigation', 'seq'];
+const CONFIG_PUBLIC_FIELDS = ['fontScale', 'uiMode', 'screenLayout', 'colorMode', 'orientation',
+  'screenWidthDp', 'screenHeightDp', 'smallestScreenWidthDp', 'densityDpi'];
+
+function configSnapshot(self) {
+  const snapshot = {};
+  for (const name of CONFIG_SNAPSHOT_FIELDS) {
+    if (self[name] !== undefined) snapshot[name] = self[name];
+  }
+  const locale = self.locale?.$peer || self.locale;
+  if (locale) snapshot.locale = { language: locale.language ?? 'en', region: locale.region ?? '' };
+  return snapshot;
+}
+
+function configDumpToProto(self, proto, fieldId, metrics) {
+  const peer = proto?.$peer ?? proto;
+  if (!peer || typeof peer !== 'object') return;
+  const entry = { fieldId: Number(fieldId ?? 0), config: configSnapshot(self) };
+  if (metrics) {
+    const source = metrics?.$peer ?? metrics;
+    entry.metrics = {
+      densityDpi: source?.densityDpi ?? 0,
+      widthPixels: source?.widthPixels ?? 0,
+      heightPixels: source?.heightPixels ?? 0,
+    };
+  }
+  (peer.written ||= []).push(entry);
+}
+
+function configDiff(self, other, options = {}) {
+  const peer = other?.$peer || other || {};
+  const fields = options.publicOnly ? CONFIG_PUBLIC_FIELDS : CONFIG_SNAPSHOT_FIELDS;
+  let changed = 0;
+  for (const name of fields) {
+    if (!options.compareUndefined && peer[name] === undefined) continue;
+    if (peer[name] !== self[name]) changed |= 1;
+  }
+  return changed;
+}
+
+function configLocaleParts(locale) {
+  const peer = locale?.$peer || locale;
+  return {
+    language: String(peer?.language ?? peer?.$language ?? 'en') || 'en',
+    region: String(peer?.region ?? peer?.$region ?? ''),
+  };
+}
+
+function configQualifierString(self, metrics) {
+  const parts = [];
+  const sourceLocale = self.locale ?? self.locales?.$peer?.locales?.[0];
+  const { language, region } = configLocaleParts(sourceLocale);
+  if (language) parts.push(region ? `${language}-r${region}` : language);
+  const width = Number(self.screenWidthDp) || 0;
+  if (width) parts.push(`w${width}dp`);
+  const height = Number(self.screenHeightDp) || 0;
+  if (height) parts.push(`h${height}dp`);
+  parts.push((Number(self.orientation) || 1) === 2 ? 'land' : 'port');
+  if (metrics) {
+    const source = metrics?.$peer ?? metrics;
+    const dpi = Number(source?.densityDpi) || 0;
+    if (dpi) parts.push(`${dpi}dpi`);
+  }
+  return parts.join('-');
+}
+
+function configUiModeToString(mask) {
+  const value = toInt(mask);
+  const typeNames = ['unspecified', 'normal', 'desk', 'car', 'television', 'appliance', 'watch', 'vrheadset'];
+  const type = typeNames[value & 0x0f] ?? 'unknown';
+  if ((value & 0x30) === 0x20) return 'night';
+  if ((value & 0x30) === 0x10) return 'notnight';
+  return type;
+}
+
+function configDiffToString(diff) {
+  const bits = [
+    [0x00000001, 'mcc'], [0x00000002, 'mnc'], [0x00000004, 'locale'], [0x00000008, 'touchscreen'],
+    [0x00000010, 'keyboard'], [0x00000020, 'keyboardHidden'], [0x00000040, 'navigation'],
+    [0x00000080, 'orientation'], [0x00000400, 'fontScale'], [0x00001000, 'uiMode'],
+    [0x00002000, 'screenLayout'], [0x00008000, 'screenSize'], [0x00010000, 'smallestScreenSize'],
+    [0x00020000, 'density'], [0x00100000, 'layoutDirection'], [0x00400000, 'colorMode'],
+  ];
+  const value = toInt(diff);
+  const names = bits.filter(([bit]) => (value & bit) !== 0).map(([, name]) => name);
+  return names.length ? names.join(' ') : 'none';
+}
+
+function configReduceScreenLayout(longSize, widthDp, heightDp) {
+  const width = toInt(widthDp);
+  void heightDp;
+  const isLong = toInt(longSize) === 0x20;
+  const size = width < 320 ? 1 : (width < 480 ? 2 : (width < 720 ? 3 : 4));
+  return ((size | (isLong ? 0x20 : 0x10)) & 0x3f);
+}
+
+function configResetScreenLayout(screenLayout) {
+  const value = toInt(screenLayout);
+  const size = value & 0x0f;
+  const long = size >= 4 ? 0x20 : (size <= 1 ? 0x10 : (value & 0x30));
+  return ((value & ~0x30) | long) & 0xffff;
+}
+
   defs.push(
     nativeDef('Landroid/content/res/Configuration;', {
       super: 'Ljava/lang/Object;',
@@ -22545,10 +22651,109 @@ function vmShowChild(self, index) {
         'isScreenRound()Z': (self) => ((self.screenLayout | 0) & 0x100) !== 0,
         'isScreenWideColorGamut()Z': (self) => ((self.colorMode | 0) & 0x03) === 0x03,
         'isScreenHdr()Z': (self) => ((self.colorMode | 0) & 0x0c) !== 0,
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V': (self, [proto, fieldId]) => {
+          configDumpToProto(self, proto, fieldId);
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;JZ)V': (self, [proto, fieldId]) => {
+          configDumpToProto(self, proto, fieldId);
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;JZZ)V': (self, [proto, fieldId]) => {
+          configDumpToProto(self, proto, fieldId);
+        },
+        'readFromProto(Landroid/util/proto/ProtoInputStream;J)V': (self, [proto, fieldId]) => {
+          const peer = proto?.$peer ?? proto;
+          const entries = Array.isArray(peer?.written) ? peer.written : [];
+          const target = [...entries].reverse().find((entry) => Number(entry.fieldId) === Number(fieldId));
+          if (target?.config) Object.assign(self, target.config);
+        },
+        'writeResConfigToProto(Landroid/util/proto/ProtoOutputStream;JLandroid/util/DisplayMetrics;)V': (self, [proto, fieldId, metrics]) => {
+          configDumpToProto(self, proto, fieldId, metrics);
+        },
+        'unset()V': (self) => {
+          for (const name of ['mcc', 'mnc', 'touchscreen', 'keyboard', 'keyboardHidden', 'navigation', 'orientation',
+            'screenLayout', 'uiMode', 'screenWidthDp', 'screenHeightDp', 'smallestScreenWidthDp', 'densityDpi', 'colorMode']) {
+            self[name] = 0;
+          }
+          self.fontScale = 1;
+          self.locale = null;
+          self.locales = null;
+        },
+        'makeDefault()V': (self) => {
+          self.uiMode = 0x10;
+          self.fontScale = 1;
+          self.orientation = 1;
+          self.screenWidthDp = 360;
+          self.screenHeightDp = 640;
+          self.densityDpi = 420;
+          self.screenLayout = 0;
+          self.colorMode = 0;
+          self.locale = null;
+          self.locales = null;
+        },
+        'setTo(Landroid/content/res/Configuration;II)V': (self, [other]) => {
+          Object.assign(self, other?.$peer || other || {});
+        },
+        'diffPublicOnly(Landroid/content/res/Configuration;)I': (self, [other]) =>
+          configDiff(self, other, { publicOnly: true }),
+        'diff(Landroid/content/res/Configuration;ZZ)I': (self, [other, compareUndefined, publicOnly]) =>
+          configDiff(self, other, { compareUndefined: !!compareUndefined, publicOnly: !!publicOnly }),
+        'isOtherSeqNewer(Landroid/content/res/Configuration;)Z': (self, [other]) => {
+          const peer = other?.$peer || other || {};
+          if (peer.seq === undefined) return 1;
+          return ((Number(peer.seq) | 0) > (Number(self.seq) | 0)) ? 1 : 0;
+        },
+        'clearLocales()V': (self) => {
+          self.locales = null;
+          self.locale = null;
+        },
       },
       staticMethods: {
         'needNewResources(II)Z': (_self, [configChanges, interestingChanges]) =>
           ((configChanges | 0) & (interestingChanges | 0)) !== 0,
+        'resetScreenLayout(I)I': (_self, [screenLayout]) => configResetScreenLayout(screenLayout),
+        'reduceScreenLayout(III)I': (_self, [longSize, widthDp, heightDp]) =>
+          configReduceScreenLayout(longSize, widthDp, heightDp),
+        'configurationDiffToString(I)Ljava/lang/String;': (_self, [diff]) => configDiffToString(diff),
+        'uiModeToString(I)Ljava/lang/String;': (_self, [mask]) => configUiModeToString(mask),
+        'localesToResourceQualifier(Landroid/os/LocaleList;)Ljava/lang/String;': (_self, [list]) => {
+          const locales = list?.$peer?.locales;
+          if (!Array.isArray(locales) || locales.length === 0) return '';
+          return locales.map((locale) => {
+            const { language, region } = configLocaleParts(locale);
+            return region ? `b+${language}+${region}` : language;
+          }).join(',');
+        },
+        'resourceQualifierString(Landroid/content/res/Configuration;)Ljava/lang/String;': (_self, [config]) =>
+          configQualifierString(config?.$peer || config || {}),
+        'resourceQualifierString(Landroid/content/res/Configuration;Landroid/util/DisplayMetrics;)Ljava/lang/String;': (_self, [config, metrics]) =>
+          configQualifierString(config?.$peer || config || {}, metrics),
+        'generateDelta(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)Landroid/content/res/Configuration;': (_self, [base, changed], vm) => {
+          const object = vm.allocateRawObject('Landroid/content/res/Configuration;');
+          const source = changed?.$peer || changed || {};
+          const origin = base?.$peer || base || {};
+          for (const name of CONFIG_SNAPSHOT_FIELDS) {
+            if (source[name] !== undefined && source[name] !== origin[name]) object[name] = source[name];
+          }
+          if (source.locale && source.locale !== origin.locale) object.locale = source.locale;
+          return object;
+        },
+        'readXmlAttrs(Lorg/xmlpull/v1/XmlPullParser;Landroid/content/res/Configuration;)V': (_self, [parser, config]) => {
+          if (!config) return;
+          const peer = parser?.$peer ?? parser;
+          const attrs = peer?.attributes ?? peer?.attrs;
+          if (!attrs) return;
+          const entries = attrs instanceof Map ? [...attrs.entries()] : Object.entries(attrs);
+          for (const [rawName, rawValue] of entries) {
+            const name = String(rawName).replace(/^android:/, '').replace(/-/g, '');
+            if (name === 'fontScale') config.fontScale = Number(rawValue) || 1;
+            else if (name === 'orientation') config.orientation = Number(rawValue) | 0;
+            else if (name === 'screenWidthDp') config.screenWidthDp = Number(rawValue) | 0;
+            else if (name === 'screenHeightDp') config.screenHeightDp = Number(rawValue) | 0;
+            else if (name === 'smallestScreenWidthDp') config.smallestScreenWidthDp = Number(rawValue) | 0;
+            else if (name === 'densityDpi') config.densityDpi = Number(rawValue) | 0;
+            else if (name === 'uiMode') config.uiMode = Number(rawValue) | 0;
+          }
+        },
       },
       instanceFields: new Map([['uiMode:I', 0x10]]),
     })

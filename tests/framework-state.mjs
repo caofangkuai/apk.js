@@ -3678,4 +3678,83 @@ sstat('clearProviderForTest()V', []);
 assert.equal(sstat('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'base_secure', 0]), null);
 }
 
+/* 52. Configuration：屏幕布局换算、限定符、diff、proto dump/read 与默认值 */
+{
+const CONF = 'Landroid/content/res/Configuration;';
+const confCall = (key, self, args = []) => call(CONF, key, self, args);
+const confStat = (key, args = []) => stat(CONF, key, args);
+
+assert.equal(confStat('resetScreenLayout(I)I', [0x04]), 0x24);
+assert.equal(confStat('resetScreenLayout(I)I', [0x22]), 0x22);
+assert.equal(confStat('reduceScreenLayout(III)I', [0x10, 720, 1280]), 0x14);
+assert.equal(confStat('reduceScreenLayout(III)I', [0x10, 320, 480]), 0x12);
+assert.equal(confStat('configurationDiffToString(I)Ljava/lang/String;', [0x0004 | 0x0080]), 'locale orientation');
+assert.equal(confStat('configurationDiffToString(I)Ljava/lang/String;', [0]), 'none');
+assert.equal(confStat('uiModeToString(I)Ljava/lang/String;', [0x20]), 'night');
+assert.equal(confStat('uiModeToString(I)Ljava/lang/String;', [0x11]), 'notnight');
+const localeList = { $peer: { locales: [{ $peer: { language: 'en', region: 'US' } }] } };
+assert.equal(confStat('localesToResourceQualifier(Landroid/os/LocaleList;)Ljava/lang/String;', [localeList]), 'b+en+US');
+
+const cfg = { uiMode: 0x20, fontScale: 1, orientation: 1, screenWidthDp: 360, screenHeightDp: 640, densityDpi: 420, screenLayout: 0x02, colorMode: 0, seq: 1 };
+cfg.locale = { $peer: { language: 'en', region: 'US' } };
+assert.equal(confStat('resourceQualifierString(Landroid/content/res/Configuration;)Ljava/lang/String;', [cfg]),
+  'en-rUS-w360dp-h640dp-port');
+assert.equal(confStat('resourceQualifierString(Landroid/content/res/Configuration;Landroid/util/DisplayMetrics;)Ljava/lang/String;',
+  [cfg, { $peer: { densityDpi: 420 } }]), 'en-rUS-w360dp-h640dp-port-420dpi');
+
+const changed = { ...cfg, fontScale: 2, uiMode: 0x10 };
+const delta = confStat('generateDelta(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)Landroid/content/res/Configuration;', [cfg, changed]);
+assert.equal(delta.fontScale, 2);
+assert.equal(delta.uiMode, 0x10);
+assert.equal(delta.orientation, undefined);
+
+const parsed = { fontScale: 0, orientation: 0, screenWidthDp: 0, screenHeightDp: 0 };
+confStat('readXmlAttrs(Lorg/xmlpull/v1/XmlPullParser;Landroid/content/res/Configuration;)V',
+  [{ $peer: { attributes: { 'android:fontScale': '1.5', orientation: '2', screenWidthDp: '411' } } }, parsed]);
+assert.equal(parsed.fontScale, 1.5);
+assert.equal(parsed.orientation, 2);
+assert.equal(parsed.screenWidthDp, 411);
+
+const proto = { $peer: {} };
+confCall('dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V', cfg, [proto, 123n]);
+assert.equal(proto.$peer.written.length, 1);
+assert.equal(proto.$peer.written[0].fieldId, 123);
+assert.equal(proto.$peer.written[0].config.fontScale, 1);
+confCall('writeResConfigToProto(Landroid/util/proto/ProtoOutputStream;JLandroid/util/DisplayMetrics;)V',
+  cfg, [proto, 124n, { $peer: { densityDpi: 420, widthPixels: 1080, heightPixels: 1920 } }]);
+assert.equal(proto.$peer.written[1].metrics.densityDpi, 420);
+
+const restored = { fontScale: 0, uiMode: 0 };
+confCall('readFromProto(Landroid/util/proto/ProtoInputStream;J)V', restored, [{ $peer: proto.$peer }, 124n]);
+assert.equal(restored.fontScale, 1);
+assert.equal(restored.screenWidthDp, 360);
+
+confCall('unset()V', cfg);
+assert.equal(cfg.fontScale, 1);
+assert.equal(cfg.uiMode, 0);
+assert.equal(cfg.locale, null);
+confCall('makeDefault()V', cfg);
+assert.equal(cfg.uiMode, 0x10);
+assert.equal(cfg.screenWidthDp, 360);
+assert.equal(cfg.densityDpi, 420);
+
+const target = {};
+confCall('setTo(Landroid/content/res/Configuration;II)V', target, [{ $peer: { fontScale: 1.3, uiMode: 0x20 } }, 0, 0]);
+assert.equal(target.fontScale, 1.3);
+assert.equal(target.uiMode, 0x20);
+
+const base = { fontScale: 1, mcc: 310, orientation: 1 };
+assert.equal(confCall('diffPublicOnly(Landroid/content/res/Configuration;)I', base, [{ $peer: { fontScale: 2 } }]), 1);
+assert.equal(confCall('diffPublicOnly(Landroid/content/res/Configuration;)I', base, [{ $peer: { mcc: 460 } }]), 0);
+assert.equal(confCall('diff(Landroid/content/res/Configuration;ZZ)I', base, [{ $peer: { fontScale: 2, mcc: 460 } }, true, false]), 1);
+assert.equal(confCall('diff(Landroid/content/res/Configuration;ZZ)I', base, [{ $peer: {} }, false, false]), 0);
+assert.equal(confCall('diff(Landroid/content/res/Configuration;ZZ)I', base, [{ $peer: {} }, true, false]), 1);
+assert.equal(confCall('isOtherSeqNewer(Landroid/content/res/Configuration;)Z', { seq: 1 }, [{ $peer: { seq: 2 } }]), 1);
+assert.equal(confCall('isOtherSeqNewer(Landroid/content/res/Configuration;)Z', { seq: 2 }, [{ $peer: { seq: 1 } }]), 0);
+assert.equal(confCall('isOtherSeqNewer(Landroid/content/res/Configuration;)Z', { seq: 1 }, [{ $peer: {} }]), 1);
+assert.equal(confCall('clearLocales()V', cfg), undefined);
+assert.equal(cfg.locale, null);
+assert.equal(cfg.locales, null);
+}
+
 console.log('framework state OK');
