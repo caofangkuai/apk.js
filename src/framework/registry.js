@@ -10483,6 +10483,35 @@ function inputMethodManagerInstance(vm) {
       'getModeId()I': () => 1,
     },
   }));
+/** Display 宿主状态：唯一 id、层叠、颜色模式、亮度与访问控制。 */
+function displayState(display) {
+  if (!display || typeof display !== 'object') return display;
+  if (display.$display && typeof display.$display === 'object') return display.$display;
+  display.$display = {
+    uniqueId: 'local:0',
+    displayInfo: null,
+    layerStack: 0,
+    displayType: 0,
+    address: null,
+    ownerUid: 1000,
+    ownerPackageName: 'android',
+    adjustments: null,
+    brightnessDefault: 0.5,
+    brightnessInfo: null,
+    colorMode: 0,
+    requestedColorMode: 0,
+    removeMode: 0,
+    reportedHdrTypes: [1],
+    supportedColorModes: [0, 7, 9],
+    publicPresentation: false,
+    trusted: true,
+  };
+  return display.$display;
+}
+
+const DISPLAY_TYPE_NAMES = ['UNKNOWN', 'INTERNAL', 'EXTERNAL', 'WIFI', 'OVERLAY', 'VIRTUAL'];
+const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR', 'ON_SUSPEND'];
+
   defs.push(nativeDef('Landroid/view/Display;', {
     super: 'Ljava/lang/Object;',
     methods: {
@@ -10567,6 +10596,97 @@ function inputMethodManagerInstance(vm) {
         }
       },
       'toString()Ljava/lang/String;': () => 'DisplayDeviceInfo{"Built-in Screen": 360 x 720}',
+      '<init>(Landroid/hardware/display/DisplayManagerGlobal;ILandroid/view/DisplayInfo;Landroid/view/DisplayAdjustments;)V': (self, [_global, displayId, info, adjustments]) => {
+        const state = displayState(self);
+        state.displayInfo = info ?? null;
+        state.adjustments = adjustments ?? null;
+        state.uniqueId = `local:${toInt(displayId)}`;
+      },
+      '<init>(Landroid/hardware/display/DisplayManagerGlobal;ILandroid/view/DisplayInfo;Landroid/content/res/Resources;)V': (self, [_global, displayId, info]) => {
+        const state = displayState(self);
+        state.displayInfo = info ?? null;
+        state.uniqueId = `local:${toInt(displayId)}`;
+      },
+      'getUniqueId()Ljava/lang/String;': (self) => displayState(self).uniqueId,
+      'getDisplayInfo(Landroid/view/DisplayInfo;)Z': (self, [info], vm) => {
+        if (!info) return false;
+        const width = vm.screen?.width || vm.resources?.width || 360;
+        const height = vm.screen?.height || vm.resources?.height || 720;
+        if (info.$fields) {
+          info.$fields.set('Landroid/view/DisplayInfo;->logicalWidth:I', width);
+          info.$fields.set('Landroid/view/DisplayInfo;->logicalHeight:I', height);
+          info.$fields.set('Landroid/view/DisplayInfo;->appWidth:I', width);
+          info.$fields.set('Landroid/view/DisplayInfo;->appHeight:I', height);
+          info.$fields.set('Landroid/view/DisplayInfo;->rotation:I', 0);
+        } else {
+          info.logicalWidth = width;
+          info.logicalHeight = height;
+          info.appWidth = width;
+          info.appHeight = height;
+          info.rotation = 0;
+        }
+        return true;
+      },
+      'getLayerStack()I': (self) => displayState(self).layerStack | 0,
+      'getType()I': (self) => displayState(self).displayType | 0,
+      'getAddress()Landroid/view/DisplayAddress;': (self) => displayState(self).address,
+      'getOwnerUid()I': (self) => displayState(self).ownerUid | 0,
+      'getOwnerPackageName()Ljava/lang/String;': (self) => displayState(self).ownerPackageName,
+      'getDisplayAdjustments()Landroid/view/DisplayAdjustments;': (self, _args, vm) => {
+        const state = displayState(self);
+        if (!state.adjustments) {
+          state.adjustments = vm.allocateRawObject('Landroid/view/DisplayAdjustments;');
+          state.adjustments.$peer = { vm };
+        }
+        return state.adjustments;
+      },
+      'getBrightnessDefault()F': (self) => Number(displayState(self).brightnessDefault),
+      'getBrightnessInfo()Landroid/hardware/display/BrightnessInfo;': (self, _args, vm) => {
+        const state = displayState(self);
+        if (!state.brightnessInfo) {
+          state.brightnessInfo = vm.allocateRawObject('Landroid/hardware/display/BrightnessInfo;');
+          state.brightnessInfo.$peer = {
+            vm,
+            brightness: state.brightnessDefault,
+            brightnessMinimum: 0,
+            brightnessMaximum: 1,
+          };
+        }
+        return state.brightnessInfo;
+      },
+      'getMaximumSizeDimension()I': (_self, _args, vm) =>
+        Math.max(vm.screen?.width || 360, vm.screen?.height || 720),
+      'requestColorMode(I)V': (self, [colorMode]) => {
+        displayState(self).requestedColorMode = toInt(colorMode);
+      },
+      'getColorMode()I': (self) => displayState(self).colorMode | 0,
+      'getRemoveMode()I': (self) => displayState(self).removeMode | 0,
+      'getReportedHdrTypes()[I': (self, _args, vm) => {
+        const types = displayState(self).reportedHdrTypes;
+        return vm.newArray('[I', types.length, types);
+      },
+      'getSupportedColorModes()[I': (self, _args, vm) => {
+        const modes = displayState(self).supportedColorModes;
+        return vm.newArray('[I', modes.length, modes);
+      },
+      'getSupportedWideColorGamut()[Landroid/graphics/ColorSpace;': (_self, _args, vm) =>
+        vm.newArray('[Landroid/graphics/ColorSpace;', 0, null),
+      'hasAccess(I)Z': (self, [uid]) => {
+        const state = displayState(self);
+        return state.trusted || toInt(uid) === state.ownerUid;
+      },
+      'isPublicPresentation()Z': (self) => !!displayState(self).publicPresentation,
+      'isTrusted()Z': (self) => !!displayState(self).trusted,
+    },
+    staticMethods: {
+      'hasAccess(IIII)Z': () => true,
+      'typeToString(I)Ljava/lang/String;': (_self, [type]) => DISPLAY_TYPE_NAMES[toInt(type)] ?? 'UNKNOWN',
+      'stateToString(I)Ljava/lang/String;': (_self, [state]) => DISPLAY_STATE_NAMES[toInt(state)] ?? 'UNKNOWN',
+      'isSuspendedState(I)Z': (_self, [state]) => toInt(state) === 4 || toInt(state) === 6,
+      'isDozeState(I)Z': (_self, [state]) => toInt(state) === 3 || toInt(state) === 4,
+      'isActiveState(I)Z': (_self, [state]) => [2, 5, 6].includes(toInt(state)),
+      'isOffState(I)Z': (_self, [state]) => toInt(state) === 1,
+      'isOnState(I)Z': (_self, [state]) => toInt(state) === 2,
     },
   }));
   defs.push(

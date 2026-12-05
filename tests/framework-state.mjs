@@ -2935,4 +2935,63 @@ assert.equal(imm.$imm.suggestionPicks[0].text, 'picked');
 assert.equal(imm.$imm.suggestionPicks[0].index, 3);
 }
 
+/* 43. Display：displayInfo 拷贝、层叠/颜色/亮度属性、访问控制与状态映射 */
+{
+const DISPLAY = 'Landroid/view/Display;';
+const display = vm.displayObject().$peer;
+call(DISPLAY, '<init>(Landroid/hardware/display/DisplayManagerGlobal;ILandroid/view/DisplayInfo;Landroid/view/DisplayAdjustments;)V',
+  display, [null, 2, null, null]);
+assert.equal(call(DISPLAY, 'getUniqueId()Ljava/lang/String;', display), 'local:2');
+
+const info = {};
+assert.equal(call(DISPLAY, 'getDisplayInfo(Landroid/view/DisplayInfo;)Z', display, [info]), true);
+assert.equal(info.logicalWidth, vm.screen?.width || vm.resources?.width || 360);
+assert.equal(call(DISPLAY, 'getDisplayInfo(Landroid/view/DisplayInfo;)Z', display, [null]), false);
+assert.equal(call(DISPLAY, 'getLayerStack()I', display), 0);
+assert.equal(call(DISPLAY, 'getType()I', display), 0);
+assert.equal(call(DISPLAY, 'getAddress()Landroid/view/DisplayAddress;', display), null);
+assert.equal(call(DISPLAY, 'getOwnerUid()I', display), 1000);
+assert.equal(call(DISPLAY, 'getOwnerPackageName()Ljava/lang/String;', display), 'android');
+assert.ok(call(DISPLAY, 'getDisplayAdjustments()Landroid/view/DisplayAdjustments;', display).$peer);
+
+assert.equal(call(DISPLAY, 'getBrightnessDefault()F', display), 0.5);
+const brightness = call(DISPLAY, 'getBrightnessInfo()Landroid/hardware/display/BrightnessInfo;', display);
+assert.equal(brightness.$peer.brightness, 0.5);
+assert.equal(brightness.$peer.brightnessMaximum, 1);
+assert.equal(call(DISPLAY, 'getMaximumSizeDimension()I', display),
+  Math.max(vm.screen?.width || 360, vm.screen?.height || 720));
+
+call(DISPLAY, 'requestColorMode(I)V', display, [7]);
+assert.equal(display.$display.requestedColorMode, 7);
+assert.equal(call(DISPLAY, 'getColorMode()I', display), 0);
+assert.equal(call(DISPLAY, 'getRemoveMode()I', display), 0);
+assert.deepEqual(call(DISPLAY, 'getReportedHdrTypes()[I', display).$data, [1]);
+assert.deepEqual(call(DISPLAY, 'getSupportedColorModes()[I', display).$data, [0, 7, 9]);
+assert.equal(call(DISPLAY, 'getSupportedWideColorGamut()[Landroid/graphics/ColorSpace;', display).$data.length, 0);
+
+assert.equal(call(DISPLAY, 'isPublicPresentation()Z', display), false);
+assert.equal(call(DISPLAY, 'isTrusted()Z', display), true);
+assert.equal(call(DISPLAY, 'hasAccess(I)Z', display, [1000]), true);
+display.$display.trusted = false;
+assert.equal(call(DISPLAY, 'hasAccess(I)Z', display, [1000]), true);
+assert.equal(call(DISPLAY, 'hasAccess(I)Z', display, [2000]), false);
+
+assert.equal(stat(DISPLAY, 'hasAccess(IIII)Z', [0, 0, 0, 0]), true);
+assert.equal(stat(DISPLAY, 'typeToString(I)Ljava/lang/String;', [1]), 'INTERNAL');
+assert.equal(stat(DISPLAY, 'typeToString(I)Ljava/lang/String;', [5]), 'VIRTUAL');
+assert.equal(stat(DISPLAY, 'typeToString(I)Ljava/lang/String;', [9]), 'UNKNOWN');
+assert.equal(stat(DISPLAY, 'stateToString(I)Ljava/lang/String;', [2]), 'ON');
+assert.equal(stat(DISPLAY, 'stateToString(I)Ljava/lang/String;', [4]), 'DOZE_SUSPEND');
+assert.equal(stat(DISPLAY, 'isSuspendedState(I)Z', [4]), true);
+assert.equal(stat(DISPLAY, 'isSuspendedState(I)Z', [6]), true);
+assert.equal(stat(DISPLAY, 'isSuspendedState(I)Z', [2]), false);
+assert.equal(stat(DISPLAY, 'isDozeState(I)Z', [3]), true);
+assert.equal(stat(DISPLAY, 'isDozeState(I)Z', [2]), false);
+assert.equal(stat(DISPLAY, 'isActiveState(I)Z', [2]), true);
+assert.equal(stat(DISPLAY, 'isActiveState(I)Z', [1]), false);
+assert.equal(stat(DISPLAY, 'isOffState(I)Z', [1]), true);
+assert.equal(stat(DISPLAY, 'isOffState(I)Z', [2]), false);
+assert.equal(stat(DISPLAY, 'isOnState(I)Z', [2]), true);
+}
+
 console.log('framework state OK');
