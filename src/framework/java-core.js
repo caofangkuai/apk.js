@@ -2456,7 +2456,26 @@ JAVA_CORE_CLASSES['Landroid/content/pm/ConfigurationInfo;'] = nativeDef('Landroi
     ['glEsVersion:I', 0x00030000],
   ],
   methods: {
-    'getGlEsVersion()Ljava/lang/String;': () => '3.0',
+    '<init>(Landroid/content/pm/ConfigurationInfo;)V': (self, [other]) => {
+      const peer = other?.$peer ?? other;
+      if (!peer) return;
+      Object.assign(self, peer);
+    },
+    'getGlEsVersion()Ljava/lang/String;': (self) => {
+      const version = Number(self.glEsVersion ?? self.reqGlEsVersion) || 0;
+      return `${(version >> 16) & 0xffff}.${version & 0xffff}`;
+    },
+    'describeContents()I': () => 0,
+    'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel, flags]) => {
+      const parcelPeer = parcel?.$peer ?? parcel;
+      if (!parcelPeer || typeof parcelPeer !== 'object') return;
+      (parcelPeer.written ||= []).push({
+        kind: 'ConfigurationInfo',
+        reqGlEsVersion: Number(self.reqGlEsVersion) | 0,
+        glEsVersion: Number(self.glEsVersion) | 0,
+        flags: toInt(flags),
+      });
+    },
   },
 });
 
@@ -2551,6 +2570,33 @@ JAVA_CORE_CLASSES['Landroid/app/ActivityManager$MemoryInfo;'] = nativeDef('Landr
     ['totalMem:J', 4 * 1024 * 1024 * 1024],
     ['threshold:J', 256 * 1024 * 1024],
   ],
+  methods: {
+    'describeContents()I': () => 0,
+    'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel, flags]) => {
+      const parcelPeer = parcel?.$peer ?? parcel;
+      if (!parcelPeer || typeof parcelPeer !== 'object') return;
+      (parcelPeer.written ||= []).push({
+        kind: 'ActivityManager.MemoryInfo',
+        availMem: BigInt(self.availMem ?? 0),
+        totalMem: BigInt(self.totalMem ?? 0),
+        threshold: BigInt(self.threshold ?? 0),
+        lowMemory: !!self.lowMemory,
+        flags: toInt(flags),
+      });
+    },
+    'readFromParcel(Landroid/os/Parcel;)V': (self, [parcel]) => {
+      const parcelPeer = parcel?.$peer ?? parcel;
+      const written = parcelPeer?.written;
+      const snapshot = Array.isArray(written)
+        ? [...written].reverse().find((entry) => entry?.kind === 'ActivityManager.MemoryInfo')
+        : null;
+      if (!snapshot) return;
+      self.availMem = snapshot.availMem;
+      self.totalMem = snapshot.totalMem;
+      self.threshold = snapshot.threshold;
+      self.lowMemory = snapshot.lowMemory;
+    },
+  },
 });
 
 function makeExecutor(vm, descriptor = 'Ljava/util/concurrent/ExecutorService;') {
@@ -12710,6 +12756,27 @@ const ANIMATOR_SET_METHODS = {
   },
   'getChildAnimations()Ljava/util/ArrayList;': (self, _args, vm) => makeList(vm, self.children || []),
   'getInterpolator()Landroid/animation/TimeInterpolator;': (self) => self.interpolator ?? null,
+  'doAnimationFrame(J)Z': (self, [frameTime], vm) => {
+    const time = Number(toLong(frameTime));
+    self.lastFrameTime = time;
+    const schedule = computeSetSchedule(vm, self);
+    (self.nodes || []).forEach((node, index) => {
+      try {
+        vm.invokeByName('setCurrentPlayTime', '(J)V', node.animator,
+          [BigInt(Math.max(0, Math.round(time - schedule.starts[index])))]);
+      } catch (_) { /* ignore */ }
+    });
+    self.currentPlayTime = time;
+    return time < schedule.total ? 1 : 0;
+  },
+  'commitAnimationFrame(J)V': (self, [frameTime]) => {
+    self.committedFrameTime = Number(toLong(frameTime));
+  },
+  'shouldPlayTogether()Z': (self) => {
+    if (self.mode === 'together') return 1;
+    if (self.mode === 'sequentially') return 0;
+    return (self.nodes || []).every((node) => !node.after.length && !node.before.length) ? 1 : 0;
+  },
   'reverse()V': (self, _args, vm) => {
     for (const node of self.nodes || []) {
       try { vm.invokeByName('reverse', '()V', node.animator, []); } catch (_) { /* ignore */ }
@@ -13056,10 +13123,48 @@ function interpolatorDef(descriptor, evaluator) {
 }
 
 JAVA_CORE_CLASSES['Landroid/view/animation/LinearInterpolator;'] = interpolatorDef('Landroid/view/animation/LinearInterpolator;', (input) => input);
-JAVA_CORE_CLASSES['Landroid/view/animation/AccelerateInterpolator;'] = interpolatorDef('Landroid/view/animation/AccelerateInterpolator;', (input) => {
-  const value = Math.max(0, Math.min(1, input));
-  return value * value;
+JAVA_CORE_CLASSES['Landroid/view/animation/AccelerateInterpolator;'] = nativeDef('Landroid/view/animation/AccelerateInterpolator;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Landroid/view/animation/Interpolator;', 'Landroid/animation/TimeInterpolator;'],
+  ctor: peerClass(function () { this.factor = 1; }, { factor: 1 }),
+  methods: {
+    '<init>()V': (self) => { self.factor = 1; },
+    '<init>(F)V': (self, [factor]) => { self.factor = Number(factor) || 0; },
+    '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self, [context, attrs]) => {
+      void context;
+      self.factor = interpolatorAttributeFloat(attrs, 'factor', 1);
+    },
+    '<init>(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;)V': (self, [resources, theme, attrs]) => {
+      void resources; void theme;
+      self.factor = interpolatorAttributeFloat(attrs, 'factor', 1);
+    },
+    'getInterpolation(F)F': (self, [input]) => {
+      const value = Math.max(0, Math.min(1, Number(input) || 0));
+      const factor = Number(self.factor);
+      if (!Number.isFinite(factor) || factor === 1) return value * value;
+      return Math.pow(value, 2 * factor);
+    },
+    'createNativeInterpolator()J': (self, _args, vm) => {
+      if (self.nativeInterpolator === undefined) {
+        vm.nativeInterpolatorCounter = (vm.nativeInterpolatorCounter | 0) + 1;
+        self.nativeInterpolator = vm.nativeInterpolatorCounter;
+      }
+      return BigInt(self.nativeInterpolator);
+    },
+  },
 });
+
+/** 从 AttributeSet 读取浮点因子（默认值兜底）。 */
+function interpolatorAttributeFloat(attrs, name, fallback) {
+  const node = attrs?.$attrNode ?? attrs;
+  for (const attr of node?.attrs || []) {
+    if (String(attr?.name || '').endsWith(`:${name}`) || attr?.name === name) {
+      const value = Number(attr.value ?? attr.data);
+      return Number.isFinite(value) ? value : fallback;
+    }
+  }
+  return fallback;
+}
 JAVA_CORE_CLASSES['Landroid/view/animation/AccelerateDecelerateInterpolator;'] = interpolatorDef('Landroid/view/animation/AccelerateDecelerateInterpolator;', (input) => {
   const value = Math.max(0, Math.min(1, input));
   return (Math.cos((value + 1) * Math.PI) / 2) + 0.5;

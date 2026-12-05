@@ -35033,7 +35033,11 @@ function coreGraphicDefs() {
           this.insetsIgnoringVisibilityTypes = new Map();
           this.visibleTypes = new Map();
           this.roundedCorners = new Map();
+          this.roundedCornersObject = null;
           this.privacyIndicatorBounds = null;
+          this.privacyIndicatorBoundsObject = null;
+          this.round = false;
+          this.alwaysConsumeSystemBars = false;
         }
       },
       methods: {
@@ -35074,7 +35078,11 @@ function coreGraphicDefs() {
           self.insetsIgnoringVisibilityTypes = new Map(peer.insetsIgnoringVisibilityTypes || []);
           self.visibleTypes = new Map(peer.visibleTypes || []);
           self.roundedCorners = new Map(peer.roundedCorners || []);
+          self.roundedCornersObject = peer.roundedCornersObject ?? null;
           self.privacyIndicatorBounds = peer.privacyIndicatorBounds ?? null;
+          self.privacyIndicatorBoundsObject = peer.privacyIndicatorBoundsObject ?? null;
+          self.round = !!peer.round;
+          self.alwaysConsumeSystemBars = !!peer.alwaysConsumeSystemBars;
         },
         'setSystemWindowInsets(Landroid/graphics/Insets;)Landroid/view/WindowInsets$Builder;': (self, [insets]) => {
           const peer = insets?.$peer || insets;
@@ -35162,6 +35170,22 @@ function coreGraphicDefs() {
           self.privacyIndicatorBounds = bounds ?? null;
           return self.$object ?? self;
         },
+        'setRoundedCorners(Landroid/view/RoundedCorners;)Landroid/view/WindowInsets$Builder;': (self, [corners]) => {
+          self.roundedCornersObject = corners ?? null;
+          return self.$object ?? self;
+        },
+        'setPrivacyIndicatorBounds(Landroid/view/PrivacyIndicatorBounds;)Landroid/view/WindowInsets$Builder;': (self, [bounds]) => {
+          self.privacyIndicatorBoundsObject = bounds ?? null;
+          return self.$object ?? self;
+        },
+        'setRound(Z)Landroid/view/WindowInsets$Builder;': (self, [value]) => {
+          self.round = !!value;
+          return self.$object ?? self;
+        },
+        'setAlwaysConsumeSystemBars(Z)Landroid/view/WindowInsets$Builder;': (self, [value]) => {
+          self.alwaysConsumeSystemBars = !!value;
+          return self.$object ?? self;
+        },
         'build()Landroid/view/WindowInsets;': (self, _args, vm) => {
           const insets = vm.instantiate('Landroid/view/WindowInsets;', []);
           const peer = vm.registry.getPeer(insets, 'Landroid/view/WindowInsets;') || insets?.$peer;
@@ -35190,7 +35214,11 @@ function coreGraphicDefs() {
             peer.insetsIgnoringVisibilityTypes = new Map(self.insetsIgnoringVisibilityTypes);
             peer.visibleTypes = new Map(self.visibleTypes);
             peer.roundedCorners = new Map(self.roundedCorners);
+            peer.roundedCornersObject = self.roundedCornersObject;
             peer.privacyIndicatorBounds = self.privacyIndicatorBounds;
+            peer.privacyIndicatorBoundsObject = self.privacyIndicatorBoundsObject;
+            peer.round = self.round;
+            peer.alwaysConsumeSystemBars = self.alwaysConsumeSystemBars;
           }
           return insets;
         },
@@ -35549,6 +35577,32 @@ function coreGraphicDefs() {
         'getWidth()F': (self) => self.width ?? 0,
         'getHeight()F': (self) => self.height ?? 0,
         'getOutline(Landroid/graphics/Outline;)V': () => undefined,
+        'resize(FF)V': (self, [width, height], vm) => {
+          const w = Math.max(0, Number(width) || 0);
+          const h = Math.max(0, Number(height) || 0);
+          if (w === (Number(self.width) || 0) && h === (Number(self.height) || 0)) return;
+          self.width = w;
+          self.height = h;
+          const target = self.$object ?? self;
+          if (vm?.invokeByName && self.$object) {
+            try { vm.invokeByName('onResize', '(FF)V', target, [w, h]); } catch (_) { /* 子类未覆盖时忽略 */ }
+          } else if (typeof self.onResize === 'function') {
+            self.onResize(w, h);
+          }
+        },
+        'hasAlpha()Z': () => 1,
+        'onResize(FF)V': (self, [width, height]) => {
+          self.width = Math.max(0, Number(width) || 0);
+          self.height = Math.max(0, Number(height) || 0);
+        },
+        'clone()Landroid/graphics/drawable/shapes/Shape;': (self, _args, vm) => {
+          const descriptor = (self.$object && vm.registry.classNameOf?.(self.$object))
+            || self.$descriptor
+            || 'Landroid/graphics/drawable/shapes/Shape;';
+          const object = vm.allocateRawObject(descriptor);
+          object.$peer = Object.assign(Object.create(Object.getPrototypeOf(self)), self);
+          return object;
+        },
       },
     }),
     nativeDef('Landroid/graphics/drawable/shapes/OvalShape;', {

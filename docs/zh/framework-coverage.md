@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：485
-- 方法/构造函数键（静态统计）：12969
+- 注册的 native 类：486
+- 方法/构造函数键（静态统计）：12992
 
 ## Native 类清单
 
@@ -201,6 +201,7 @@
 | `Landroid/util/Xml;` | registry.js |
 | `Landroid/view/accessibility/AccessibilityManager;` | registry.js |
 | `Landroid/view/accessibility/AccessibilityNodeInfo$AccessibilityAction;` | registry.js |
+| `Landroid/view/animation/AccelerateInterpolator;` | java-core.js |
 | `Landroid/view/animation/CycleInterpolator;` | java-core.js |
 | `Landroid/view/animation/DecelerateInterpolator;` | registry.js |
 | `Landroid/view/animation/Interpolator;` | java-core.js |

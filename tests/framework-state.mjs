@@ -7299,6 +7299,117 @@ assert.equal(cfg.locales, null);
   assert.ok(createdVector);
   assert.equal(stat(VD, 'create(Landroid/content/res/Resources;I)Landroid/graphics/drawable/VectorDrawable;',
     [{ getDrawable: () => null }, 1], vm), null);
+
+  // WindowInsets$Builder：圆角、隐私指示器、round 与 alwaysConsumeSystemBars
+  const WIB = 'Landroid/view/WindowInsets$Builder;';
+  const insetsBuilder = { left: 0, top: 0, right: 0, bottom: 0, roundedCorners: new Map() };
+  const roundedCorners = { $peer: { corners: [1, 2, 3, 4] } };
+  const privacyBounds = { $peer: { bounds: { left: 10, top: 20, right: 30, bottom: 40 } } };
+  assert.equal(call(WIB, 'setRoundedCorners(Landroid/view/RoundedCorners;)Landroid/view/WindowInsets$Builder;',
+    insetsBuilder, [roundedCorners]), insetsBuilder);
+  assert.equal(call(WIB, 'setPrivacyIndicatorBounds(Landroid/view/PrivacyIndicatorBounds;)Landroid/view/WindowInsets$Builder;',
+    insetsBuilder, [privacyBounds]), insetsBuilder);
+  assert.equal(call(WIB, 'setRound(Z)Landroid/view/WindowInsets$Builder;', insetsBuilder, [true]), insetsBuilder);
+  assert.equal(call(WIB, 'setAlwaysConsumeSystemBars(Z)Landroid/view/WindowInsets$Builder;', insetsBuilder, [true]), insetsBuilder);
+  const builtInsets = call(WIB, 'build()Landroid/view/WindowInsets;', insetsBuilder, [], vm);
+  assert.equal(builtInsets.$peer.roundedCornersObject, roundedCorners);
+  assert.equal(builtInsets.$peer.privacyIndicatorBoundsObject, privacyBounds);
+  assert.equal(builtInsets.$peer.round, true);
+  assert.equal(builtInsets.$peer.alwaysConsumeSystemBars, true);
+
+  // Shape：resize 钳制、onResize、hasAlpha 与 clone
+  const SH = 'Landroid/graphics/drawable/shapes/Shape;';
+  const shape = { width: 10, height: 20 };
+  call(SH, 'resize(FF)V', shape, [30, 40]);
+  assert.equal(shape.width, 30);
+  assert.equal(shape.height, 40);
+  call(SH, 'resize(FF)V', shape, [-5, -1]);
+  assert.equal(shape.width, 0);
+  assert.equal(shape.height, 0);
+  call(SH, 'onResize(FF)V', shape, [50, 60]);
+  assert.equal(shape.width, 50);
+  assert.equal(shape.height, 60);
+  assert.equal(call(SH, 'hasAlpha()Z', shape), 1);
+  const shapeClone = call(SH, 'clone()Landroid/graphics/drawable/shapes/Shape;', shape, [], vm);
+  assert.notEqual(shapeClone.$peer, shape);
+  assert.equal(shapeClone.$peer.width, 50);
+  assert.equal(shapeClone.$peer.height, 60);
+
+  // ConfigurationInfo：复制构造、GLES 版本与 Parcel
+  const CI = 'Landroid/content/pm/ConfigurationInfo;';
+  const configurationInfo = { reqGlEsVersion: 0x00020000, glEsVersion: 0x00030002, reqTouchScreen: 3 };
+  const configurationCopy = {};
+  call(CI, '<init>(Landroid/content/pm/ConfigurationInfo;)V', configurationCopy, [configurationInfo]);
+  assert.equal(configurationCopy.glEsVersion, 0x00030002);
+  assert.equal(configurationCopy.reqTouchScreen, 3);
+  assert.equal(call(CI, 'getGlEsVersion()Ljava/lang/String;', configurationInfo), '3.2');
+  assert.equal(call(CI, 'describeContents()I', configurationInfo), 0);
+  const configurationParcel = { $peer: {} };
+  call(CI, 'writeToParcel(Landroid/os/Parcel;I)V', configurationInfo, [configurationParcel, 0]);
+  assert.equal(configurationParcel.$peer.written[0].kind, 'ConfigurationInfo');
+  assert.equal(configurationParcel.$peer.written[0].glEsVersion, 0x00030002);
+
+  // MemoryInfo：Parcel 往返
+  const MI = 'Landroid/app/ActivityManager$MemoryInfo;';
+  const memoryInfo = { availMem: 1024, totalMem: 4096, threshold: 512, lowMemory: true };
+  assert.equal(call(MI, 'describeContents()I', memoryInfo), 0);
+  const memoryParcel = { $peer: {} };
+  call(MI, 'writeToParcel(Landroid/os/Parcel;I)V', memoryInfo, [memoryParcel, 0]);
+  const restoredMemory = {};
+  call(MI, 'readFromParcel(Landroid/os/Parcel;)V', restoredMemory, [memoryParcel]);
+  assert.equal(restoredMemory.availMem, 1024n);
+  assert.equal(restoredMemory.totalMem, 4096n);
+  assert.equal(restoredMemory.threshold, 512n);
+  assert.equal(restoredMemory.lowMemory, true);
+
+  // AnimatorSet：帧推进、commit 与 shouldPlayTogether
+  const ASD = 'Landroid/animation/AnimatorSet;';
+  const animatorDef = new NativeClassDef('Ltest/Anim;', {
+    methods: {
+      'getTotalDuration()J': () => 100n,
+      'setCurrentPlayTime(J)V': (self, [time]) => { self.playTime = time; },
+    },
+  });
+  vm.registry.registerNative(animatorDef);
+  const animatorA = vm.allocateRawObject('Ltest/Anim;');
+  const animatorB = vm.allocateRawObject('Ltest/Anim;');
+  const animatorSet = {
+    children: [animatorA, animatorB],
+    nodes: [
+      { animator: animatorA, after: [], before: [], with: [], delay: 0 },
+      { animator: animatorB, after: [], before: [], with: [], delay: 0 },
+    ],
+    mode: 'together',
+  };
+  assert.equal(call(ASD, 'shouldPlayTogether()Z', animatorSet), 1);
+  assert.equal(call(ASD, 'doAnimationFrame(J)Z', animatorSet, [50n], vm), 1);
+  assert.equal(animatorA.playTime, 50n);
+  assert.equal(call(ASD, 'doAnimationFrame(J)Z', animatorSet, [150n], vm), 0);
+  call(ASD, 'commitAnimationFrame(J)V', animatorSet, [150n]);
+  assert.equal(animatorSet.committedFrameTime, 150);
+  const sequentialSet = {
+    children: [animatorA, animatorB],
+    nodes: [
+      { animator: animatorA, after: [], before: [], with: [], delay: 0 },
+      { animator: animatorB, after: [1], before: [], with: [], delay: 0 },
+    ],
+  };
+  assert.equal(call(ASD, 'shouldPlayTogether()Z', sequentialSet), 0);
+
+  // AccelerateInterpolator：factor 构造、属性解析与 native 句柄
+  const AI = 'Landroid/view/animation/AccelerateInterpolator;';
+  const accelerateDefault = { factor: 1 };
+  assert.equal(call(AI, 'getInterpolation(F)F', accelerateDefault, [0.5]), 0.25);
+  const accelerateFactor = {};
+  call(AI, '<init>(F)V', accelerateFactor, [2]);
+  assert.ok(Math.abs(call(AI, 'getInterpolation(F)F', accelerateFactor, [0.5]) - 0.0625) < 1e-6);
+  const accelerateAttrs = {};
+  const accelerateAttrSet = { $attrNode: { attrs: [{ name: 'android:factor', value: '1.5', dataType: 0x04 }] } };
+  call(AI, '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V', accelerateAttrs, [null, accelerateAttrSet]);
+  assert.ok(Math.abs(call(AI, 'getInterpolation(F)F', accelerateAttrs, [0.5]) - 0.125) < 1e-6);
+  const nativeInterpolator = call(AI, 'createNativeInterpolator()J', accelerateFactor, [], vm);
+  assert.ok(nativeInterpolator > 0n);
+  assert.equal(call(AI, 'createNativeInterpolator()J', accelerateFactor, [], vm), nativeInterpolator);
 }
 
 console.log('framework state OK');
