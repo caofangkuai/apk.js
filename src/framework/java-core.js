@@ -3520,7 +3520,10 @@ JAVA_CORE_CLASSES['Landroid/graphics/drawable/RippleDrawable;'] = nativeDef('Lan
     this.content = null;
     this.mask = null;
     this.rippleColor = null;
-  }, { content: null, mask: null, rippleColor: null }),
+    this.radius = -1;
+    this.paddingMode = 0;
+    this.forceSoftware = false;
+  }, { content: null, mask: null, rippleColor: null, radius: -1, paddingMode: 0, forceSoftware: false }),
   methods: {
     '<init>(Landroid/content/res/ColorStateList;)V': (self, [colorStateList]) => {
       self.rippleColor = colorStateList;
@@ -3533,6 +3536,21 @@ JAVA_CORE_CLASSES['Landroid/graphics/drawable/RippleDrawable;'] = nativeDef('Lan
     'setDrawableByLayerId(ILandroid/graphics/drawable/Drawable;)Z': (self, [_id, drawable]) => {
       self.content = drawable;
       return true;
+    },
+    'setEffectColor(Landroid/content/res/ColorStateList;)V': (self, [colorStateList], vm) => {
+      if (colorStateList === null || colorStateList === undefined) {
+        vm?.throwException?.('Ljava/lang/IllegalArgumentException;', 'color cannot be null');
+        return;
+      }
+      self.rippleColor = colorStateList;
+    },
+    'getEffectColor()Landroid/content/res/ColorStateList;': (self) => self.rippleColor ?? null,
+    'getRadius()I': (self) => toInt(self.radius),
+    'setPaddingMode(I)V': (self, [mode]) => {
+      self.paddingMode = toInt(mode);
+    },
+    'setForceSoftware(Z)V': (self, [force]) => {
+      self.forceSoftware = !!force;
     },
   },
 });

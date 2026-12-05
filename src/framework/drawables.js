@@ -1942,7 +1942,10 @@ const RippleDrawableDef = nativeDef('Landroid/graphics/drawable/RippleDrawable;'
     this.mask = null;
     this.rippleColor = null;
     this.alpha = 255;
-  }, { kind: 'ripple' }),
+    this.maxRadius = -1;
+    this.paddingMode = 0;
+    this.forceSoftware = false;
+  }, { kind: 'ripple', maxRadius: -1, paddingMode: 0, forceSoftware: false }),
   methods: {
     '<init>(Landroid/content/res/ColorStateList;)V': (self, [csl]) => { self.rippleColor = csl ?? null; },
     '<init>(Landroid/content/res/ColorStateList;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V': (self, [csl, content, mask]) => {
@@ -1951,6 +1954,17 @@ const RippleDrawableDef = nativeDef('Landroid/graphics/drawable/RippleDrawable;'
       self.mask = mask ?? null;
     },
     'setColor(Landroid/content/res/ColorStateList;)V': (self, [csl]) => { self.rippleColor = csl ?? null; },
+    'setEffectColor(Landroid/content/res/ColorStateList;)V': (self, [csl], vm) => {
+      if (csl === null || csl === undefined) {
+        vm?.throwException?.('Ljava/lang/IllegalArgumentException;', 'color cannot be null');
+        return;
+      }
+      self.rippleColor = csl;
+    },
+    'getEffectColor()Landroid/content/res/ColorStateList;': (self) => self.rippleColor ?? null,
+    'getRadius()I': (self) => toInt(self.maxRadius !== undefined ? self.maxRadius : self.radius),
+    'setPaddingMode(I)V': (self, [mode]) => { self.paddingMode = toInt(mode); },
+    'setForceSoftware(Z)V': (self, [force]) => { self.forceSoftware = !!force; },
     'setRadius(I)V': (self, [radius]) => { self.maxRadius = toInt(radius); },
     'setHotspot(FF)V': (self, [x, y]) => { self.hotspotX = Number(x) || 0; self.hotspotY = Number(y) || 0; },
     'setHotspotBounds(IIII)V': (self, [left, top, right, bottom]) => {
@@ -2637,6 +2651,32 @@ const AnimatedVectorDrawableDef = nativeDef('Landroid/graphics/drawable/Animated
   },
 });
 
+function applyOutlineBounds(self, bounds, radius, oval) {
+  if (bounds.left >= bounds.right || bounds.top >= bounds.bottom) {
+    self.outlineEmpty = true;
+    self.outlineOval = false;
+    self.outlinePath = false;
+    return;
+  }
+  self.outlineEmpty = false;
+  self.outlineRect = { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom };
+  self.outlineRadius = radius;
+  self.outlineOval = oval;
+  self.outlinePath = false;
+  self.outlineCommands = null;
+}
+
+function copyOutlineState(self, other) {
+  const peer = other?.$peer || other || {};
+  self.outlineEmpty = peer.outlineEmpty !== false;
+  self.outlineRect = { ...(peer.outlineRect || { left: 0, top: 0, right: 0, bottom: 0 }) };
+  self.outlineRadius = Number(peer.outlineRadius) || 0;
+  self.alpha = peer.alpha === undefined ? 1 : Number(peer.alpha);
+  self.outlineOval = !!peer.outlineOval;
+  self.outlinePath = !!peer.outlinePath;
+  self.outlineCommands = Array.isArray(peer.outlineCommands) ? [...peer.outlineCommands] : null;
+}
+
 const OutlineDef = nativeDef('Landroid/graphics/Outline;', {
   super: 'Ljava/lang/Object;',
   ctor: peerClass(function () {
@@ -2646,10 +2686,45 @@ const OutlineDef = nativeDef('Landroid/graphics/Outline;', {
     this.alpha = 1;
   }),
   methods: {
+    '<init>(Landroid/graphics/Outline;)V': (self, [other]) => {
+      copyOutlineState(self, other);
+    },
+    'set(Landroid/graphics/Outline;)V': (self, [other]) => {
+      copyOutlineState(self, other);
+    },
     'setEmpty()V': (self) => {
       self.outlineEmpty = true;
       self.outlineRadius = 0;
       self.outlineRect = { left: 0, top: 0, right: 0, bottom: 0 };
+      self.outlineOval = false;
+      self.outlinePath = false;
+      self.outlineCommands = null;
+    },
+    'setRect(Landroid/graphics/Rect;)V': (self, [rect]) => {
+      const bounds = boundsFromRect(rect);
+      applyOutlineBounds(self, bounds, 0, false);
+    },
+    'setRoundRect(Landroid/graphics/Rect;F)V': (self, [rect, radius]) => {
+      const bounds = boundsFromRect(rect);
+      applyOutlineBounds(self, bounds, Number(radius) || 0, false);
+    },
+    'setOval(Landroid/graphics/Rect;)V': (self, [rect]) => {
+      const bounds = boundsFromRect(rect);
+      applyOutlineBounds(self, bounds, (bounds.bottom - bounds.top) / 2, true);
+    },
+    'setConvexPath(Landroid/graphics/Path;)V': (self, [path]) => {
+      const peer = path?.$peer || path;
+      const commands = peer?.commands || [];
+      if (!commands.length) {
+        self.outlineEmpty = true;
+        return;
+      }
+      self.outlineEmpty = false;
+      self.outlinePath = true;
+      self.outlineOval = false;
+      self.outlineCommands = commands;
+      const rect = peer?.bounds || peer?.getBounds?.() || null;
+      if (rect) self.outlineRect = { left: rect.left | 0, top: rect.top | 0, right: rect.right | 0, bottom: rect.bottom | 0 };
     },
     'setRect(IIII)V': (self, [left, top, right, bottom]) => {
       const values = [toInt(left), toInt(top), toInt(right), toInt(bottom)];

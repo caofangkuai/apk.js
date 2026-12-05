@@ -611,7 +611,25 @@ function bitmapScaled(bitmap, targetDensity, useHeight = false) {
 function makeBitmapObject(vm, width, height, source = null) {
   const object = vm.allocateRawObject('Landroid/graphics/Bitmap;');
   object.$peer = new Bitmap(null, Math.max(0, toInt(width)), Math.max(0, toInt(height)), source);
+  if (vm?.bitmapDefaultDensity) object.$peer.density = vm.bitmapDefaultDensity;
   return object;
+}
+
+/** ResolveInfo 内部组件/应用信息的 peer 解析（字段可能来自 DEX $fields 或宿主流）。 */
+function resolveInfoComponentPeer(self) {
+  const component = peerField(self, 'activityInfo') ?? peerField(self, 'serviceInfo') ?? peerField(self, 'providerInfo');
+  return component ? (component.$peer ?? component) : null;
+}
+
+function resolveInfoApplicationPeer(component) {
+  if (!component) return null;
+  const application = peerField(component, 'applicationInfo');
+  return application ? (application.$peer ?? application) : null;
+}
+
+/** 按 AOSP PackageInfo.composeLongVersionCode 合并 major/minor 版本号。 */
+function packageInfoComposeVersionCode(majorVersionCode, versionCode) {
+  return BigInt.asIntN(64, (BigInt(majorVersionCode) << 32n) | (BigInt(versionCode) & 0xffffffffn));
 }
 
 /** 创建携带快照数组的 java.util.Iterator（hasNext/next 由 java.util.Iterator 宿主实现）。 */
@@ -22459,8 +22477,46 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         'sameAs(Landroid/graphics/Bitmap;)Z': (self, [other]) => self === (other?.$peer ?? other),
         'prepareToDraw()V': () => undefined,
         'getHardwareBuffer()Landroid/hardware/HardwareBuffer;': () => null,
+        'getNativeInstance()J': (self, _args, vm) => {
+          if (self.nativeInstance === undefined) {
+            vm.nativeInstanceCounter = (vm.nativeInstanceCounter | 0) + 1;
+            self.nativeInstance = vm.nativeInstanceCounter;
+          }
+          return BigInt(self.nativeInstance);
+        },
+        'createAshmemBitmap()Landroid/graphics/Bitmap;': (self, _args, vm) => {
+          if (!self.image && !self.width) return null;
+          const copy = makeBitmapObject(vm, self.width, self.height, self.source ?? null);
+          const peer = copy.$peer;
+          peer.image = self.image ?? null;
+          peer.fill = self.fill;
+          peer.config = self.config;
+          peer.hasAlpha = self.hasAlpha;
+          peer.premultiplied = self.premultiplied;
+          peer.density = self.density;
+          peer.nativeInstance = self.nativeInstance;
+          return copy;
+        },
+        'getOpticalInsets(Landroid/graphics/Rect;)V': (self, [rect]) => {
+          const optical = self.ninePatchInsets?.opticalRect;
+          if (!optical) {
+            writeRectPeer(rect, 0, 0, 0, 0);
+            return;
+          }
+          writeRectPeer(rect, optical.left, optical.top, optical.right, optical.bottom);
+        },
+        'getNinePatchInsets()Landroid/graphics/NinePatch$InsetStruct;': (self) => self.ninePatchInsets ?? null,
       },
       staticMethods: {
+        'setDefaultDensity(I)V': (_self, [density], vm) => {
+          if (vm) vm.bitmapDefaultDensity = toInt(density);
+        },
+        'scaleFromDensity(III)I': (_self, [size, sourceDensity, targetDensity]) => {
+          const source = toInt(sourceDensity);
+          const target = toInt(targetDensity);
+          if (!source || !target || source === target) return toInt(size);
+          return Math.trunc((toInt(size) * target + (source >> 1)) / source);
+        },
         'wrapHardwareBuffer(Landroid/hardware/HardwareBuffer;Landroid/graphics/ColorSpace;)Landroid/graphics/Bitmap;': (_self, _args, vm) => makeBitmapObject(vm, 1, 1),
         'createBitmap(Landroid/graphics/Bitmap;)Landroid/graphics/Bitmap;': (_self, [source], vm) => {
           const peer = source?.$peer ?? source;
@@ -25121,8 +25177,33 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
     nativeDef('Landroid/content/pm/PackageInfo;', {
       super: 'Ljava/lang/Object;',
       methods: {
-        'getLongVersionCode()J': (self) => BigInt(Number(self.versionCode) || 0),
+        'getLongVersionCode()J': (self) =>
+          packageInfoComposeVersionCode(Number(self.versionCodeMajor) | 0, Number(self.versionCode) | 0),
+        'setLongVersionCode(J)V': (self, [longVersionCode]) => {
+          const value = typeof longVersionCode === 'bigint' ? longVersionCode : BigInt(Math.trunc(Number(longVersionCode) || 0));
+          self.versionCodeMajor = Number(BigInt.asIntN(32, value >> 32n));
+          self.versionCode = Number(BigInt.asIntN(32, value));
+        },
+        'isOverlayPackage()Z': (self) => (self.overlayTarget !== null && self.overlayTarget !== undefined ? 1 : 0),
+        'isStaticOverlayPackage()Z': (self) =>
+          (self.overlayTarget !== null && self.overlayTarget !== undefined && !!self.mOverlayIsStatic ? 1 : 0),
+        'describeContents()I': () => 0,
+        'writeToParcel(Landroid/os/Parcel;I)V': (self, [parcel, flags]) => {
+          writeParcelSnapshot(parcel, {
+            kind: 'PackageInfo',
+            packageName: self.packageName,
+            versionCode: Number(self.versionCode) | 0,
+            versionCodeMajor: Number(self.versionCodeMajor) | 0,
+            overlayTarget: self.overlayTarget,
+            overlayIsStatic: !!self.mOverlayIsStatic,
+            parcelFlags: toInt(flags),
+          });
+        },
         'toString()Ljava/lang/String;': (self) => `PackageInfo{${self.packageName}}`,
+      },
+      staticMethods: {
+        'composeLongVersionCode(II)J': (_self, [majorVersionCode, versionCode]) =>
+          packageInfoComposeVersionCode(toInt(majorVersionCode), toInt(versionCode)),
       },
     })
   );
@@ -25146,15 +25227,63 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           this.nonLocalizedLabel = null;
           this.icon = 0;
           this.resolvePackageName = null;
+          this.autoResolutionAllowed = false;
         }
       },
       methods: {
-        '<init>()V': () => undefined,
+        '<init>()V': (self) => {
+          self.autoResolutionAllowed = false;
+        },
+        '<init>(Z)V': (self, [autoResolutionAllowed]) => {
+          self.autoResolutionAllowed = !!autoResolutionAllowed;
+        },
         '<init>(Landroid/content/pm/ResolveInfo;)V': (self, [other]) => {
-          const peer = other?.$peer || {};
+          const peer = other?.$peer ?? other ?? {};
           for (const name of RESOLVE_INFO_FIELDS) {
             if (peer[name] !== undefined) self[name] = peer[name];
           }
+          self.autoResolutionAllowed = !!peer.autoResolutionAllowed;
+        },
+        'getComponentInfo()Landroid/content/pm/ComponentInfo;': (self) =>
+          peerField(self, 'activityInfo') ?? peerField(self, 'serviceInfo') ?? peerField(self, 'providerInfo') ?? null,
+        'resolveLabelResId()I': (self) => {
+          const own = Number(peerField(self, 'labelRes')) | 0;
+          if (own) return own;
+          const component = resolveInfoComponentPeer(self);
+          if (!component) return 0;
+          const label = Number(peerField(component, 'labelRes')) | 0;
+          if (label) return label;
+          return Number(peerField(resolveInfoApplicationPeer(component), 'labelRes')) | 0;
+        },
+        'resolveIconResId()I': (self) => {
+          const own = Number(peerField(self, 'icon')) | 0;
+          if (own) return own;
+          const component = resolveInfoComponentPeer(self);
+          if (!component) return 0;
+          const icon = Number(peerField(component, 'icon')) | 0;
+          if (icon) return icon;
+          return Number(peerField(resolveInfoApplicationPeer(component), 'icon')) | 0;
+        },
+        'isAutoResolutionAllowed()Z': (self) => (peerField(self, 'autoResolutionAllowed') ? 1 : 0),
+        'dump(Landroid/util/Printer;Ljava/lang/String;I)V': (self, [printer, prefix, dumpFlags]) => {
+          const target = printer?.$peer ?? printer;
+          const text = String(jsString(prefix) ?? '');
+          const component = resolveInfoComponentPeer(self);
+          const filter = peerField(self, 'filter');
+          target?.println?.(`${text}ResolveInfo{`);
+          if (filter) target?.println?.(`${text}  filter=${jsString(filter)}`);
+          target?.println?.(`${text}  priority=${Number(peerField(self, 'priority')) | 0}`);
+          target?.println?.(`${text}  preferredOrder=${Number(peerField(self, 'preferredOrder')) | 0}`);
+          target?.println?.(`${text}  match=${Number(peerField(self, 'match')) | 0}`);
+          target?.println?.(`${text}  specificIndex=${Number(peerField(self, 'specificIndex')) | 0}`);
+          target?.println?.(`${text}  isDefault=${peerField(self, 'isDefault') ? 1 : 0}`);
+          target?.println?.(`${text}  labelRes=0x${(Number(peerField(self, 'labelRes')) >>> 0).toString(16)}`);
+          target?.println?.(`${text}  nonLocalizedLabel=${jsString(peerField(self, 'nonLocalizedLabel') ?? 'null')}`);
+          target?.println?.(`${text}  icon=0x${(Number(peerField(self, 'icon')) >>> 0).toString(16)}`);
+          target?.println?.(`${text}  resolvePackageName=${jsString(peerField(self, 'resolvePackageName') ?? 'null')}`);
+          target?.println?.(`${text}  autoResolutionAllowed=${peerField(self, 'autoResolutionAllowed') ? 1 : 0}`);
+          target?.println?.(`${text}  component=${jsString(peerField(component, 'name') ?? 'null')}`);
+          target?.println?.(`${text}  dumpFlags=0x${(toInt(dumpFlags) >>> 0).toString(16)}}`);
         },
         'loadLabel(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;': (self, _args, vm) =>
           peerField(self, 'nonLocalizedLabel') ?? applicationLabel(vm, peerField(self, 'resolvePackageName') ?? vm?.packageName ?? ''),
@@ -29902,7 +30031,39 @@ function signalStrengthCell(vm, descriptor, level, dbm) {
   );
 
   defs.push(
-    nativeDef('Landroid/location/LocationListener;', { super: 'Ljava/lang/Object;' })
+    nativeDef('Landroid/location/LocationListener;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'onLocationChanged(Landroid/location/Location;)V': (self, [location]) => {
+          self.lastLocation = location ?? null;
+        },
+        'onLocationChanged(Ljava/util/List;)V': (self, [locations]) => {
+          const items = locations?.$data || locations || [];
+          self.lastLocations = items;
+          if (items.length) self.lastLocation = items[items.length - 1];
+        },
+        'onFlushComplete(I)V': (self, [requestCode]) => {
+          self.lastFlushRequestCode = toInt(requestCode);
+        },
+        'onStatusChanged(Ljava/lang/String;ILandroid/os/Bundle;)V': (self, [provider, status, extras]) => {
+          self.lastStatus = {
+            provider: jsString(provider),
+            status: toInt(status),
+            extras: extras ?? null,
+          };
+        },
+        'onProviderEnabled(Ljava/lang/String;)V': (self, [provider]) => {
+          const name = jsString(provider);
+          self.enabledProviders = [...new Set([...(self.enabledProviders || []), name])];
+          self.disabledProviders = (self.disabledProviders || []).filter((item) => item !== name);
+        },
+        'onProviderDisabled(Ljava/lang/String;)V': (self, [provider]) => {
+          const name = jsString(provider);
+          self.disabledProviders = [...new Set([...(self.disabledProviders || []), name])];
+          self.enabledProviders = (self.enabledProviders || []).filter((item) => item !== name);
+        },
+      },
+    })
   );
 
   defs.push(

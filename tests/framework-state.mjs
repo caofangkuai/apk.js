@@ -6620,6 +6620,146 @@ assert.equal(cfg.locales, null);
   const typeReference = { $peer: {} };
   call(CK, '<init>(Ljava/lang/String;Landroid/hardware/camera2/utils/TypeReference;)V', typeRefKey, ['T', typeReference]);
   assert.equal(typeRefKey.typeReference, typeReference);
+
+  // Bitmap：默认密度、native 句柄、ashmem 拷贝、NinePatch 内边距与密度换算
+  const BM = 'Landroid/graphics/Bitmap;';
+  const sourceBitmap = stat(BM, 'createBitmap(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;', [4, 2, null]);
+  stat(BM, 'setDefaultDensity(I)V', [320]);
+  const defaultDensityBitmap = stat(BM, 'createBitmap(Landroid/graphics/Bitmap;)Landroid/graphics/Bitmap;', [sourceBitmap]);
+  assert.equal(call(BM, 'getDensity()I', defaultDensityBitmap.$peer), 320);
+  const nativeInstance = call(BM, 'getNativeInstance()J', sourceBitmap.$peer);
+  assert.ok(nativeInstance > 0n);
+  assert.equal(call(BM, 'getNativeInstance()J', sourceBitmap.$peer), nativeInstance);
+  const ashmemBitmap = call(BM, 'createAshmemBitmap()Landroid/graphics/Bitmap;', sourceBitmap.$peer, [], vm);
+  assert.notEqual(ashmemBitmap.$peer, sourceBitmap.$peer);
+  assert.equal(ashmemBitmap.$peer.width, 4);
+  assert.equal(ashmemBitmap.$peer.height, 2);
+  assert.equal(ashmemBitmap.$peer.nativeInstance, Number(nativeInstance));
+  assert.equal(call(BM, 'getNinePatchInsets()Landroid/graphics/NinePatch$InsetStruct;', sourceBitmap.$peer), null);
+  const opticalRect = { $peer: {} };
+  call(BM, 'getOpticalInsets(Landroid/graphics/Rect;)V', sourceBitmap.$peer, [opticalRect]);
+  assert.deepEqual(opticalRect.$peer, { left: 0, top: 0, right: 0, bottom: 0 });
+  const ninePatchInsets = { opticalRect: { left: 1, top: 2, right: 3, bottom: 4 } };
+  sourceBitmap.$peer.ninePatchInsets = ninePatchInsets;
+  assert.equal(call(BM, 'getNinePatchInsets()Landroid/graphics/NinePatch$InsetStruct;', sourceBitmap.$peer), ninePatchInsets);
+  call(BM, 'getOpticalInsets(Landroid/graphics/Rect;)V', sourceBitmap.$peer, [opticalRect]);
+  assert.deepEqual(opticalRect.$peer, { left: 1, top: 2, right: 3, bottom: 4 });
+  assert.equal(stat(BM, 'scaleFromDensity(III)I', [100, 160, 320]), 200);
+  assert.equal(stat(BM, 'scaleFromDensity(III)I', [100, 160, 160]), 100);
+  assert.equal(stat(BM, 'scaleFromDensity(III)I', [100, 0, 320]), 100);
+  assert.equal(stat(BM, 'scaleFromDensity(III)I', [3, 160, 240]), 5);
+
+  // PackageInfo：长版本号合并、覆盖包标记与 Parcel 写入
+  const PI = 'Landroid/content/pm/PackageInfo;';
+  const packageInfo = { packageName: 'com.example', versionCode: 5, versionCodeMajor: 2 };
+  assert.equal(call(PI, 'getLongVersionCode()J', packageInfo), (2n << 32n) | 5n);
+  assert.equal(stat(PI, 'composeLongVersionCode(II)J', [0, 123]), 123n);
+  call(PI, 'setLongVersionCode(J)V', packageInfo, [(1n << 32n) | 7n]);
+  assert.equal(packageInfo.versionCodeMajor, 1);
+  assert.equal(packageInfo.versionCode, 7);
+  assert.equal(call(PI, 'getLongVersionCode()J', packageInfo), (1n << 32n) | 7n);
+  assert.equal(call(PI, 'isOverlayPackage()Z', packageInfo), 0);
+  packageInfo.overlayTarget = 'com.base';
+  assert.equal(call(PI, 'isOverlayPackage()Z', packageInfo), 1);
+  assert.equal(call(PI, 'isStaticOverlayPackage()Z', packageInfo), 0);
+  packageInfo.mOverlayIsStatic = true;
+  assert.equal(call(PI, 'isStaticOverlayPackage()Z', packageInfo), 1);
+  assert.equal(call(PI, 'describeContents()I', packageInfo), 0);
+  const packageInfoParcel = { $peer: { written: [] } };
+  call(PI, 'writeToParcel(Landroid/os/Parcel;I)V', packageInfo, [packageInfoParcel, 0]);
+  assert.equal(packageInfoParcel.$peer.written.at(-1).kind, 'PackageInfo');
+  assert.equal(packageInfoParcel.$peer.written.at(-1).versionCodeMajor, 1);
+
+  // ResolveInfo：组件解析、标签/图标资源回退、自动解析标记与 dump
+  const RI = 'Landroid/content/pm/ResolveInfo;';
+  const resolveInfo = {};
+  call(RI, '<init>()V', resolveInfo);
+  assert.equal(call(RI, 'isAutoResolutionAllowed()Z', resolveInfo), 0);
+  call(RI, '<init>(Z)V', resolveInfo, [true]);
+  assert.equal(call(RI, 'isAutoResolutionAllowed()Z', resolveInfo), 1);
+  assert.equal(call(RI, 'getComponentInfo()Landroid/content/pm/ComponentInfo;', resolveInfo), null);
+  const componentInfo = { $peer: { name: 'MainActivity', labelRes: 0, icon: 0, applicationInfo: { $peer: { labelRes: 0x7f010001, icon: 0x7f020002 } } } };
+  resolveInfo.activityInfo = componentInfo;
+  assert.equal(call(RI, 'getComponentInfo()Landroid/content/pm/ComponentInfo;', resolveInfo), componentInfo);
+  assert.equal(call(RI, 'resolveLabelResId()I', resolveInfo), 0x7f010001);
+  assert.equal(call(RI, 'resolveIconResId()I', resolveInfo), 0x7f020002);
+  resolveInfo.labelRes = 0x7f030003;
+  resolveInfo.icon = 0x7f040004;
+  assert.equal(call(RI, 'resolveLabelResId()I', resolveInfo), 0x7f030003);
+  assert.equal(call(RI, 'resolveIconResId()I', resolveInfo), 0x7f040004);
+  const dumpLines = [];
+  const dumpPrinter = { $peer: { println: (line) => dumpLines.push(line) } };
+  call(RI, 'dump(Landroid/util/Printer;Ljava/lang/String;I)V', resolveInfo, [dumpPrinter, '  ', 0]);
+  assert.match(dumpLines.join('\n'), /ResolveInfo\{/);
+  assert.match(dumpLines.join('\n'), /MainActivity/);
+  assert.match(dumpLines.join('\n'), /autoResolutionAllowed=1/);
+  const copiedResolveInfo = {};
+  call(RI, '<init>(Landroid/content/pm/ResolveInfo;)V', copiedResolveInfo, [resolveInfo]);
+  assert.equal(call(RI, 'isAutoResolutionAllowed()Z', copiedResolveInfo), 1);
+  assert.equal(call(RI, 'resolveLabelResId()I', copiedResolveInfo), 0x7f030003);
+
+  // LocationListener：位置、列表、flush、状态与 provider 开关状态
+  const LL = 'Landroid/location/LocationListener;';
+  const locationListener = { $peer: {} };
+  const locationA = { $peer: { latitude: 30 } };
+  const locationB = { $peer: { latitude: 31 } };
+  call(LL, 'onLocationChanged(Landroid/location/Location;)V', locationListener, [locationA]);
+  assert.equal(locationListener.lastLocation, locationA);
+  call(LL, 'onLocationChanged(Ljava/util/List;)V', locationListener, [vm.newArray('[Landroid/location/Location;', 2, [locationA, locationB])]);
+  assert.equal(locationListener.lastLocation, locationB);
+  assert.equal(locationListener.lastLocations.length, 2);
+  call(LL, 'onFlushComplete(I)V', locationListener, [7]);
+  assert.equal(locationListener.lastFlushRequestCode, 7);
+  call(LL, 'onStatusChanged(Ljava/lang/String;ILandroid/os/Bundle;)V', locationListener, ['gps', 2, { $peer: {} }]);
+  assert.deepEqual(locationListener.lastStatus.provider, 'gps');
+  assert.deepEqual(locationListener.lastStatus.status, 2);
+  call(LL, 'onProviderEnabled(Ljava/lang/String;)V', locationListener, ['gps']);
+  call(LL, 'onProviderEnabled(Ljava/lang/String;)V', locationListener, ['network']);
+  assert.deepEqual(locationListener.enabledProviders, ['gps', 'network']);
+  call(LL, 'onProviderDisabled(Ljava/lang/String;)V', locationListener, ['gps']);
+  assert.deepEqual(locationListener.enabledProviders, ['network']);
+  assert.deepEqual(locationListener.disabledProviders, ['gps']);
+
+  // Outline：Rect/RoundRect/Oval/ConvexPath 设置与复制构造
+  const OL = 'Landroid/graphics/Outline;';
+  const outline = { radius: 0 };
+  const outlineRect = { $peer: { left: 1, top: 2, right: 11, bottom: 12 } };
+  call(OL, 'setRoundRect(Landroid/graphics/Rect;F)V', outline, [outlineRect, 3]);
+  assert.equal(outline.outlineEmpty, false);
+  assert.deepEqual(outline.outlineRect, { left: 1, top: 2, right: 11, bottom: 12 });
+  assert.equal(outline.outlineRadius, 3);
+  call(OL, 'setOval(Landroid/graphics/Rect;)V', outline, [outlineRect]);
+  assert.equal(outline.outlineOval, true);
+  assert.equal(outline.outlineRadius, 5);
+  call(OL, 'setRect(Landroid/graphics/Rect;)V', outline, [outlineRect]);
+  assert.equal(outline.outlineOval, false);
+  assert.equal(outline.outlineRadius, 0);
+  const convexPath = { $peer: { commands: [['M', 0, 0]], bounds: { left: 0, top: 0, right: 5, bottom: 5 } } };
+  call(OL, 'setConvexPath(Landroid/graphics/Path;)V', outline, [convexPath]);
+  assert.equal(outline.outlinePath, true);
+  assert.deepEqual(outline.outlineRect, { left: 0, top: 0, right: 5, bottom: 5 });
+  const copiedOutline = {};
+  call(OL, '<init>(Landroid/graphics/Outline;)V', copiedOutline, [outline]);
+  assert.equal(copiedOutline.outlinePath, true);
+  assert.deepEqual(copiedOutline.outlineRect, { left: 0, top: 0, right: 5, bottom: 5 });
+  const assignedOutline = {};
+  call(OL, 'set(Landroid/graphics/Outline;)V', assignedOutline, [outline]);
+  assert.equal(assignedOutline.outlineEmpty, false);
+  assert.equal(assignedOutline.outlinePath, true);
+
+  // RippleDrawable：效果色、半径、内边距模式与强制软件渲染
+  const RD = 'Landroid/graphics/drawable/RippleDrawable;';
+  const rippleDrawable = { rippleColor: null, radius: -1, paddingMode: 0, forceSoftware: false };
+  assert.equal(call(RD, 'getEffectColor()Landroid/content/res/ColorStateList;', rippleDrawable), null);
+  assert.equal(call(RD, 'getRadius()I', rippleDrawable), -1);
+  const rippleColor = { $peer: { color: 0xff00ff00 } };
+  call(RD, 'setEffectColor(Landroid/content/res/ColorStateList;)V', rippleDrawable, [rippleColor], vm);
+  assert.equal(call(RD, 'getEffectColor()Landroid/content/res/ColorStateList;', rippleDrawable), rippleColor);
+  call(RD, 'setPaddingMode(I)V', rippleDrawable, [1]);
+  assert.equal(rippleDrawable.paddingMode, 1);
+  call(RD, 'setForceSoftware(Z)V', rippleDrawable, [true]);
+  assert.equal(rippleDrawable.forceSoftware, true);
+  assert.throws(() => call(RD, 'setEffectColor(Landroid/content/res/ColorStateList;)V', rippleDrawable, [null], vm));
 }
 
 console.log('framework state OK');
