@@ -601,6 +601,33 @@ const COOKIE_MANAGER_METHODS = {
   'removeSessionCookies()V': (self) => {
     if (self.cookies) self.cookies.clear();
   },
+  'getCookie(Ljava/lang/String;Z)Ljava/lang/String;': (self, [url]) =>
+    COOKIE_MANAGER_METHODS['getCookie(Ljava/lang/String;)Ljava/lang/String;'](self, [url]),
+  'getCookie(Landroid/net/WebAddress;)Ljava/lang/String;': (self, [address]) => {
+    const peer = address?.$peer ?? address;
+    const url = peer?.$url ?? peer?.$value ?? peer?.url ?? '';
+    return COOKIE_MANAGER_METHODS['getCookie(Ljava/lang/String;)Ljava/lang/String;'](self, [url]);
+  },
+  'removeSessionCookie()V': (self) => {
+    if (self.cookies) self.cookies.clear();
+  },
+  'removeAllCookie()V': (self) => {
+    if (self.cookies) self.cookies.clear();
+  },
+  'hasCookies()Z': (self) => {
+    if (!self.cookies) return 0;
+    for (const jar of self.cookies.values()) if (jar && jar.size > 0) return 1;
+    return 0;
+  },
+  'hasCookies(Z)Z': (self) => COOKIE_MANAGER_METHODS['hasCookies()Z'](self),
+  'removeExpiredCookie()V': (self) => {
+    if (!self.cookies) return;
+    for (const [url, jar] of [...self.cookies]) if (!jar || jar.size === 0) self.cookies.delete(url);
+  },
+  'allowFileSchemeCookiesImpl()Z': (_self, _args, vm) => (vm?.$fileSchemeCookies === true ? 1 : 0),
+  'setAcceptFileSchemeCookiesImpl(Z)V': (_self, [value], vm) => {
+    if (vm) vm.$fileSchemeCookies = !!value;
+  },
   'flush()V': () => undefined,
 };
 
@@ -929,6 +956,10 @@ export const WEBKIT_CLASSES = {
     methods: COOKIE_MANAGER_METHODS,
     staticMethods: {
       'getInstance()Landroid/webkit/CookieManager;': (_self, _args, vm) => cookieStore(vm),
+      'allowFileSchemeCookies()Z': (_self, _args, vm) => (vm?.$fileSchemeCookies === true ? 1 : 0),
+      'setAcceptFileSchemeCookies(Z)V': (_self, [value], vm) => {
+        if (vm) vm.$fileSchemeCookies = !!value;
+      },
     },
   }),
   'Landroid/webkit/WebMessage;': nativeDef('Landroid/webkit/WebMessage;', {

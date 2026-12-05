@@ -5225,4 +5225,86 @@ assert.equal(cfg.locales, null);
   assert.equal(stat(AD, 'convertInternalDeviceToDeviceType(I)I', [0]), 0);
 }
 
+/* 67. SystemClock / Log / CookieManager：时钟、WTF 日志与 Cookie 归档 */
+{
+  const SC = 'Landroid/os/SystemClock;';
+  assert.equal(stat(SC, 'setCurrentTimeMillis(J)Z', [123456n]), true);
+  assert.equal(vm.__currentTimeMillis, 123456n);
+  assert.ok(stat(SC, 'uptimeNanos()J') > 0n);
+  assert.ok(stat(SC, 'elapsedRealtimeNanos()J') >= 0n);
+  assert.ok(stat(SC, 'currentThreadTimeMillis()J') >= 0n);
+  assert.ok(stat(SC, 'currentThreadTimeMicro()J') > 0n);
+  assert.ok(stat(SC, 'currentTimeMicro()J') > 0n);
+  vm.__networkTimeMillis = 777n;
+  assert.equal(stat(SC, 'currentNetworkTimeMillis()J'), 777n);
+  assert.equal(stat(SC, 'uptimeClock()Ljava/time/Clock;').$peer.kind, 'uptime');
+  assert.equal(stat(SC, 'elapsedRealtimeClock()Ljava/time/Clock;').$peer.kind, 'elapsedRealtime');
+  assert.equal(stat(SC, 'currentNetworkTimeClock()Ljava/time/Clock;').$peer.kind, 'network');
+  assert.equal(stat(SC, 'currentGnssTimeClock()Ljava/time/Clock;').$peer.kind, 'gnss');
+
+  // Log
+  const LG = 'Landroid/util/Log;';
+  const logs = [];
+  const originalLog = vm.log;
+  vm.log = (level, tag, message) => logs.push([level, tag, message]);
+  const throwable = { message: 'boom', stack: 'at x' };
+  stat(LG, 'w(Ljava/lang/String;Ljava/lang/Throwable;)I', ['T', throwable]);
+  assert.equal(logs[0][0], 'warn');
+  assert.equal(logs[0][2], 'boom\nat x');
+  assert.equal(stat(LG, 'getStackTraceString(Ljava/lang/Throwable;)Ljava/lang/String;', [throwable]), 'boom\nat x');
+  assert.equal(stat(LG, 'println(ILjava/lang/String;Ljava/lang/String;)I', [4, 'T', 'm']), 0);
+  assert.deepEqual(logs[1], ['info', 'T', 'm']);
+  stat(LG, 'println_native(IILjava/lang/String;Ljava/lang/String;)I', [0, 6, 'T', 'e']);
+  assert.deepEqual(logs[2], ['error', 'T', 'e']);
+  stat(LG, 'logToRadioBuffer(ILjava/lang/String;Ljava/lang/String;)I', [5, 'T', 'radio']);
+  assert.deepEqual(logs[3], ['warn', 'T', 'radio']);
+  stat(LG, 'printlns(IILjava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I', [0, 4, 'T', 'm', throwable]);
+  assert.equal(logs[4][2], 'm\nboom\nat x');
+
+  vm.registry.registerNative(new NativeClassDef('Ltest/WtfHandler;', {
+    super: 'Ljava/lang/Object;',
+    methods: {
+      'onTerribleFailure(Ljava/lang/String;Ljava/lang/Throwable;Z)V': (self, [tag, error, system]) => {
+        self.$received = { tag: tag, error, system };
+      },
+    },
+  }));
+  const wtfHandler = vm.allocateRawObject('Ltest/WtfHandler;');
+  assert.equal(stat(LG, 'setWtfHandler(Landroid/util/Log$TerribleFailureHandler;)Landroid/util/Log$TerribleFailureHandler;', [wtfHandler]), null);
+  assert.equal(stat(LG, 'wtf(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I', ['T', 'bad', throwable]), 0);
+  assert.equal(vm.__lastWtf.tag, 'T');
+  assert.equal(vm.__lastWtf.message, 'bad');
+  assert.equal(wtfHandler.$received.tag, 'T');
+  assert.equal(stat(LG, 'wtf(Ljava/lang/String;Ljava/lang/String;)I', ['T', 'oops']), 0);
+  assert.equal(stat(LG, 'wtf(Ljava/lang/String;Ljava/lang/Throwable;)I', ['T', throwable]), 0);
+  assert.equal(stat(LG, 'wtfStack(Ljava/lang/String;Ljava/lang/String;)I', ['T', 'stack']), 0);
+  assert.equal(stat(LG, 'setWtfHandler(Landroid/util/Log$TerribleFailureHandler;)Landroid/util/Log$TerribleFailureHandler;', [null]), wtfHandler);
+  vm.log = originalLog;
+
+  // CookieManager
+  const CM = 'Landroid/webkit/CookieManager;';
+  const cm = stat(CM, 'getInstance()Landroid/webkit/CookieManager;');
+  const cmc = (key, args = []) => call(CM, key, cm.$peer, args);
+  cmc('setCookie(Ljava/lang/String;Ljava/lang/String;)V', ['https://a.test/', 'x=1; y=2']);
+  assert.equal(cmc('getCookie(Ljava/lang/String;Z)Ljava/lang/String;', ['https://a.test/']), 'x=1; y=2');
+  assert.equal(cmc('getCookie(Landroid/net/WebAddress;)Ljava/lang/String;',
+    [{ $peer: { $url: 'https://a.test/' } }]), 'x=1; y=2');
+  assert.equal(cmc('hasCookies()Z'), 1);
+  assert.equal(cmc('hasCookies(Z)Z', [true]), 1);
+  cmc('removeSessionCookie()V');
+  assert.equal(cmc('hasCookies()Z'), 0);
+  cmc('setCookie(Ljava/lang/String;Ljava/lang/String;)V', ['https://b.test/', 'z=3']);
+  cmc('removeAllCookie()V');
+  assert.equal(cmc('hasCookies()Z'), 0);
+  cm.$peer.cookies.set('https://empty.test/', new Map());
+  cmc('removeExpiredCookie()V');
+  assert.equal(cm.$peer.cookies.has('https://empty.test/'), false);
+  assert.equal(stat(CM, 'allowFileSchemeCookies()Z'), 0);
+  stat(CM, 'setAcceptFileSchemeCookies(Z)V', [true]);
+  assert.equal(stat(CM, 'allowFileSchemeCookies()Z'), 1);
+  assert.equal(cmc('allowFileSchemeCookiesImpl()Z'), 1);
+  cmc('setAcceptFileSchemeCookiesImpl(Z)V', [false]);
+  assert.equal(cmc('allowFileSchemeCookiesImpl()Z'), 0);
+}
+
 console.log('framework state OK');

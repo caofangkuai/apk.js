@@ -183,6 +183,49 @@ export function systemFeatureNames() {
   return (cachedSystemFeatures = names);
 }
 
+/** 把 Throwable 展开成 message + stack 文本（对应 Log.getStackTraceString）。 */
+function logThrowableText(throwable) {
+  if (!throwable) return '';
+  const peer = throwable.$peer ?? throwable;
+  const message = jsString(peer.message ?? peer.$message ?? '') ?? '';
+  const stack = peer.stack ?? peer.$stack ?? '';
+  if (stack) return `${message}\n${stack}`;
+  return message || String(throwable);
+}
+
+/** 按 AOSP 优先级写日志并返回写入字节数 0。 */
+function logPrintln(vm, priority, tag, message) {
+  const levels = { 2: 'debug', 3: 'debug', 4: 'info', 5: 'warn', 6: 'error', 7: 'error' };
+  vm.log(levels[priority | 0] || 'info', jsString(tag), jsString(message));
+  return 0;
+}
+
+/** 记录 WTF 日志并派发给 TerribleFailureHandler。 */
+function logWtf(vm, tag, message, throwable) {
+  const tagText = jsString(tag);
+  const messageText = jsString(message);
+  const body = [messageText, logThrowableText(throwable)].filter(Boolean).join('\n');
+  vm.log('error', tagText, `WTF: ${body}`);
+  vm.__lastWtf = { tag: tagText, message: messageText, throwable: throwable ?? null };
+  const handler = vm.__wtfHandler;
+  if (handler) {
+    try {
+      vm.invokeByName('onTerribleFailure', '(Ljava/lang/String;Ljava/lang/Throwable;Z)V',
+        handler, [tagText, throwable ?? null, false]);
+    } catch (error) {
+      void error;
+    }
+  }
+  return 0;
+}
+
+/** 生成 java.time.Clock 宿主对象，记录时钟种类与当前毫秒。 */
+function systemClockObject(vm, kind) {
+  const object = vm.allocateRawObject('Ljava/time/Clock;');
+  object.$peer = { vm, kind, millis: Date.now() };
+  return object;
+}
+
 function systemProperties() {
   if (cachedSystemProperties) return cachedSystemProperties;
   const built = buildSystemProperties();
@@ -7539,6 +7582,26 @@ export function buildFrameworkDefinitions(vm) {
         'uptimeMillis()J': () => BigInt(Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()))),
         'elapsedRealtime()J': () => BigInt(Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()))),
         'sleep(J)V': () => undefined,
+        'setCurrentTimeMillis(J)Z': (_self, [time], vm) => {
+          try {
+            vm.__currentTimeMillis = BigInt.asUintN(64, BigInt(time));
+            return true;
+          } catch (error) {
+            void error;
+            return false;
+          }
+        },
+        'uptimeNanos()J': () => BigInt(Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) * 1e6)),
+        'elapsedRealtimeNanos()J': () => BigInt(Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) * 1e6)),
+        'currentThreadTimeMillis()J': () => BigInt(Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()))),
+        'currentThreadTimeMicro()J': () => BigInt(Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) * 1000)),
+        'currentTimeMicro()J': () => BigInt(Date.now() * 1000),
+        'currentNetworkTimeMillis()J': (_self, _args, vm) =>
+          (vm.__networkTimeMillis ?? BigInt(Date.now())),
+        'uptimeClock()Ljava/time/Clock;': (_self, _args, vm) => systemClockObject(vm, 'uptime'),
+        'elapsedRealtimeClock()Ljava/time/Clock;': (_self, _args, vm) => systemClockObject(vm, 'elapsedRealtime'),
+        'currentNetworkTimeClock()Ljava/time/Clock;': (_self, _args, vm) => systemClockObject(vm, 'network'),
+        'currentGnssTimeClock()Ljava/time/Clock;': (_self, _args, vm) => systemClockObject(vm, 'gnss'),
       },
     })
   );
@@ -22545,6 +22608,28 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           vm.log('debug', jsString(tag), jsString(message));
           return 0;
         },
+        'w(Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, throwable], vm) => {
+          vm.log('warn', jsString(tag), logThrowableText(throwable));
+          return 0;
+        },
+        'wtf(Ljava/lang/String;Ljava/lang/String;)I': (_self, [tag, message], vm) => logWtf(vm, tag, message, null),
+        'wtf(Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, throwable], vm) => logWtf(vm, tag, null, throwable),
+        'wtf(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message, throwable], vm) => logWtf(vm, tag, message, throwable),
+        'wtfStack(Ljava/lang/String;Ljava/lang/String;)I': (_self, [tag, message], vm) => logWtf(vm, tag, message, null),
+        'setWtfHandler(Landroid/util/Log$TerribleFailureHandler;)Landroid/util/Log$TerribleFailureHandler;': (_self, [handler], vm) => {
+          const previous = vm.__wtfHandler ?? null;
+          vm.__wtfHandler = handler ?? null;
+          return previous;
+        },
+        'getStackTraceString(Ljava/lang/Throwable;)Ljava/lang/String;': (_self, [throwable]) => logThrowableText(throwable),
+        'println(ILjava/lang/String;Ljava/lang/String;)I': (_self, [priority, tag, message], vm) =>
+          logPrintln(vm, priority, tag, message),
+        'println_native(IILjava/lang/String;Ljava/lang/String;)I': (_self, [_buf, priority, tag, message], vm) =>
+          logPrintln(vm, priority, tag, message),
+        'logToRadioBuffer(ILjava/lang/String;Ljava/lang/String;)I': (_self, [priority, tag, message], vm) =>
+          logPrintln(vm, priority, tag, message),
+        'printlns(IILjava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [_buf, priority, tag, message, throwable], vm) =>
+          logPrintln(vm, priority, tag, `${jsString(message) ?? ''}\n${logThrowableText(throwable)}`),
       },
     })
   );
