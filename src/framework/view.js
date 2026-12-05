@@ -2636,6 +2636,11 @@ export class ViewGroup extends View {
       if ((child.visibility | 0) === 8 || (child.visibility | 0) === 4) continue;
       child.draw(canvas);
     }
+    // 临时视图（TransientView）由 addTransientView 注入，不参与常规布局，但需要跟随容器绘制。
+    for (const child of this.transientViews || []) {
+      if ((child.visibility | 0) === 8 || (child.visibility | 0) === 4) continue;
+      child.draw(canvas);
+    }
     if (scrolled) canvas.restore();
     if (this.clipChildren) canvas.restore();
   }

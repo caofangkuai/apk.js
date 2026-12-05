@@ -3785,4 +3785,173 @@ assert.equal(cfg.locales, null);
   assert.equal(stat(VC, 'getHoverTooltipHideShortTimeout()I'), 5);
 }
 
+/* 54. ViewGroup：触摸分发顺序、坐标变换、可见矩形、临时视图与调试绘制 */
+{
+  const VG = 'Landroid/view/ViewGroup;';
+  const VIEW = 'Landroid/view/View;';
+  const group = vm.instantiate(VG, []);
+  const host = group.$view;
+  host.left = 0;
+  host.top = 0;
+  host.right = 200;
+  host.bottom = 100;
+  const vcall = (key, args = []) => peerCall(VG, key, group, args);
+
+  const lowerObj = vm.instantiate(VIEW, []);
+  const childObj = vm.instantiate(VIEW, []);
+  const lower = lowerObj.$view;
+  const child = childObj.$view;
+  lower.left = 0;
+  lower.top = 0;
+  lower.right = 200;
+  lower.bottom = 100;
+  child.left = 10;
+  child.top = 20;
+  child.right = 60;
+  child.bottom = 60;
+  host.addView(lower);
+  host.addView(child);
+
+  // 后添加 / 高 z 的子视图排在触摸分发列表前面
+  const dispatchList = vcall('buildTouchDispatchChildList()Ljava/util/ArrayList;');
+  assert.equal(dispatchList.$peer.items.length, 2);
+  assert.ok(dispatchList.$peer.items[0].$view === child);
+  assert.ok(dispatchList.$peer.items[1].$view === lower);
+  child.z = 4;
+  const zList = vcall('buildTouchDispatchChildList()Ljava/util/ArrayList;');
+  assert.ok(zList.$peer.items[0].$view === child);
+  child.z = 0;
+
+  // 坐标变换：叠加容器滚动，再减去子视图位置
+  host.scrollX = 5;
+  host.scrollY = 2;
+  const point = vm.newArray('[F', 2, [30, 30]);
+  vcall('transformPointToViewLocal([FLandroid/view/View;)V', [point, childObj]);
+  assert.equal(point.$data[0], 25);
+  assert.equal(point.$data[1], 12);
+
+  const local = vm.instantiate('Landroid/graphics/PointF;', []);
+  assert.equal(vcall('isTransformedTouchPointInView(FFLandroid/view/View;Landroid/graphics/PointF;)Z',
+    [30, 30, childObj, local]), true);
+  assert.equal(floatBitsToNumber(local.$peer.x), 25);
+  assert.equal(floatBitsToNumber(local.$peer.y), 12);
+  assert.equal(vcall('isTransformedTouchPointInView(FFLandroid/view/View;Landroid/graphics/PointF;)Z',
+    [100, 90, childObj, local]), false);
+
+  // 可见矩形：子视图的矩形换算到容器坐标后按容器边界裁剪
+  const rect = vm.instantiate('Landroid/graphics/Rect;', []);
+  rect.$peer.rect.left = 0;
+  rect.$peer.rect.top = 0;
+  rect.$peer.rect.right = 20;
+  rect.$peer.rect.bottom = 20;
+  const offset = vm.instantiate('Landroid/graphics/Point;', []);
+  assert.equal(vcall('getChildVisibleRect(Landroid/view/View;Landroid/graphics/Rect;Landroid/graphics/Point;Z)Z',
+    [childObj, rect, offset, false]), true);
+  assert.equal(rect.$peer.rect.left, 5);
+  assert.equal(rect.$peer.rect.top, 18);
+  assert.equal(rect.$peer.rect.right, 25);
+  assert.equal(rect.$peer.rect.bottom, 38);
+  assert.equal(offset.$peer.x, 5);
+  assert.equal(offset.$peer.y, 18);
+  rect.$peer.rect.left = 0;
+  rect.$peer.rect.top = 0;
+  rect.$peer.rect.right = 400;
+  rect.$peer.rect.bottom = 400;
+  assert.equal(vcall('getChildVisibleRect(Landroid/view/View;Landroid/graphics/Rect;Landroid/graphics/Point;Z)Z',
+    [childObj, rect, null, false]), true);
+  assert.equal(rect.$peer.rect.right, 200);
+  assert.equal(rect.$peer.rect.bottom, 100);
+
+  // 临时视图：不进入常规子视图列表，但状态可查询、可移除
+  const transientObj = vm.instantiate(VIEW, []);
+  const transient = transientObj.$view;
+  transient.left = 0;
+  transient.top = 0;
+  transient.right = 30;
+  transient.bottom = 30;
+  vcall('addTransientView(Landroid/view/View;I)V', [transientObj, 3]);
+  assert.equal(vcall('getTransientViewCount()I'), 1);
+  assert.equal(vcall('getTransientViewIndex(I)I', [0]), 3);
+  assert.ok(vcall('getTransientView(I)Landroid/view/View;', [0]).$view === transient);
+  assert.ok(host.transientViews[0] === transient);
+  assert.ok(transient.parent === host);
+  vcall('removeTransientView(Landroid/view/View;)V', [transientObj]);
+  assert.equal(vcall('getTransientViewCount()I'), 0);
+  assert.equal(transient.parent, null);
+  assert.equal(vcall('getTransientViewIndex(I)I', [5]), -1);
+
+  // 可见性变化清理焦点，无障碍事件只接受本组子视图
+  host.focusedChild = child;
+  vcall('onChildVisibilityChanged(Landroid/view/View;II)V', [childObj, 0, 8]);
+  assert.equal(child.visibility, 8);
+  assert.equal(host.focusedChild, null);
+  child.visibility = 0;
+  const event = { $peer: { eventType: 1 } };
+  assert.equal(vcall('onRequestSendAccessibilityEventInternal(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z',
+    [childObj, event]), true);
+  assert.ok(group.$peer.lastAccessibilityEventChild === child);
+  const foreignObj = vm.instantiate(VIEW, []);
+  assert.equal(vcall('onRequestSendAccessibilityEventInternal(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z',
+    [foreignObj, event]), false);
+
+  // 内容捕获结构会遍历真实子树并打标
+  child.$contentCaptureDispatched = false;
+  vcall('dispatchProvideContentCaptureStructure()V');
+  assert.equal(child.$contentCaptureDispatched, true);
+
+  // 调试绘制：子视图边界与 margin 都落到画布上
+  const drawn = [];
+  const canvas = { drawRect: (...args) => drawn.push(args) };
+  child.layoutParams = { leftMargin: 2, topMargin: 3, rightMargin: 4, bottomMargin: 5 };
+  vcall('onDebugDraw(Landroid/graphics/Canvas;)V', [canvas]);
+  assert.ok(drawn.length >= 2);
+  drawn.length = 0;
+  vcall('onDebugDrawMargins(Landroid/graphics/Canvas;Landroid/graphics/Paint;)V', [canvas, { color: 0xffff0000 }]);
+  assert.equal(drawn.length, 1);
+  assert.deepEqual(drawn[0].slice(0, 4), [8, 17, 64, 65]);
+  child.layoutParams = null;
+
+  // 上下文菜单坐标状态
+  assert.equal(vcall('isShowingContextMenuWithCoords()Z'), false);
+  assert.equal(vcall('showContextMenuForChild(Landroid/view/View;FF)Z', [childObj, 12, 34]), true);
+  assert.equal(vcall('isShowingContextMenuWithCoords()Z'), true);
+  assert.equal(group.$peer.contextMenuX, 12);
+  assert.equal(vcall('showContextMenuForChild(Landroid/view/View;FF)Z', [foreignObj, 1, 2]), false);
+
+  // LayoutParams 回调与布局过渡请求都写回宿主状态
+  const params = {
+    $peer: {},
+    $fields: new Map([
+      ['Landroid/view/ViewGroup$LayoutParams;->width:I', 100],
+      ['Landroid/view/ViewGroup$LayoutParams;->height:I', 50],
+    ]),
+  };
+  vcall('onSetLayoutParams(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V', [childObj, params]);
+  assert.equal(child.layoutParams.width, 100);
+  assert.equal(child.layoutParams.height, 50);
+  const transition = { $peer: { started: 0, startTransition() { this.started += 1; } } };
+  vcall('requestTransitionStart(Landroid/animation/LayoutTransition;)V', [transition]);
+  assert.ok(host.$pendingLayoutTransition === transition);
+  assert.equal(transition.$peer.started, 1);
+  vcall('onDescendantUnbufferedRequested()V');
+  assert.equal(host.$descendantUnbufferedRequested, true);
+
+  // 不透明兄弟视图会遮挡下方子视图的触摸区域
+  const siblingObj = vm.instantiate(VIEW, []);
+  const sibling = siblingObj.$view;
+  sibling.left = 0;
+  sibling.top = 0;
+  sibling.right = 200;
+  sibling.bottom = 100;
+  sibling.background = { alpha: 255, color: 0xff000000 };
+  host.addView(sibling);
+  const region = { $peer: {} };
+  vcall('subtractObscuredTouchableRegion(Landroid/graphics/Region;Landroid/view/View;)V', [region, childObj]);
+  assert.equal(region.$peer.obscured.length, 1);
+  assert.deepEqual(region.$peer.obscured[0], { left: 5, top: 18, right: 55, bottom: 58 });
+
+  host.scrollX = 0;
+  host.scrollY = 0;
+}
+
 console.log('framework state OK');

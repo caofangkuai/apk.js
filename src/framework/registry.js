@@ -1341,6 +1341,30 @@ function dispatchToHostChildren(self, method, ...args) {
   return false;
 }
 
+/** 把父容器坐标点转换到子视图本地坐标（AOSP ViewGroup.transformPointToViewLocal 的平移/滚动/位移部分）。 */
+function transformPointToChildLocal(groupView, point, child) {
+  const scrollX = groupView?.scrollX || 0;
+  const scrollY = groupView?.scrollY || 0;
+  const left = child?.left || 0;
+  const top = child?.top || 0;
+  const translationX = Number(child?.translationX) || 0;
+  const translationY = Number(child?.translationY) || 0;
+  point[0] = (Number(point[0]) || 0) + scrollX - left - translationX;
+  point[1] = (Number(point[1]) || 0) + scrollY - top - translationY;
+  return point;
+}
+
+/** 判断宿主视图是否绘制了完全不透明的背景，用于遮挡触摸区域计算。 */
+function isOpaqueHostView(view) {
+  if (!view) return false;
+  if (view.opaque === true || view.$opaqueBackground === true) return true;
+  const background = view.background;
+  if (!background) return false;
+  if (typeof background.alpha === 'number') return background.alpha >= 255;
+  if (typeof background.color === 'number') return ((background.color >>> 24) & 0xff) === 0xff;
+  return false;
+}
+
 /** 与 IntentPeer 结构一致的裸对象，供静态工厂方法使用。 */
 function makeIntentObject(vm) {
   const object = vm.allocateRawObject('Landroid/content/Intent;');
@@ -9797,8 +9821,11 @@ function inputMethodManagerInstance(vm) {
         'setDescendantFocusability(I)V': () => undefined,
         'getLayoutMode()I': () => 0,
         'setLayoutMode(I)V': () => undefined,
-        'getLayoutTransition()Landroid/animation/LayoutTransition;': () => null,
-        'setLayoutTransition(Landroid/animation/LayoutTransition;)V': () => undefined,
+        'getLayoutTransition()Landroid/animation/LayoutTransition;': (self) => self?.layoutTransition ?? null,
+        'setLayoutTransition(Landroid/animation/LayoutTransition;)V': (self, [transition]) => {
+          self.layoutTransition = transition ?? null;
+          self.view?.invalidate?.();
+        },
         'setMotionEventSplittingEnabled(Z)V': () => undefined,
         'isTransitionGroup()Z': () => false,
         'setTransitionGroup(Z)V': () => undefined,
@@ -9835,8 +9862,26 @@ function inputMethodManagerInstance(vm) {
         'onNestedScroll(Landroid/view/View;IIII)V': () => undefined,
         // 以下按 AOSP ViewGroup 的转发语义实现：事件先给子视图，子视图不消费再返回 false。
         'focusableViewAvailable(Landroid/view/View;)V': () => undefined,
-        'showContextMenuForChild(Landroid/view/View;)Z': () => false,
-        'showContextMenuForChild(Landroid/view/View;FF)Z': () => false,
+        'showContextMenuForChild(Landroid/view/View;)Z': (self, [view]) => {
+          const child = unwrapView(view);
+          if (!child || !self.view) return false;
+          if (self.view.children.indexOf(child) < 0) return false;
+          self.showingContextMenu = true;
+          self.showingContextMenuWithCoords = false;
+          self.view.showingContextMenu = true;
+          return true;
+        },
+        'showContextMenuForChild(Landroid/view/View;FF)Z': (self, [view, x, y]) => {
+          const child = unwrapView(view);
+          if (!child || !self.view) return false;
+          if (self.view.children.indexOf(child) < 0) return false;
+          self.showingContextMenu = true;
+          self.showingContextMenuWithCoords = true;
+          self.contextMenuX = Number(x) || 0;
+          self.contextMenuY = Number(y) || 0;
+          self.view.showingContextMenuWithCoords = true;
+          return true;
+        },
         'startActionModeForChild(Landroid/view/View;Landroid/view/ActionMode$Callback;)Landroid/view/ActionMode;': () => null,
         'startActionModeForChild(Landroid/view/View;Landroid/view/ActionMode$Callback;I)Landroid/view/ActionMode;': () => null,
         'requestChildRectangleOnScreen(Landroid/view/View;Landroid/graphics/Rect;Z)Z': () => false,
@@ -10079,6 +10124,248 @@ function inputMethodManagerInstance(vm) {
         'addStatesFromChildren()Z': (self) => !!self?.addStatesFromChildren,
         'childDrawableStateChanged(Landroid/view/View;)V': () => undefined,
         'shouldDelayChildPressedState()Z': () => true,
+        'isShowingContextMenuWithCoords()Z': (self) =>
+          !!(self?.showingContextMenuWithCoords || self?.view?.showingContextMenuWithCoords),
+        'onRequestSendAccessibilityEventInternal(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z': (self, [view, event]) => {
+          const child = unwrapView(view);
+          if (!child || !self.view) return false;
+          if (self.view.children.indexOf(child) < 0 && child.parent !== self.view) return false;
+          self.lastAccessibilityEvent = event ?? null;
+          self.lastAccessibilityEventChild = child;
+          return true;
+        },
+        'onChildVisibilityChanged(Landroid/view/View;II)V': (self, [view, oldVisibility, newVisibility]) => {
+          const child = unwrapView(view);
+          if (!child) return;
+          const previous = oldVisibility | 0;
+          const next = newVisibility | 0;
+          child.visibility = next;
+          if (previous === next) return;
+          if (next === 8 && self.view?.focusedChild === child) {
+            self.view.focusedChild = null;
+            self.view.focused = false;
+            child.focused = false;
+          }
+          child.invalidate?.();
+          self.view?.requestLayout?.();
+          self.view?.invalidate?.();
+        },
+        'buildTouchDispatchChildList()Ljava/util/ArrayList;': (self, _args, vm) => {
+          const children = [...(self.view?.children || [])];
+          const depthOf = (child) => Number(child?.z) || Number(child?.elevation) || 0;
+          // 命中测试从绘制层级顶部开始：z/elevation 更高者优先，同层则后添加者优先。
+          const ordered = children
+            .map((child, index) => ({ child, index }))
+            .sort((a, b) => {
+              const az = depthOf(a.child);
+              const bz = depthOf(b.child);
+              return az === bz ? b.index - a.index : bz - az;
+            })
+            .map((entry) => entry.child);
+          return javaListFrom(vm, ordered.map((child) => viewObject(vm, child)));
+        },
+        'transformPointToViewLocal([FLandroid/view/View;)V': (self, [point, view]) => {
+          const child = unwrapView(view);
+          const data = point?.$data ?? point;
+          if (!child || !data) return;
+          transformPointToChildLocal(self.view, data, child);
+        },
+        'isTransformedTouchPointInView(FFLandroid/view/View;Landroid/graphics/PointF;)Z': (self, [x, y, view, outLocalPoint]) => {
+          const child = unwrapView(view);
+          if (!child) return false;
+          const point = transformPointToChildLocal(self.view, [x, y], child);
+          const width = child.getWidth?.() ?? ((child.right | 0) - (child.left | 0));
+          const height = child.getHeight?.() ?? ((child.bottom | 0) - (child.top | 0));
+          if (point[0] < 0 || point[1] < 0 || point[0] >= width || point[1] >= height) return false;
+          const target = outLocalPoint?.$peer ?? outLocalPoint;
+          if (target) {
+            target.x = numberToFloatBits(point[0]);
+            target.y = numberToFloatBits(point[1]);
+          }
+          return true;
+        },
+        'dispatchProvideContentCaptureStructure()V': (self) => {
+          const visit = (node) => {
+            node.$contentCaptureDispatched = true;
+            if (typeof node.dispatchProvideContentCaptureStructure === 'function') {
+              node.dispatchProvideContentCaptureStructure();
+              return;
+            }
+            for (const child of node.children || []) visit(child);
+          };
+          for (const child of self.view?.children || []) visit(child);
+        },
+        'onDebugDrawMargins(Landroid/graphics/Canvas;Landroid/graphics/Paint;)V': (self, [canvas, paint]) => {
+          const target = canvas?.$peer?.canvas || canvas;
+          if (!self.view || !target || typeof target.drawRect !== 'function') return;
+          const stroke = paint?.$peer ?? paint ?? { color: 0xffff0000, style: 'stroke', strokeWidth: 1 };
+          for (const child of self.view.children || []) {
+            const params = child.layoutParams || {};
+            const ml = Number(params.leftMargin) || 0;
+            const mt = Number(params.topMargin) || 0;
+            const mr = Number(params.rightMargin) || 0;
+            const mb = Number(params.bottomMargin) || 0;
+            if (!ml && !mt && !mr && !mb) continue;
+            target.drawRect(child.left - ml, child.top - mt, child.right + mr, child.bottom + mb, stroke);
+          }
+        },
+        'onDebugDraw(Landroid/graphics/Canvas;)V': (self, [canvas]) => {
+          const target = canvas?.$peer?.canvas || canvas;
+          if (!self.view || !target || typeof target.drawRect !== 'function') return;
+          const stroke = { color: 0xff33b5e5, style: 'stroke', strokeWidth: 1 };
+          for (const child of self.view.children || []) {
+            if ((child.visibility | 0) === 8) continue;
+            target.drawRect(child.left, child.top, child.right, child.bottom, stroke);
+            const params = child.layoutParams || {};
+            const ml = Number(params.leftMargin) || 0;
+            const mt = Number(params.topMargin) || 0;
+            const mr = Number(params.rightMargin) || 0;
+            const mb = Number(params.bottomMargin) || 0;
+            if (ml || mt || mr || mb) {
+              target.drawRect(child.left - ml, child.top - mt, child.right + mr, child.bottom + mb, stroke);
+            }
+          }
+        },
+        'addTransientView(Landroid/view/View;I)V': (self, [view, index]) => {
+          const child = unwrapView(view);
+          if (!child || !self.view) return;
+          if (!Array.isArray(self.transientViews)) {
+            self.transientViews = [];
+            self.transientIndices = [];
+          }
+          const at = Math.max(0, index | 0);
+          self.transientViews.splice(at, 0, child);
+          self.transientIndices.splice(at, 0, index | 0);
+          child.parent = self.view;
+          child.__transient = true;
+          child.dispatchAttachedToWindow?.();
+          self.view.transientViews = self.transientViews;
+          self.view.invalidate?.();
+        },
+        'removeTransientView(Landroid/view/View;)V': (self, [view]) => {
+          const child = unwrapView(view);
+          if (!child || !Array.isArray(self.transientViews)) return;
+          const index = self.transientViews.indexOf(child);
+          if (index < 0) return;
+          self.transientViews.splice(index, 1);
+          self.transientIndices?.splice(index, 1);
+          if (child.parent === self.view) child.parent = null;
+          child.__transient = false;
+          child.dispatchDetachedFromWindow?.();
+          self.view.transientViews = self.transientViews;
+          self.view.invalidate?.();
+        },
+        'getTransientViewCount()I': (self) => (Array.isArray(self.transientViews) ? self.transientViews.length : 0),
+        'getTransientViewIndex(I)I': (self, [position]) => {
+          if (!Array.isArray(self.transientViews)) return -1;
+          const at = position | 0;
+          if (at < 0 || at >= self.transientViews.length) return -1;
+          return self.transientIndices?.[at] ?? at;
+        },
+        'getTransientView(I)Landroid/view/View;': (self, [position], vm) => {
+          if (!Array.isArray(self.transientViews)) return null;
+          const at = position | 0;
+          if (at < 0 || at >= self.transientViews.length) return null;
+          return viewObject(vm, self.transientViews[at]);
+        },
+        'getChildVisibleRect(Landroid/view/View;Landroid/graphics/Rect;Landroid/graphics/Point;Z)Z': (self, [view, rect, offset, forceParentCheck]) => {
+          const child = unwrapView(view);
+          const r = rect?.$peer?.rect || rect?.$peer || rect;
+          if (!child || !r || !self.view) return false;
+          const host = self.view;
+          const dx = (child.left | 0) - (host.scrollX | 0) + (Number(child.translationX) || 0);
+          const dy = (child.top | 0) - (host.scrollY | 0) + (Number(child.translationY) || 0);
+          r.left = (Number(r.left) || 0) + dx;
+          r.right = (Number(r.right) || 0) + dx;
+          r.top = (Number(r.top) || 0) + dy;
+          r.bottom = (Number(r.bottom) || 0) + dy;
+          const point = offset?.$peer ?? offset;
+          if (point) {
+            point.x = (Number(point.x) || 0) + dx;
+            point.y = (Number(point.y) || 0) + dy;
+          }
+          const width = host.getWidth?.() ?? ((host.right | 0) - (host.left | 0));
+          const height = host.getHeight?.() ?? ((host.bottom | 0) - (host.top | 0));
+          const clip = host.clipChildren !== false || !!forceParentCheck;
+          const padLeft = clip && host.clipToPadding !== false ? host.paddingLeft | 0 : 0;
+          const padTop = clip && host.clipToPadding !== false ? host.paddingTop | 0 : 0;
+          const padRight = clip && host.clipToPadding !== false ? host.paddingRight | 0 : 0;
+          const padBottom = clip && host.clipToPadding !== false ? host.paddingBottom | 0 : 0;
+          const left = clip ? Math.max(r.left, padLeft) : r.left;
+          const top = clip ? Math.max(r.top, padTop) : r.top;
+          const right = clip ? Math.min(r.right, width - padRight) : r.right;
+          const bottom = clip ? Math.min(r.bottom, height - padBottom) : r.bottom;
+          const visible = left < right && top < bottom;
+          if (visible) {
+            r.left = left;
+            r.top = top;
+            r.right = right;
+            r.bottom = bottom;
+          }
+          return visible;
+        },
+        'subtractObscuredTouchableRegion(Landroid/graphics/Region;Landroid/view/View;)V': (self, [region, view]) => {
+          const descendant = unwrapView(view);
+          if (!descendant || !self.view) return;
+          const children = self.view.children || [];
+          const index = children.indexOf(descendant);
+          if (index < 0) return;
+          const scrollX = self.view.scrollX | 0;
+          const scrollY = self.view.scrollY | 0;
+          const baseLeft = (descendant.left | 0) - scrollX;
+          const baseTop = (descendant.top | 0) - scrollY;
+          const baseRight = baseLeft + (descendant.getWidth?.() ?? ((descendant.right | 0) - (descendant.left | 0)));
+          const baseBottom = baseTop + (descendant.getHeight?.() ?? ((descendant.bottom | 0) - (descendant.top | 0)));
+          const obscured = [];
+          // 只处理绘制层级更高、完全不透明且确实覆盖到目标子视图的兄弟节点。
+          for (let i = index + 1; i < children.length; i++) {
+            const sibling = children[i];
+            if ((sibling.visibility | 0) !== 0) continue;
+            if ((Number(sibling.alpha) || 1) < 1) continue;
+            if (!isOpaqueHostView(sibling)) continue;
+            const left = (sibling.left | 0) - scrollX;
+            const top = (sibling.top | 0) - scrollY;
+            const right = left + (sibling.getWidth?.() ?? ((sibling.right | 0) - (sibling.left | 0)));
+            const bottom = top + (sibling.getHeight?.() ?? ((sibling.bottom | 0) - (sibling.top | 0)));
+            const clippedLeft = Math.max(baseLeft, left);
+            const clippedTop = Math.max(baseTop, top);
+            const clippedRight = Math.min(baseRight, right);
+            const clippedBottom = Math.min(baseBottom, bottom);
+            if (clippedLeft < clippedRight && clippedTop < clippedBottom) {
+              obscured.push({ left: clippedLeft, top: clippedTop, right: clippedRight, bottom: clippedBottom });
+            }
+          }
+          if (!obscured.length) return;
+          const target = region?.$peer ?? region;
+          if (!target) return;
+          if (!Array.isArray(target.obscured)) target.obscured = [];
+          target.obscured.push(...obscured);
+        },
+        'requestTransitionStart(Landroid/animation/LayoutTransition;)V': (self, [transition]) => {
+          const host = self.view;
+          const target = transition ?? self.layoutTransition ?? null;
+          if (!host || !target) return;
+          let root = host;
+          while (root.parent) root = root.parent;
+          root.$pendingLayoutTransition = target;
+          if (typeof target?.$peer?.startTransition === 'function') target.$peer.startTransition();
+          host.requestLayout?.();
+        },
+        'onSetLayoutParams(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V': (self, [view, params]) => {
+          const child = unwrapView(view);
+          if (!child || !params) return;
+          child.layoutParams = coerceLayoutParams(params);
+          if (params.$fields) child.$layoutParamsObject = params;
+          child.requestLayout?.();
+          self.view?.requestLayout?.();
+        },
+        'onDescendantUnbufferedRequested()V': (self) => {
+          let node = self.view;
+          while (node) {
+            node.$descendantUnbufferedRequested = true;
+            node = node.parent;
+          }
+        },
         'dispatchCreateViewTranslationRequest(Ljava/util/Map;[ILandroid/view/translation/TranslationCapability;Ljava/util/List;)V': () => undefined,
       },
       staticMethods: {
