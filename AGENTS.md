@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第六十八轮 ValueAnimator/InputDevice/Trace 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第六十九轮 AutoCompleteTextView/TimePicker/NinePatchDrawable 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
 - **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources、`ea05419` UsbManager、`34089cf` SignalStrength、`80d5041` TextUtils、`4f40b9c` Settings$System、`e9f06b9` PopupWindow、`0d4b68e` Settings$Secure、`8ed8093` Configuration、`9efd568` ViewConfiguration、`2e654fb` ViewGroup、`793cc92` DownloadManager、`6fd0f25` CameraManager、`df7f910` SensorManager、`ce68af6` Rect、`5533e16` WindowManager、`2591e49` Typeface、`a21beb7` WebSettings/Sensor、`7628bc3` Bundle/ColorStateList、`38f5da4` Handler/VibrationEffect、`8575c7c` Camera/MediaStore/OverScroller、`6f71975` Theme/Xml、`09f899a` Settings$Global/Canvas/AudioDeviceInfo、`2ec174d` SystemClock/Log/CookieManager、`56b20bd` PropertyValuesHolder/CameraCharacteristics/Settings、`61f3e8d` ValueAnimator/InputDevice/Trace；本轮 ValueAnimator/InputDevice/Trace 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 484 个类 / 12469 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 12045/12748，缺失 703（`--json=/tmp/sdk25.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：`ValueAnimator`、`InputDevice`、`Trace` 及此前批次均已 0 缺失。按最新缺口排序，下一批最大缺口是 `android.widget/AutoCompleteTextView`（10）、`android.widget/TimePicker`（10）、`android.graphics.drawable/NinePatchDrawable`（10）、`android.text.method/LinkMovementMethod`（9）、`android.util/LongSparseArray`（9）。
+- **覆盖率基线**：`npm run docs:coverage` 显示 484 个类 / 12499 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 12075/12748，缺失 673（`--json=/tmp/sdk25.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：`AutoCompleteTextView`、`TimePicker`、`NinePatchDrawable` 及此前批次均已 0 缺失。按最新缺口排序，下一批最大缺口是 `android.text.method/LinkMovementMethod`（9）、`android.util/LongSparseArray`（9）、`android.os/Looper`（9）、`android.view/ViewGroup$MarginLayoutParams`（9）、`android.location/Location`（9）。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=3000` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,21 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-05 第六十九轮：AutoCompleteTextView/TimePicker/NinePatchDrawable 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.widget.AutoCompleteTextView`（10）、`android.widget.TimePicker`（10）、`android.graphics.drawable.NinePatchDrawable`（10），均已 0 缺失：
+
+1. **AutoCompleteTextView 下拉参数**：`setDropDownAnimationStyle`/`getDropDownAnimationStyle`、`isDropDownAlwaysVisible`/`setDropDownAlwaysVisible`、`isDropDownDismissedOnCompletion`/`setDropDownDismissedOnCompletion` 落到真实字段，完成项默认不关闭下拉。
+2. **AutoCompleteTextView 展开控制**：`showDropDownAfterLayout` 与 `showDropDown` 共用新的 `showAutoCompleteDropdown` 主体，带重入保护；`ensureImeVisible` 记录状态并请求焦点；`isInputMethodNotNeeded` 按 `inputMethodMode==2` 判断；`setForceIgnoreOutsideTouch` 保存标志。
+3. **TimePicker 时间读写**：`setHour`/`getHour`、`setMinute`/`getMinute` 做 24/60 取模并同步 `view.hour/minute`，同时派发 `onTimeChanged` 监听。
+4. **TimePicker 校验与模式**：`validateInput` 按 24 小时制（0..23）与 12 小时制（1..12）校验小时并校验分钟 0..59；`getMode` 返回真实模式字段。
+5. **TimePicker 子视图**：`getHourView`/`getMinuteView`/`getAmView`/`getPmView` 惰性创建真实 View 并缓存，重复调用返回同一宿主对象。
+6. **NinePatchDrawable 构造**：5 个构造重载分别接收 Bitmap+chunk+padding、Resources、六参布局边界与 NinePatch 对象，保存 image/chunk/padding/srcName。
+7. **NinePatchDrawable 密度与画笔**：三个 `setTargetDensity` 分别从 Canvas 密度、DisplayMetrics.densityDpi 与整型密度取值；`getPaint` 返回稳定的真实 Paint；`clearMutated` 重置突变标记与九宫格数据。
+8. **回归**：`tests/framework-state.mjs` 新增第 70 段，覆盖下拉参数/展开路径、TimePicker 时间与校验/子视图、NinePatch 全部构造与密度/画笔状态。
+9. **全流程**：`docs:coverage`（484 类 / 12499 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+10. **覆盖率**：`check-sdk` 缺失 703 → 673（三个类 0 缺失），方法覆盖 12045/12748 → 12075/12748。
 
 ### 本轮已完成（2026-12-05 第六十八轮：ValueAnimator/InputDevice/Trace 隐藏 API）
 

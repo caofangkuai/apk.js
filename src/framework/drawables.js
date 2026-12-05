@@ -2469,17 +2469,77 @@ function containerDrawableDef(descriptor, kind) {
 const ClipDrawableDef = containerDrawableDef('Landroid/graphics/drawable/ClipDrawable;', 'clip');
 const ScaleDrawableDef = containerDrawableDef('Landroid/graphics/drawable/ScaleDrawable;', 'scale');
 const RotateDrawableDef = containerDrawableDef('Landroid/graphics/drawable/RotateDrawable;', 'rotate');
+function ninePatchSourceName(value) {
+  if (!value) return '';
+  if (typeof value === 'string') return value;
+  return String(value.$string ?? value);
+}
+
 const NinePatchDrawableDef = nativeDef('Landroid/graphics/drawable/NinePatchDrawable;', {
   super: 'Landroid/graphics/drawable/Drawable;',
   ctor: peerClass(function () {
     this.kind = 'bitmap';
     this.bounds = { left: 0, top: 0, right: 0, bottom: 0 };
     this.alpha = 255;
+    this.image = null;
+    this.chunk = null;
+    this.paddingRect = null;
+    this.srcName = '';
+    this.mutated = false;
   }, { kind: 'bitmap' }),
   methods: {
     'getIntrinsicWidth()I': (self) => self.image?.width ?? -1,
     'getIntrinsicHeight()I': (self) => self.image?.height ?? -1,
     'getOpacity()I': () => -3,
+    '<init>(Landroid/graphics/Bitmap;[BLandroid/graphics/Rect;Ljava/lang/String;)V': (self, [bitmap, chunk, padding, srcName]) => {
+      self.image = bitmap?.$peer?.image ?? bitmap?.image ?? null;
+      self.chunk = chunk?.$data ?? chunk ?? null;
+      self.paddingRect = padding ?? null;
+      self.srcName = ninePatchSourceName(srcName);
+    },
+    '<init>(Landroid/content/res/Resources;Landroid/graphics/Bitmap;[BLandroid/graphics/Rect;Ljava/lang/String;)V': (self, [_res, bitmap, chunk, padding, srcName]) => {
+      self.image = bitmap?.$peer?.image ?? bitmap?.image ?? null;
+      self.chunk = chunk?.$data ?? chunk ?? null;
+      self.paddingRect = padding ?? null;
+      self.srcName = ninePatchSourceName(srcName);
+    },
+    '<init>(Landroid/content/res/Resources;Landroid/graphics/Bitmap;[BLandroid/graphics/Rect;Landroid/graphics/Rect;Ljava/lang/String;)V': (self, [_res, bitmap, chunk, padding, layoutBounds, srcName]) => {
+      self.image = bitmap?.$peer?.image ?? bitmap?.image ?? null;
+      self.chunk = chunk?.$data ?? chunk ?? null;
+      self.paddingRect = padding ?? null;
+      self.layoutBounds = layoutBounds ?? null;
+      self.srcName = ninePatchSourceName(srcName);
+    },
+    '<init>(Landroid/graphics/NinePatch;)V': (self, [ninePatch]) => {
+      const peer = ninePatch?.$peer ?? ninePatch ?? null;
+      self.ninePatch = peer;
+      self.image = peer?.image ?? null;
+      self.paddingRect = peer?.padding ?? null;
+    },
+    '<init>(Landroid/content/res/Resources;Landroid/graphics/NinePatch;)V': (self, [_res, ninePatch]) => {
+      const peer = ninePatch?.$peer ?? ninePatch ?? null;
+      self.ninePatch = peer;
+      self.image = peer?.image ?? null;
+      self.paddingRect = peer?.padding ?? null;
+    },
+    'setTargetDensity(Landroid/graphics/Canvas;)V': (self, [canvas]) => { self.targetDensity = canvas?.$peer?.density | 0; },
+    'setTargetDensity(Landroid/util/DisplayMetrics;)V': (self, [metrics]) => {
+      const peer = metrics?.$peer ?? metrics ?? {};
+      self.targetDensity = Number(peer.densityDpi) | 0;
+    },
+    'setTargetDensity(I)V': (self, [density]) => { self.targetDensity = toInt(density); },
+    'getPaint()Landroid/graphics/Paint;': (self, _args, vm) => {
+      if (!self.paintObject) {
+        self.paintObject = vm.allocateRawObject('Landroid/graphics/Paint;');
+        self.paintObject.$peer = { color: 0xff000000, style: 'fill', antiAlias: true, filterBitmap: true };
+      }
+      return self.paintObject;
+    },
+    'clearMutated()V': (self) => {
+      self.mutated = false;
+      self.ninePatch = null;
+      self.chunk = null;
+    },
     ...baseDrawableMethods(),
   },
 });

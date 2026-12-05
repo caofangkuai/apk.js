@@ -3707,6 +3707,51 @@ function userManagerNotifyRestrictions(state, vm, userId, previous) {
   }
 }
 
+/** 打开 AutoCompleteTextView 的下拉候选浮层（AOSP 的 showDropDown 主体）。 */
+function showAutoCompleteDropdown(self, vm) {
+  const count = self.count | 0;
+  if (count <= 0) return;
+  const items = [];
+  for (let index = 0; index < count; index += 1) {
+    try { items.push(jsString(vm.invokeByName('getItem', '(I)Ljava/lang/Object;', self.adapter, [index]))); } catch (_) { items.push(String(index)); }
+  }
+  dialogShow({
+    vm,
+    items,
+    cancelable: true,
+    onItemSelected: (index) => {
+      try {
+        const item = vm.invokeByName('getItem', '(I)Ljava/lang/Object;', self.adapter, [index]);
+        self.view?.setText?.(jsString(item));
+        self.view?.invalidate?.();
+        vm.invokeInterface(self.itemClickListener, 'onItemClick', '(Landroid/widget/AdapterView;Landroid/view/View;IJ)V', [self.$object ?? self, null, index, BigInt(index)]);
+      } catch (_) {}
+    },
+  });
+}
+
+/** 取（或惰性创建）TimePicker 内部的小时/分钟/上午/下午子视图。 */
+function timePickerSubView(self, key) {
+  if (!self[key]) {
+    const part = new View(self.vm?.contextObject || null);
+    part.$vm = self.vm;
+    part.$role = key;
+    self[key] = part;
+  }
+  return viewObject(self.vm, self[key]);
+}
+
+/** 派发 TimePicker 的 onTimeChanged 回调（对应 AOSP updateInputState 后的通知）。 */
+function notifyTimePickerChanged(self, vm) {
+  if (!self.timeListener) return;
+  try {
+    vm.invokeInterface(self.timeListener, 'onTimeChanged', '(Landroid/widget/TimePicker;II)V',
+      [self.object ?? self.$object ?? null, self.hour | 0, self.minute | 0]);
+  } catch (error) {
+    void error;
+  }
+}
+
 function viewPeerConstructor(descriptor, superDescriptor = null) {
   const ViewClass = NATIVE_VIEW_CLASSES[descriptor]
     || (superDescriptor ? NATIVE_VIEW_CLASSES[superDescriptor] : null)
@@ -16302,27 +16347,7 @@ function vmShowChild(self, index) {
         'setThreshold(I)V': (self, [value]) => { self.threshold = value | 0; },
         'getThreshold()I': (self) => self.threshold | 0,
         'setOnItemClickListener(Landroid/widget/AdapterView$OnItemClickListener;)V': (self, [listener]) => { self.itemClickListener = listener; },
-        'showDropDown()V': (self, _args, vm) => {
-          const count = self.count | 0;
-          if (count <= 0) return;
-          const items = [];
-          for (let index = 0; index < count; index += 1) {
-            try { items.push(jsString(vm.invokeByName('getItem', '(I)Ljava/lang/Object;', self.adapter, [index]))); } catch (_) { items.push(String(index)); }
-          }
-          dialogShow({
-            vm,
-            items,
-            cancelable: true,
-            onItemSelected: (index) => {
-              try {
-                const item = vm.invokeByName('getItem', '(I)Ljava/lang/Object;', self.adapter, [index]);
-                self.view?.setText?.(jsString(item));
-                self.view?.invalidate?.();
-                vm.invokeInterface(self.itemClickListener, 'onItemClick', '(Landroid/widget/AdapterView;Landroid/view/View;IJ)V', [self.$object ?? self, null, index, BigInt(index)]);
-              } catch (_) {}
-            },
-          });
-        },
+        'showDropDown()V': (self, _args, vm) => { showAutoCompleteDropdown(self, vm); },
         'dismissDropDown()V': (self) => {
           const overlays = self.vm?.screen?.overlays || [];
           const overlay = overlays[overlays.length - 1];
@@ -16389,6 +16414,30 @@ function vmShowChild(self, index) {
           }
           return self.filterObject;
         },
+        'setDropDownAnimationStyle(I)V': (self, [style]) => { self.dropDownAnimationStyle = toInt(style); },
+        'getDropDownAnimationStyle()I': (self) => self.dropDownAnimationStyle | 0,
+        'isDropDownAlwaysVisible()Z': (self) => (self.dropDownAlwaysVisible ? 1 : 0),
+        'setDropDownAlwaysVisible(Z)V': (self, [value]) => { self.dropDownAlwaysVisible = !!value; },
+        'isDropDownDismissedOnCompletion()Z': (self) => (self.dropDownDismissedOnCompletion === false ? 0 : 1),
+        'setDropDownDismissedOnCompletion(Z)V': (self, [value]) => { self.dropDownDismissedOnCompletion = !!value; },
+        'showDropDownAfterLayout()V': (self, _args, vm) => {
+          if (self.dropDownAfterLayout) return;
+          self.dropDownAfterLayout = true;
+          try {
+            showAutoCompleteDropdown(self, vm);
+          } finally {
+            self.dropDownAfterLayout = false;
+          }
+        },
+        'ensureImeVisible(Z)V': (self, [value]) => {
+          self.imeVisible = !!value;
+          if (self.imeVisible) {
+            self.view?.requestFocus?.();
+            self.view?.invalidate?.();
+          }
+        },
+        'isInputMethodNotNeeded()Z': (self) => (toInt(self.inputMethodMode) === 2 ? 1 : 0),
+        'setForceIgnoreOutsideTouch(Z)V': (self, [value]) => { self.forceIgnoreOutsideTouch = !!value; },
       },
     })
   );
@@ -16648,6 +16697,31 @@ function vmShowChild(self, index) {
         'getCurrentMinute()Ljava/lang/Integer;': (self) => (self.view?.minute ?? self.minute) | 0,
         'setIs24HourView(Ljava/lang/Boolean;)V': (self, [value]) => { self.is24Hour = !!value; },
         'is24HourView()Z': (self) => (self.is24Hour ? 1 : 0),
+        'getMode()I': (self) => self.mode | 0,
+        'setHour(I)V': (self, [hour], vm) => {
+          const value = ((toInt(hour) % 24) + 24) % 24;
+          self.hour = value;
+          if (self.view) { self.view.hour = value; self.view.invalidate?.(); }
+          notifyTimePickerChanged(self, vm);
+        },
+        'getHour()I': (self) => (self.view?.hour ?? self.hour) | 0,
+        'setMinute(I)V': (self, [minute], vm) => {
+          const value = ((toInt(minute) % 60) + 60) % 60;
+          self.minute = value;
+          if (self.view) { self.view.minute = value; self.view.invalidate?.(); }
+          notifyTimePickerChanged(self, vm);
+        },
+        'getMinute()I': (self) => (self.view?.minute ?? self.minute) | 0,
+        'validateInput()Z': (self) => {
+          const hour = (self.view?.hour ?? self.hour) | 0;
+          const minute = (self.view?.minute ?? self.minute) | 0;
+          const hourValid = self.is24Hour ? (hour >= 0 && hour <= 23) : (hour >= 1 && hour <= 12);
+          return hourValid && minute >= 0 && minute <= 59 ? 1 : 0;
+        },
+        'getHourView()Landroid/view/View;': (self) => timePickerSubView(self, 'hourView'),
+        'getMinuteView()Landroid/view/View;': (self) => timePickerSubView(self, 'minuteView'),
+        'getAmView()Landroid/view/View;': (self) => timePickerSubView(self, 'amView'),
+        'getPmView()Landroid/view/View;': (self) => timePickerSubView(self, 'pmView'),
       },
     })
   );

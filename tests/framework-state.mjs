@@ -5483,4 +5483,89 @@ assert.equal(cfg.locales, null);
   assert.equal(vm.$trace.counters.get('int'), 3);
 }
 
+/* 70. AutoCompleteTextView / TimePicker / NinePatchDrawable：下拉参数、时间选择与九宫格绘制 */
+{
+  const AC = 'Landroid/widget/AutoCompleteTextView;';
+  const ac = { vm, count: 0 };
+  call(AC, 'setDropDownAnimationStyle(I)V', ac, [3]);
+  assert.equal(call(AC, 'getDropDownAnimationStyle()I', ac), 3);
+  assert.equal(call(AC, 'isDropDownAlwaysVisible()Z', ac), 0);
+  call(AC, 'setDropDownAlwaysVisible(Z)V', ac, [true]);
+  assert.equal(call(AC, 'isDropDownAlwaysVisible()Z', ac), 1);
+  assert.equal(call(AC, 'isDropDownDismissedOnCompletion()Z', ac), 1);
+  call(AC, 'setDropDownDismissedOnCompletion(Z)V', ac, [false]);
+  assert.equal(call(AC, 'isDropDownDismissedOnCompletion()Z', ac), 0);
+  call(AC, 'showDropDownAfterLayout()V', ac);
+  assert.equal(ac.dropDownAfterLayout, false);
+  call(AC, 'ensureImeVisible(Z)V', ac, [true]);
+  assert.equal(ac.imeVisible, true);
+  assert.equal(call(AC, 'isInputMethodNotNeeded()Z', ac), 0);
+  call(AC, 'setInputMethodMode(I)V', ac, [2]);
+  assert.equal(call(AC, 'isInputMethodNotNeeded()Z', ac), 1);
+  call(AC, 'setForceIgnoreOutsideTouch(Z)V', ac, [true]);
+  assert.equal(ac.forceIgnoreOutsideTouch, true);
+
+  // TimePicker
+  const TP = 'Landroid/widget/TimePicker;';
+  const tp = { vm, view: new View(null), hour: 0, minute: 0, mode: 0, is24Hour: false };
+  assert.equal(call(TP, 'getMode()I', tp), 0);
+  call(TP, 'setHour(I)V', tp, [14]);
+  assert.equal(call(TP, 'getHour()I', tp), 14);
+  assert.equal(tp.view.hour, 14);
+  call(TP, 'setMinute(I)V', tp, [75]);
+  assert.equal(call(TP, 'getMinute()I', tp), 15);
+  assert.equal(tp.view.minute, 15);
+  assert.equal(call(TP, 'validateInput()Z', tp), 0);
+  call(TP, 'setHour(I)V', tp, [12]);
+  assert.equal(call(TP, 'validateInput()Z', tp), 1);
+  call(TP, 'setIs24HourView(Ljava/lang/Boolean;)V', tp, [true]);
+  call(TP, 'setHour(I)V', tp, [23]);
+  assert.equal(call(TP, 'validateInput()Z', tp), 1);
+  assert.equal(call(TP, 'getHourView()Landroid/view/View;', tp).$view, tp.hourView);
+  assert.equal(call(TP, 'getMinuteView()Landroid/view/View;', tp).$view, tp.minuteView);
+  assert.equal(call(TP, 'getAmView()Landroid/view/View;', tp).$view, tp.amView);
+  assert.equal(call(TP, 'getPmView()Landroid/view/View;', tp).$view, tp.pmView);
+  assert.equal(call(TP, 'getHourView()Landroid/view/View;', tp).$view.$role, 'hourView');
+
+  // NinePatchDrawable
+  const NP = 'Landroid/graphics/drawable/NinePatchDrawable;';
+  const bitmap = { image: { width: 30, height: 40 } };
+  const padding = { $peer: { left: 1, top: 2, right: 3, bottom: 4 } };
+  const chunk = vm.newArray('[B', 3, [1, 2, 3]);
+  const np = {};
+  call(NP, '<init>(Landroid/graphics/Bitmap;[BLandroid/graphics/Rect;Ljava/lang/String;)V', np, [bitmap, chunk, padding, 'np']);
+  assert.equal(np.image.width, 30);
+  assert.equal(np.chunk.length, 3);
+  assert.equal(np.srcName, 'np');
+  assert.equal(np.paddingRect, padding);
+  assert.equal(call(NP, 'getIntrinsicWidth()I', np), 30);
+  assert.equal(call(NP, 'getIntrinsicHeight()I', np), 40);
+  call(NP, 'setTargetDensity(I)V', np, [480]);
+  assert.equal(np.targetDensity, 480);
+  call(NP, 'setTargetDensity(Landroid/graphics/Canvas;)V', np, [{ $peer: { density: 420 } }]);
+  assert.equal(np.targetDensity, 420);
+  call(NP, 'setTargetDensity(Landroid/util/DisplayMetrics;)V', np, [{ $peer: { densityDpi: 320 } }]);
+  assert.equal(np.targetDensity, 320);
+  const paint = call(NP, 'getPaint()Landroid/graphics/Paint;', np);
+  assert.equal(paint.$peer.antiAlias, true);
+  assert.equal(call(NP, 'getPaint()Landroid/graphics/Paint;', np), paint);
+  np.mutated = true;
+  call(NP, 'clearMutated()V', np);
+  assert.equal(np.mutated, false);
+  assert.equal(np.chunk, null);
+
+  const ninePatch = { $peer: { image: { width: 5, height: 6 }, padding } };
+  const np2 = {};
+  call(NP, '<init>(Landroid/content/res/Resources;Landroid/graphics/NinePatch;)V', np2, [null, ninePatch]);
+  assert.equal(np2.image.width, 5);
+  assert.equal(np2.ninePatch, ninePatch.$peer);
+  assert.equal(np2.paddingRect, padding);
+  const np3 = {};
+  call(NP, '<init>(Landroid/content/res/Resources;Landroid/graphics/Bitmap;[BLandroid/graphics/Rect;Landroid/graphics/Rect;Ljava/lang/String;)V',
+    np3, [null, bitmap, chunk, padding, { $peer: { left: 0 } }, 'six']);
+  assert.equal(np3.image.height, 40);
+  assert.equal(np3.layoutBounds.$peer.left, 0);
+  assert.equal(np3.srcName, 'six');
+}
+
 console.log('framework state OK');
