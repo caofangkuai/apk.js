@@ -26389,6 +26389,62 @@ let NOTIFICATION_SERVICE_IPC = null;
     })
   );
 
+/** Resources 宿主状态：impl、回调、预加载缓存、显示调整与 loader。 */
+function resourcesState(resources) {
+  if (!resources || typeof resources !== 'object') return resources;
+  if (resources.$res && typeof resources.$res === 'object') return resources.$res;
+  resources.$res = {
+    impl: null,
+    callbacks: null,
+    classLoader: null,
+    drawableInflater: null,
+    animatorCache: null,
+    stateListAnimatorCache: null,
+    complexColors: new Map(),
+    displayAdjustments: null,
+    overrideConsumer: null,
+    sizeConfigurations: [],
+    compatibilityInfo: null,
+    lastResourceResolution: null,
+    preloading: false,
+    preloadedFonts: [],
+    preloadedDrawables: null,
+    loaders: [],
+    systemConfiguration: null,
+    systemDisplayMetrics: null,
+  };
+  return resources.$res;
+}
+
+function resourcesConfigurationPeer(configuration) {
+  return configuration?.$peer ?? configuration ?? {};
+}
+
+function resourcesConfigurationDiff(current, next) {
+  let changes = 0;
+  if (Number(current.mcc ?? 0) !== Number(next.mcc ?? 0)) changes |= 0x0001;
+  if (Number(current.mnc ?? 0) !== Number(next.mnc ?? 0)) changes |= 0x0002;
+  const localeKey = (config) => {
+    const locale = config.locale;
+    return locale?.toLanguageTag?.() ?? `${locale?.language ?? ''}-${locale?.country ?? ''}`;
+  };
+  if (localeKey(current) !== localeKey(next)) changes |= 0x0004;
+  if (Number(current.touchscreen ?? 0) !== Number(next.touchscreen ?? 0)) changes |= 0x0008;
+  if (Number(current.keyboard ?? 0) !== Number(next.keyboard ?? 0)) changes |= 0x0010;
+  if (Number(current.keyboardHidden ?? 0) !== Number(next.keyboardHidden ?? 0)) changes |= 0x0020;
+  if (Number(current.navigation ?? 0) !== Number(next.navigation ?? 0)) changes |= 0x0040;
+  if (Number(current.orientation ?? 0) !== Number(next.orientation ?? 0)) changes |= 0x0080;
+  if (Number(current.screenLayout ?? 0) !== Number(next.screenLayout ?? 0)) changes |= 0x0100;
+  if (Number(current.uiMode ?? 0) !== Number(next.uiMode ?? 0)) changes |= 0x0200;
+  if (Number(current.screenWidthDp ?? 0) !== Number(next.screenWidthDp ?? 0)
+    || Number(current.screenHeightDp ?? 0) !== Number(next.screenHeightDp ?? 0)) changes |= 0x0400;
+  if (Number(current.smallestScreenWidthDp ?? 0) !== Number(next.smallestScreenWidthDp ?? 0)) changes |= 0x0800;
+  if (Number(current.densityDpi ?? 0) !== Number(next.densityDpi ?? 0)) changes |= 0x1000;
+  if (Number(current.layoutDirection ?? 0) !== Number(next.layoutDirection ?? 0)) changes |= 0x2000;
+  if (Number(current.colorMode ?? 0) !== Number(next.colorMode ?? 0)) changes |= 0x4000;
+  return changes;
+}
+
   defs.push(
     nativeDef('Landroid/content/res/Resources;', {
       super: 'Ljava/lang/Object;',
@@ -26572,21 +26628,182 @@ let NOTIFICATION_SERVICE_IPC = null;
           const id = resId >>> 0;
           const entry = vm.resources.table?.getEntry?.(id);
           if (!entry) return null;
-          return `${vm.resources.getResourcePackageName?.() || ''}:${entry.typeName || ''}/${entry.key || ''}`;
+          const name = `${vm.resources.getResourcePackageName?.() || ''}:${entry.typeName || ''}/${entry.key || ''}`;
+          resourcesState(self).lastResourceResolution = name;
+          return name;
         },
         'getResourcePackageName(I)Ljava/lang/String;': (self, _args, vm) => vm.resources.getResourcePackageName?.() || null,
         'getResourceTypeName(I)Ljava/lang/String;': (self, [resId], vm) => vm.resources.getResourceTypeName?.(resId >>> 0) || null,
         'getResourceEntryName(I)Ljava/lang/String;': (self, [resId], vm) => vm.resources.getResourceEntryName?.(resId >>> 0) || null,
         'parseBundleExtras(Landroid/content/res/XmlResourceParser;Landroid/os/Bundle;)V': () => undefined,
         'parseBundleExtra(Ljava/lang/String;Landroid/util/AttributeSet;Landroid/os/Bundle;)V': () => undefined,
+        '<init>(Ljava/lang/ClassLoader;)V': (self, [loader]) => {
+          resourcesState(self).classLoader = loader ?? null;
+        },
+        'setImpl(Landroid/content/res/ResourcesImpl;)V': (self, [impl]) => {
+          resourcesState(self).impl = impl ?? null;
+        },
+        'getImpl()Landroid/content/res/ResourcesImpl;': (self, _args, vm) => {
+          const state = resourcesState(self);
+          if (!state.impl) {
+            state.impl = vm.allocateRawObject('Landroid/content/res/ResourcesImpl;');
+            state.impl.$peer = { vm, resources: self };
+          }
+          return state.impl;
+        },
+        'setCallbacks(Landroid/content/res/Resources$UpdateCallbacks;)V': (self, [callbacks]) => {
+          resourcesState(self).callbacks = callbacks ?? null;
+        },
+        'getClassLoader()Ljava/lang/ClassLoader;': (self, _args, vm) => {
+          const state = resourcesState(self);
+          if (!state.classLoader) {
+            state.classLoader = vm.allocateRawObject('Ljava/lang/ClassLoader;');
+            state.classLoader.$peer = { vm, parent: null, name: 'apk.js' };
+          }
+          return state.classLoader;
+        },
+        'getDrawableInflater()Landroid/graphics/drawable/DrawableInflater;': (self, _args, vm) => {
+          const state = resourcesState(self);
+          if (!state.drawableInflater) {
+            state.drawableInflater = vm.allocateRawObject('Landroid/graphics/drawable/DrawableInflater;');
+            state.drawableInflater.$peer = { vm, resources: self };
+          }
+          return state.drawableInflater;
+        },
+        'getAnimatorCache()Landroid/content/res/ConfigurationBoundResourceCache;': (self, _args, vm) => {
+          const state = resourcesState(self);
+          if (!state.animatorCache) {
+            state.animatorCache = vm.allocateRawObject('Landroid/content/res/ConfigurationBoundResourceCache;');
+            state.animatorCache.$peer = { vm, resources: self, entries: new Map() };
+          }
+          return state.animatorCache;
+        },
+        'getStateListAnimatorCache()Landroid/content/res/ConfigurationBoundResourceCache;': (self, _args, vm) => {
+          const state = resourcesState(self);
+          if (!state.stateListAnimatorCache) {
+            state.stateListAnimatorCache = vm.allocateRawObject('Landroid/content/res/ConfigurationBoundResourceCache;');
+            state.stateListAnimatorCache.$peer = { vm, resources: self, entries: new Map() };
+          }
+          return state.stateListAnimatorCache;
+        },
+        'preloadFonts(I)V': (self, [resId]) => {
+          resourcesState(self).preloadedFonts.push(toInt(resId));
+        },
+        'loadComplexColor(Landroid/util/TypedValue;ILandroid/content/res/Resources$Theme;)Landroid/content/res/ComplexColor;': (self, [value, resId], vm) => {
+          const state = resourcesState(self);
+          const key = toInt(resId);
+          if (state.complexColors.has(key)) return state.complexColors.get(key);
+          const peer = value?.$peer ?? value ?? {};
+          const raw = peer.data ?? peer.string ?? null;
+          const color = typeof raw === 'number' ? raw >>> 0 : parseColorString(String(raw ?? ''));
+          if (color === null || color === undefined) return null;
+          const complex = vm.allocateRawObject('Landroid/content/res/ComplexColor;');
+          complex.$peer = { vm, color: color >>> 0, resId: key };
+          state.complexColors.set(key, complex);
+          return complex;
+        },
+        'updateConfiguration(Landroid/content/res/Configuration;Landroid/util/DisplayMetrics;Landroid/content/res/CompatibilityInfo;)V': (self, [config, metrics, compatibility], vm) => {
+          const state = resourcesState(self);
+          const target = vm.resources?._config;
+          if (config && target) Object.assign(target, resourcesConfigurationPeer(config));
+          if (metrics && vm.resources) {
+            vm.resources.displayMetrics = { ...vm.resources.displayMetrics, ...resourcesConfigurationPeer(metrics) };
+          }
+          state.compatibilityInfo = compatibility ?? state.compatibilityInfo;
+        },
+        'getDisplayAdjustments()Landroid/view/DisplayAdjustments;': (self, _args, vm) => {
+          const state = resourcesState(self);
+          if (!state.displayAdjustments) {
+            state.displayAdjustments = vm.allocateRawObject('Landroid/view/DisplayAdjustments;');
+            state.displayAdjustments.$peer = { vm };
+          }
+          return state.displayAdjustments;
+        },
+        'overrideDisplayAdjustments(Ljava/util/function/Consumer;)V': (self, [consumer]) => {
+          resourcesState(self).overrideConsumer = consumer ?? null;
+        },
+        'hasOverrideDisplayAdjustments()Z': (self) => !!resourcesState(self).overrideConsumer,
+        'getSizeConfigurations()[Landroid/content/res/Configuration;': (self, _args, vm) => {
+          const configurations = resourcesState(self).sizeConfigurations;
+          return vm.newArray('[Landroid/content/res/Configuration;', configurations.length, configurations);
+        },
+        'getCompatibilityInfo()Landroid/content/res/CompatibilityInfo;': (self, _args, vm) => {
+          const state = resourcesState(self);
+          if (!state.compatibilityInfo) {
+            state.compatibilityInfo = vm.allocateRawObject('Landroid/content/res/CompatibilityInfo;');
+            state.compatibilityInfo.$peer = { vm, applicationScale: 1, resizeMode: 0 };
+          }
+          return state.compatibilityInfo;
+        },
+        'setCompatibilityInfo(Landroid/content/res/CompatibilityInfo;)V': (self, [info]) => {
+          resourcesState(self).compatibilityInfo = info ?? null;
+        },
+        'getLastResourceResolution()Ljava/lang/String;': (self) => resourcesState(self).lastResourceResolution,
+        'startPreloading()V': (self) => {
+          resourcesState(self).preloading = true;
+        },
+        'getPreloadedDrawables()Landroid/util/LongSparseArray;': (self, _args, vm) => {
+          const state = resourcesState(self);
+          if (!state.preloadedDrawables) {
+            state.preloadedDrawables = vm.allocateRawObject('Landroid/util/LongSparseArray;');
+            state.preloadedDrawables.$peer = { vm, entries: new Map() };
+          }
+          return state.preloadedDrawables;
+        },
+        'calcConfigChanges(Landroid/content/res/Configuration;)I': (self, [configuration], vm) => {
+          const current = vm.resources?.getConfiguration?.() ?? {};
+          return resourcesConfigurationDiff(current, resourcesConfigurationPeer(configuration));
+        },
+        'getLoaders()Ljava/util/List;': (self, _args, vm) => {
+          const loaders = resourcesState(self).loaders;
+          const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+          list.$peer = { vm, items: [...loaders] };
+          return list;
+        },
+        'clearLoaders()V': (self) => {
+          resourcesState(self).loaders = [];
+        },
         'flushLayoutCache()V': () => undefined,
-        'finishPreloading()V': () => undefined,
-        'addLoaders([Landroid/content/res/loader/ResourcesLoader;)V': () => undefined,
-        'removeLoaders([Landroid/content/res/loader/ResourcesLoader;)V': () => undefined,
+        'finishPreloading()V': (self) => {
+          resourcesState(self).preloading = false;
+        },
+        'addLoaders([Landroid/content/res/loader/ResourcesLoader;)V': (self, [loaders]) => {
+          const items = Array.from(loaders?.$data ?? []);
+          resourcesState(self).loaders.push(...items);
+        },
+        'removeLoaders([Landroid/content/res/loader/ResourcesLoader;)V': (self, [loaders]) => {
+          const remove = new Set(Array.from(loaders?.$data ?? []));
+          const state = resourcesState(self);
+          state.loaders = state.loaders.filter((loader) => !remove.has(loader));
+        },
       },
       staticMethods: {
         'getSystem()Landroid/content/res/Resources;': (_self, _args, vm) => vm.resourcesObject,
         'getAttributeSetSourceResId(Landroid/util/AttributeSet;)I': () => 0,
+        'selectDefaultTheme(II)I': (_self, [current, contextTheme]) => {
+          const value = toInt(current);
+          return value !== 0 ? value : toInt(contextTheme);
+        },
+        'selectSystemTheme(IIIIII)I': (_self, [current, def, system, day, night, uiMode]) => {
+          if (toInt(current) !== 0) return toInt(current);
+          if (toInt(def) !== 0) return toInt(def);
+          if (toInt(system) !== 0) return toInt(system);
+          return (toInt(uiMode) & 0x30) === 0x20 ? toInt(night) : toInt(day);
+        },
+        'updateSystemConfiguration(Landroid/content/res/Configuration;Landroid/util/DisplayMetrics;Landroid/content/res/CompatibilityInfo;)V': (_self, [config, metrics], vm) => {
+          vm.systemConfiguration = config ? { ...resourcesConfigurationPeer(config) } : null;
+          vm.systemDisplayMetrics = metrics ? { ...resourcesConfigurationPeer(metrics) } : null;
+          const target = vm.resourcesObject?.$peer ?? vm.resourcesObject;
+          if (target) {
+            const state = resourcesState(target);
+            state.systemConfiguration = vm.systemConfiguration;
+            state.systemDisplayMetrics = vm.systemDisplayMetrics;
+          }
+          if (config && vm.resources?._config) Object.assign(vm.resources._config, resourcesConfigurationPeer(config));
+        },
+        'resourceHasPackage(I)Z': (_self, [resId]) => ((toInt(resId) >>> 24) & 0xff) !== 0,
+        'obtainAttributes(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;': (_self, [_resources, _theme, set, attrs], vm) =>
+          createTypedArray(vm, attrs, 0, set),
       },
     })
   );

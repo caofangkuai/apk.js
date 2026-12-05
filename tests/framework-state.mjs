@@ -3107,4 +3107,110 @@ assert.equal(stat(AI, 'isTranslucentOrFloating(Landroid/content/res/TypedArray;)
   [{ $peer: { windowIsTranslucent: true } }]), true);
 }
 
+/* 45. Resources：impl/loader、预加载缓存、显示调整、配置差量与静态主题选择 */
+{
+const RES = 'Landroid/content/res/Resources;';
+const resources = {};
+const resourcesStateOf = (target) => target.$res;
+const resState = () => resourcesStateOf(resources);
+
+assert.equal(stat(RES, 'selectDefaultTheme(II)I', [0, 5]), 5);
+assert.equal(stat(RES, 'selectDefaultTheme(II)I', [7, 5]), 7);
+assert.equal(stat(RES, 'selectSystemTheme(IIIIII)I', [0, 0, 0, 3, 4, 0x20]), 4);
+assert.equal(stat(RES, 'selectSystemTheme(IIIIII)I', [0, 0, 0, 3, 4, 0x10]), 3);
+assert.equal(stat(RES, 'selectSystemTheme(IIIIII)I', [9, 0, 0, 3, 4, 0x20]), 9);
+assert.equal(stat(RES, 'selectSystemTheme(IIIIII)I', [0, 5, 0, 3, 4, 0x20]), 5);
+assert.equal(stat(RES, 'selectSystemTheme(IIIIII)I', [0, 0, 6, 3, 4, 0x20]), 6);
+
+const loader = { $peer: { name: 'class-loader' } };
+call(RES, '<init>(Ljava/lang/ClassLoader;)V', resources, [loader]);
+assert.ok(call(RES, 'getClassLoader()Ljava/lang/ClassLoader;', resources) === loader);
+
+const impl = { $peer: { name: 'impl' } };
+call(RES, 'setImpl(Landroid/content/res/ResourcesImpl;)V', resources, [impl]);
+assert.ok(call(RES, 'getImpl()Landroid/content/res/ResourcesImpl;', resources) === impl);
+const callbacks = { $peer: { name: 'callbacks' } };
+call(RES, 'setCallbacks(Landroid/content/res/Resources$UpdateCallbacks;)V', resources, [callbacks]);
+assert.ok(resState().callbacks === callbacks);
+
+const inflater = call(RES, 'getDrawableInflater()Landroid/graphics/drawable/DrawableInflater;', resources);
+assert.ok(inflater.$peer.resources === resources);
+const animatorCache = call(RES, 'getAnimatorCache()Landroid/content/res/ConfigurationBoundResourceCache;', resources);
+const stateCache = call(RES, 'getStateListAnimatorCache()Landroid/content/res/ConfigurationBoundResourceCache;', resources);
+assert.ok(animatorCache !== stateCache);
+assert.ok(animatorCache.$peer.entries instanceof Map);
+
+call(RES, 'preloadFonts(I)V', resources, [7]);
+call(RES, 'preloadFonts(I)V', resources, [8]);
+assert.deepEqual(resState().preloadedFonts, [7, 8]);
+
+const complex = call(RES, 'loadComplexColor(Landroid/util/TypedValue;ILandroid/content/res/Resources$Theme;)Landroid/content/res/ComplexColor;',
+  resources, [{ $peer: { data: 0x11223344 } }, 100]);
+assert.equal(complex.$peer.color, 0x11223344);
+assert.ok(call(RES, 'loadComplexColor(Landroid/util/TypedValue;ILandroid/content/res/Resources$Theme;)Landroid/content/res/ComplexColor;',
+  resources, [{ $peer: { data: 0x11223344 } }, 100]) === complex);
+
+const compatibility = { $peer: { applicationScale: 2 } };
+call(RES, 'updateConfiguration(Landroid/content/res/Configuration;Landroid/util/DisplayMetrics;Landroid/content/res/CompatibilityInfo;)V',
+  resources, [{ $peer: { orientation: 2 } }, { $peer: { density: 3 } }, compatibility]);
+assert.ok(resState().compatibilityInfo === compatibility);
+
+const adjustments = call(RES, 'getDisplayAdjustments()Landroid/view/DisplayAdjustments;', resources);
+assert.ok(call(RES, 'getDisplayAdjustments()Landroid/view/DisplayAdjustments;', resources) === adjustments);
+assert.equal(call(RES, 'hasOverrideDisplayAdjustments()Z', resources), false);
+const consumer = { accept() {} };
+call(RES, 'overrideDisplayAdjustments(Ljava/util/function/Consumer;)V', resources, [consumer]);
+assert.equal(call(RES, 'hasOverrideDisplayAdjustments()Z', resources), true);
+call(RES, 'overrideDisplayAdjustments(Ljava/util/function/Consumer;)V', resources, [null]);
+assert.equal(call(RES, 'hasOverrideDisplayAdjustments()Z', resources), false);
+
+resState().sizeConfigurations = [1, 2, 3];
+assert.equal(call(RES, 'getSizeConfigurations()[Landroid/content/res/Configuration;', resources).$data.length, 3);
+
+const compatibility2 = { $peer: { applicationScale: 1 } };
+call(RES, 'setCompatibilityInfo(Landroid/content/res/CompatibilityInfo;)V', resources, [compatibility2]);
+assert.ok(call(RES, 'getCompatibilityInfo()Landroid/content/res/CompatibilityInfo;', resources) === compatibility2);
+
+resState().lastResourceResolution = 'com.example:string/app_name';
+assert.equal(call(RES, 'getLastResourceResolution()Ljava/lang/String;', resources), 'com.example:string/app_name');
+
+call(RES, 'startPreloading()V', resources);
+assert.equal(resState().preloading, true);
+call(RES, 'finishPreloading()V', resources);
+assert.equal(resState().preloading, false);
+const preloaded = call(RES, 'getPreloadedDrawables()Landroid/util/LongSparseArray;', resources);
+assert.ok(call(RES, 'getPreloadedDrawables()Landroid/util/LongSparseArray;', resources) === preloaded);
+assert.ok(preloaded.$peer.entries instanceof Map);
+
+const currentConfig = vm.resources?.getConfiguration?.() ?? {};
+const changed = { $peer: { ...currentConfig, orientation: Number(currentConfig.orientation ?? 0) + 1 } };
+assert.equal(call(RES, 'calcConfigChanges(Landroid/content/res/Configuration;)I', resources, [changed]) & 0x0080, 0x0080);
+const densityChanged = { $peer: { ...currentConfig, densityDpi: Number(currentConfig.densityDpi ?? 0) + 1 } };
+assert.equal(call(RES, 'calcConfigChanges(Landroid/content/res/Configuration;)I', resources, [densityChanged]) & 0x1000, 0x1000);
+
+assert.equal(call(RES, 'getLoaders()Ljava/util/List;', resources).$peer.items.length, 0);
+const loaderA = { $peer: { name: 'a' } };
+const loaderB = { $peer: { name: 'b' } };
+call(RES, 'addLoaders([Landroid/content/res/loader/ResourcesLoader;)V', resources,
+  [vm.newArray('[Landroid/content/res/loader/ResourcesLoader;', 2, [loaderA, loaderB])]);
+assert.equal(call(RES, 'getLoaders()Ljava/util/List;', resources).$peer.items.length, 2);
+call(RES, 'removeLoaders([Landroid/content/res/loader/ResourcesLoader;)V', resources,
+  [vm.newArray('[Landroid/content/res/loader/ResourcesLoader;', 1, [loaderA])]);
+assert.equal(call(RES, 'getLoaders()Ljava/util/List;', resources).$peer.items.length, 1);
+call(RES, 'clearLoaders()V', resources);
+assert.equal(call(RES, 'getLoaders()Ljava/util/List;', resources).$peer.items.length, 0);
+
+assert.equal(stat(RES, 'resourceHasPackage(I)Z', [0x7f010001]), true);
+assert.equal(stat(RES, 'resourceHasPackage(I)Z', [0x00010001]), false);
+
+const typedArray = stat(RES, 'obtainAttributes(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;',
+  [null, null, null, intArray([0x01010098])]);
+assert.ok(typedArray.$peer);
+
+stat(RES, 'updateSystemConfiguration(Landroid/content/res/Configuration;Landroid/util/DisplayMetrics;Landroid/content/res/CompatibilityInfo;)V',
+  [{ $peer: { orientation: 1, densityDpi: 420 } }, { $peer: { density: 2.5 } }, null]);
+assert.equal(vm.systemConfiguration.orientation, 1);
+assert.equal(vm.systemDisplayMetrics.density, 2.5);
+}
+
 console.log('framework state OK');
