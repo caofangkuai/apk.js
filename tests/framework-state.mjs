@@ -3954,4 +3954,92 @@ assert.equal(cfg.locales, null);
   host.scrollY = 0;
 }
 
+/* 55. DownloadManager：查询游标、删除/重启、已完成下载与网络配额 */
+{
+  const DM = 'Landroid/app/DownloadManager;';
+  const dm = vm.allocateRawObject(DM);
+  dm.$peer = { vm };
+  const dcall = (key, args = []) => peerCall(DM, key, dm, args);
+  const dstat = (key, args = []) => stat(DM, key, args);
+  const longArray = (values) => vm.newArray('[J', values.length, values);
+
+  dcall('<init>(Landroid/content/Context;)V', [null]);
+  assert.ok(dm.$peer.$downloads instanceof Map);
+  assert.equal(dcall('enqueue(Landroid/app/DownloadManager$Request;)J',
+    [{ destination: '/sdcard/Download/a.bin', fileName: 'a.bin', mimeType: 'application/octet-stream' }]), 1001n);
+
+  const cursor = dcall('query(Landroid/app/DownloadManager$Query;)Landroid/database/Cursor;', [{}]);
+  assert.equal(cursor.$peer.count, 1);
+  assert.equal(cursor.$peer.rows[0]._id, 1001);
+  assert.equal(cursor.$peer.rows[0].title, 'a.bin');
+  assert.equal(cursor.$peer.rows[0].status, 0);
+  const projected = dcall('query(Landroid/app/DownloadManager$Query;[Ljava/lang/String;)Landroid/database/Cursor;',
+    [{}, vm.newArray('[Ljava/lang/String;', 2, ['_id', 'title'])]);
+  assert.deepEqual(projected.$peer.rows[0], [1001, 'a.bin']);
+  assert.equal(dcall('query(Landroid/app/DownloadManager$Query;)Landroid/database/Cursor;',
+    [{ $peer: { status: 8 } }]).$peer.count, 0);
+
+  // 重启/强制下载写回状态
+  dcall('restartDownload([J)V', [longArray([1001n])]);
+  assert.equal(dm.$peer.$downloads.get(1001).status, 0);
+  assert.ok(dm.$peer.$downloads.get(1001).restartedAt > 0);
+  dcall('forceDownload([J)V', [longArray([1001n])]);
+  assert.equal(dm.$peer.$downloads.get(1001).forced, true);
+  assert.ok(dm.$peer.$downloads.get(1001).forcedAt > 0);
+
+  // 删除行标记是幂等的，并会从查询结果里消失
+  assert.equal(dcall('markRowDeleted([J)I', [longArray([1001n, 1002n])]), 2);
+  assert.equal(dcall('markRowDeleted([J)I', [longArray([1002n])]), 0);
+  assert.equal(dcall('query(Landroid/app/DownloadManager$Query;)Landroid/database/Cursor;', [{}]).$peer.count, 0);
+
+  // 四个 addCompletedDownload 重载都登记真实已完成记录
+  const uri1 = { $peer: { $value: 'content://media/external/file/7' } };
+  const uri2 = { $peer: { $value: 'content://media/external/file/8' } };
+  const completed7 = dcall('addCompletedDownload(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;JZ)J',
+    ['report.pdf', 'Annual report', true, 'application/pdf', '/sdcard/Download/report.pdf', 1234n, true]);
+  assert.equal(completed7, 2000n);
+  const entry = dm.$peer.$downloads.get(2000);
+  assert.equal(entry.name, 'report.pdf');
+  assert.equal(entry.description, 'Annual report');
+  assert.equal(entry.size, 1234);
+  assert.equal(entry.status, 8);
+  assert.equal(entry.showNotification, true);
+  assert.equal(dcall('addCompletedDownload(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;JZZ)J',
+    ['scan.txt', 'Scan', true, 'text/plain', '/sdcard/Download/scan.txt', 10n, false, true]), 2001n);
+  assert.equal(dm.$peer.$downloads.get(2001).mediaScannable, true);
+  const completed9 = dcall('addCompletedDownload(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;JZLandroid/net/Uri;Landroid/net/Uri;)J',
+    ['photo.jpg', 'Photo', true, 'image/jpeg', '/sdcard/Download/photo.jpg', 2048n, false, uri1, uri2]);
+  assert.equal(completed9, 2002n);
+  assert.ok(dm.$peer.$downloads.get(2002).contentUri === uri1);
+  assert.equal(dcall('addCompletedDownload(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;JZZLandroid/net/Uri;Landroid/net/Uri;)J',
+    ['clip.mp4', 'Clip', true, 'video/mp4', '/sdcard/Download/clip.mp4', 4096n, true, false, uri1, uri2]), 2003n);
+  assert.ok(dm.$peer.$downloads.get(2003).refererUri === uri2);
+
+  // 下载 Uri 与重命名
+  assert.equal(dcall('getDownloadUri(J)Landroid/net/Uri;', [2000n]).$peer.$scheme, 'file');
+  assert.ok(dcall('getDownloadUri(J)Landroid/net/Uri;', [2000n]).$peer.$path.includes('report.pdf'));
+  assert.ok(dcall('getDownloadUri(J)Landroid/net/Uri;', [2002n]) === uri1);
+  assert.equal(dcall('rename(Landroid/content/Context;JLjava/lang/String;)Z', [null, 2000n, 'renamed.pdf']), true);
+  assert.equal(dm.$peer.$downloads.get(2000).name, 'renamed.pdf');
+  assert.equal(dcall('rename(Landroid/content/Context;JLjava/lang/String;)Z', [null, 9999n, 'x']), false);
+
+  // MediaStore 删除回调同步清理下载表
+  const deletedId = dcall('addCompletedDownload(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;JZ)J',
+    ['gone.bin', 'Gone', false, 'application/octet-stream', '/sdcard/Download/gone.bin', 1n, false]);
+  dcall('onMediaStoreDownloadsDeleted(Landroid/util/LongSparseArray;)V',
+    [{ $peer: { entries: [[Number(deletedId), null]] } }]);
+  assert.equal(dm.$peer.$downloads.has(Number(deletedId)), false);
+  assert.equal(dm.$peer.$mediaStoreDeletions, 1);
+
+  dcall('setAccessAllDownloads(Z)V', [true]);
+  dcall('setAccessFilename(Z)V', [true]);
+  assert.equal(dm.$peer.$accessAllDownloads, true);
+  assert.equal(dm.$peer.$accessFilename, true);
+
+  assert.equal(dstat('getMaxBytesOverMobile(Landroid/content/Context;)Ljava/lang/Long;', [null]).$peer.value, 4 * 1024 * 1024 * 1024);
+  assert.equal(dstat('getRecommendedMaxBytesOverMobile(Landroid/content/Context;)Ljava/lang/Long;', [null]).$peer.value, 2 * 1024 * 1024 * 1024);
+  assert.equal(dstat('isActiveNetworkExpensive(Landroid/content/Context;)Z', [null]), false);
+  assert.equal(dstat('getActiveNetworkWarningBytes(Landroid/content/Context;)J', [null]), 2n * 1024n * 1024n * 1024n);
+}
+
 console.log('framework state OK');

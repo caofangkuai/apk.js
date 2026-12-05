@@ -27140,37 +27140,265 @@ function signalStrengthCell(vm, descriptor, level, dbm) {
     })
   );
 
+/** DownloadManager 的宿主状态：下载表、删除标记与已完成下载编号。 */
+function downloadManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return manager;
+  if (!(manager.$downloads instanceof Map)) manager.$downloads = new Map();
+  if (!Number.isFinite(manager.$nextId)) manager.$nextId = 1000;
+  if (!Number.isFinite(manager.$completedNextId)) manager.$completedNextId = 2000;
+  if (!(manager.$deletedRows instanceof Set)) manager.$deletedRows = new Set();
+  manager.$accessAllDownloads = !!manager.$accessAllDownloads;
+  manager.$accessFilename = !!manager.$accessFilename;
+  return manager;
+}
+
+/** 把可空 Java 文本转成 JS 字符串，避免 jsString(null) 产生字面量 "null"。 */
+function downloadText(value) {
+  if (value === null || value === undefined) return '';
+  const text = jsString(value);
+  return text === 'null' ? '' : text;
+}
+
+/** 提取 LongSparseArray 里的长整型键，兼容 entries/map/items 三种宿主表示。 */
+function longSparseKeys(value) {
+  const source = value?.$peer ?? value;
+  if (!source) return [];
+  const keys = [];
+  const push = (entry) => {
+    const key = Array.isArray(entry) ? entry[0] : (entry?.key ?? entry);
+    const number = Number(key);
+    if (Number.isFinite(number)) keys.push(number);
+  };
+  if (Array.isArray(source.entries)) source.entries.forEach(push);
+  else if (Array.isArray(source)) source.forEach(push);
+  else if (source.map instanceof Map) {
+    for (const key of source.map.keys()) {
+      const number = Number(key);
+      if (Number.isFinite(number)) keys.push(number);
+    }
+  } else if (Array.isArray(source.items)) source.items.forEach(push);
+  return keys;
+}
+
+/** 按 Query 与投影列生成下载记录的游标对象。 */
+function downloadManagerRows(manager, query, projection, vm) {
+  const state = downloadManagerState(manager);
+  const peer = query?.$peer ?? query ?? {};
+  const wanted = peer.ids ?? peer.mIds ?? null;
+  const wantedIds = wanted ? new Set(Array.from(wanted.$data ?? wanted).map((value) => Number(value))) : null;
+  const columns = projection?.$data ?? projection ?? null;
+  const rows = [];
+  for (const [id, entry] of state.$downloads) {
+    if (state.$deletedRows.has(id)) continue;
+    if (wantedIds && !wantedIds.has(id)) continue;
+    if (peer.status !== undefined && (entry.status | 0) !== (peer.status | 0)) continue;
+    const row = {
+      _id: id,
+      title: entry.name ?? '',
+      description: entry.description ?? '',
+      mime_type: entry.mime ?? null,
+      local_uri: entry.path ?? null,
+      status: entry.status ?? 0,
+      total_size: entry.size ?? 0,
+      media_scanned: entry.mediaScannable ? 1 : 0,
+    };
+    rows.push(columns ? columns.map((column) => row[String(column)] ?? null) : row);
+  }
+  const cursor = vm.allocateRawObject('Landroid/database/MatrixCursor;');
+  cursor.$peer = {
+    columns: columns ? [...columns] : ['_id', 'title', 'description', 'mime_type', 'local_uri', 'status', 'total_size', 'media_scanned'],
+    rows,
+    position: -1,
+    count: rows.length,
+  };
+  return cursor;
+}
+
+/** addCompletedDownload 四个重载的公共实现：fileName/description/…/path/length/showNotification[+可选 Uri]。 */
+function addCompletedDownload(self, args) {
+  const state = downloadManagerState(self);
+  const fileName = downloadText(args[0]);
+  const description = downloadText(args[1]);
+  const scannable = !!args[2];
+  const mime = downloadText(args[3]) || null;
+  const path = String(args[4] ?? '');
+  const size = Number(args[5]) || 0;
+  const showNotification = !!args[6];
+  let allowScanning = false;
+  let contentUri = null;
+  let refererUri = null;
+  for (const item of args.slice(7)) {
+    if (typeof item === 'boolean') allowScanning = item;
+    else if (item) {
+      if (!contentUri) contentUri = item;
+      else if (!refererUri) refererUri = item;
+    }
+  }
+  const id = state.$completedNextId;
+  state.$completedNextId += 1;
+  state.$downloads.set(id, {
+    id,
+    path,
+    name: fileName || path.split('/').pop() || `download_${id}`,
+    mime,
+    description,
+    size,
+    status: 8,
+    mediaScannable: scannable && allowScanning !== false,
+    showNotification,
+    contentUri,
+    refererUri,
+    completed: true,
+  });
+  return BigInt(id);
+}
+
   defs.push(
     nativeDef('Landroid/app/DownloadManager;', {
       super: 'Ljava/lang/Object;',
       methods: {
+        '<init>(Landroid/content/Context;)V': (self, [context]) => {
+          if (!self || typeof self !== 'object') return;
+          self.context = context ?? null;
+          downloadManagerState(self);
+        },
         'enqueue(Landroid/app/DownloadManager$Request;)J': (self, [request], vm) => {
-          const id = (self.$nextId ||= 1000) + 1;
-          self.$nextId = id;
-          const downloads = (self.$downloads ||= new Map());
+          const state = downloadManagerState(self);
+          const id = (state.$nextId ||= 1000) + 1;
+          state.$nextId = id;
           const path = request?.destination || uriVirtualPath(request?.uri);
           const bytes = path ? VIRTUAL_FS.read(path) : null;
           const name = request?.fileName || String(request?.title || path?.split('/').pop() || `download_${id}`);
-          downloads.set(id, { path, name, mime: request?.mimeType ?? null });
+          state.$downloads.set(id, {
+            id,
+            path,
+            name,
+            mime: request?.mimeType ?? null,
+            status: 0,
+            size: bytes?.length ?? 0,
+            addedAt: Date.now(),
+          });
           if (bytes) triggerBrowserDownload(name, bytes);
           return BigInt(id);
         },
         'remove([J)I': (self, [ids]) => {
+          const state = downloadManagerState(self);
           const list = Array.from(ids?.$data ?? []).map((value) => Number(BigInt.asIntN(64, BigInt(value))));
           let removed = 0;
           for (const id of list) {
-            if (self.$downloads?.delete?.(id)) removed += 1;
+            if (state.$downloads.delete(id)) removed += 1;
+            state.$deletedRows.delete(id);
           }
           return removed;
         },
+        'markRowDeleted([J)I': (self, [ids]) => {
+          const state = downloadManagerState(self);
+          let marked = 0;
+          for (const raw of Array.from(ids?.$data ?? [])) {
+            const id = Number(BigInt.asIntN(64, BigInt(raw)));
+            if (!state.$deletedRows.has(id)) {
+              state.$deletedRows.add(id);
+              marked += 1;
+            }
+            state.$downloads.delete(id);
+          }
+          return marked;
+        },
+        'onMediaStoreDownloadsDeleted(Landroid/util/LongSparseArray;)V': (self, [deleted]) => {
+          const state = downloadManagerState(self);
+          const keys = longSparseKeys(deleted);
+          for (const id of keys) {
+            state.$deletedRows.add(id);
+            state.$downloads.delete(id);
+          }
+          self.$mediaStoreDeletions = (self.$mediaStoreDeletions ?? 0) + keys.length;
+        },
+        'query(Landroid/app/DownloadManager$Query;)Landroid/database/Cursor;': (self, [query], vm) =>
+          downloadManagerRows(self, query, null, vm),
+        'query(Landroid/app/DownloadManager$Query;[Ljava/lang/String;)Landroid/database/Cursor;': (self, [query, projection], vm) =>
+          downloadManagerRows(self, query, projection, vm),
+        'restartDownload([J)V': (self, [ids]) => {
+          const state = downloadManagerState(self);
+          for (const raw of Array.from(ids?.$data ?? [])) {
+            const id = Number(BigInt.asIntN(64, BigInt(raw)));
+            const entry = state.$downloads.get(id);
+            if (entry) {
+              entry.status = 0;
+              entry.restartedAt = Date.now();
+            }
+          }
+        },
+        'forceDownload([J)V': (self, [ids]) => {
+          const state = downloadManagerState(self);
+          for (const raw of Array.from(ids?.$data ?? [])) {
+            const id = Number(BigInt.asIntN(64, BigInt(raw)));
+            const entry = state.$downloads.get(id);
+            if (entry) {
+              entry.status = 0;
+              entry.forced = true;
+              entry.forcedAt = Date.now();
+            }
+          }
+        },
+        'rename(Landroid/content/Context;JLjava/lang/String;)Z': (self, [_context, id, title]) => {
+          const state = downloadManagerState(self);
+          const entry = state.$downloads.get(Number(BigInt.asIntN(64, BigInt(id))));
+          if (!entry) return false;
+          const name = downloadText(title);
+          if (!name) return false;
+          entry.name = name;
+          return true;
+        },
+        'addCompletedDownload(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;JZ)J': (self, args) =>
+          addCompletedDownload(self, args),
+        'addCompletedDownload(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;JZLandroid/net/Uri;Landroid/net/Uri;)J': (self, args) =>
+          addCompletedDownload(self, args),
+        'addCompletedDownload(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;JZZ)J': (self, args) =>
+          addCompletedDownload(self, args),
+        'addCompletedDownload(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;JZZLandroid/net/Uri;Landroid/net/Uri;)J': (self, args) =>
+          addCompletedDownload(self, args),
+        'getDownloadUri(J)Landroid/net/Uri;': (self, [id], vm) => {
+          const entry = downloadManagerState(self).$downloads.get(Number(BigInt.asIntN(64, BigInt(id))));
+          if (!entry) return null;
+          if (entry.contentUri) return entry.contentUri;
+          return entry.path ? uriObject(vm, `file://${encodeURI(entry.path)}`) : null;
+        },
         'getUriForDownloadedFile(J)Landroid/net/Uri;': (self, [id], vm) => {
-          const entry = self.$downloads?.get?.(Number(id));
+          const entry = downloadManagerState(self).$downloads.get(Number(id));
           return entry?.path ? uriObject(vm, `file://${encodeURI(entry.path)}`) : null;
         },
-        'getMimeTypeForDownloadedFile(J)Ljava/lang/String;': (self, [id]) => self.$downloads?.get?.(Number(id))?.mime ?? null,
+        'getMimeTypeForDownloadedFile(J)Ljava/lang/String;': (self, [id]) =>
+          downloadManagerState(self).$downloads.get(Number(id))?.mime ?? null,
         'openDownloadedFile(J)Landroid/os/ParcelFileDescriptor;': () => null,
         'getMaxBytesOverMobile()J': () => BigInt(4 * 1024 * 1024 * 1024),
         'getRecommendedMaxBytesOverMobile()J': () => BigInt(2 * 1024 * 1024 * 1024),
+        'setAccessAllDownloads(Z)V': (self, [value]) => {
+          downloadManagerState(self).$accessAllDownloads = !!value;
+        },
+        'setAccessFilename(Z)V': (self, [value]) => {
+          downloadManagerState(self).$accessFilename = !!value;
+        },
+      },
+      staticMethods: {
+        'getMaxBytesOverMobile(Landroid/content/Context;)Ljava/lang/Long;': (_self, _args, vm) =>
+          cameraBox(vm, 'Ljava/lang/Long;', 4 * 1024 * 1024 * 1024),
+        'getRecommendedMaxBytesOverMobile(Landroid/content/Context;)Ljava/lang/Long;': (_self, _args, vm) =>
+          cameraBox(vm, 'Ljava/lang/Long;', 2 * 1024 * 1024 * 1024),
+        'isActiveNetworkExpensive(Landroid/content/Context;)Z': (_self, [context]) => {
+          const nav = typeof navigator !== 'undefined' ? navigator : null;
+          const connection = nav?.connection || nav?.mozConnection || null;
+          if (connection) {
+            const type = String(connection.type || '').toLowerCase();
+            if (type === 'cellular') return true;
+            if (type === 'wifi' || type === 'ethernet') return false;
+            const effective = String(connection.effectiveType || '').toLowerCase();
+            if (effective === 'slow-2g' || effective === '2g' || effective === '3g') return true;
+          }
+          const peer = context?.$peer ?? context;
+          if (typeof peer?.vm?.networkExpensive === 'boolean') return peer.vm.networkExpensive;
+          return false;
+        },
+        'getActiveNetworkWarningBytes(Landroid/content/Context;)J': () => BigInt(2 * 1024 * 1024 * 1024),
       },
     })
   );
