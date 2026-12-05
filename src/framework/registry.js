@@ -2654,6 +2654,14 @@ function showPopupAsDropDown(peer, anchor, xoff, yoff) {
   const point = [0, 0];
   anchorView.getLocationOnScreen(point);
   const anchorHeight = anchorView.getHeight?.() || 0;
+  peer.anchor = anchorView;
+  peer.attachedToAnchor = true;
+  peer.dropDown = true;
+  peer.anchorXoff = xoff | 0;
+  peer.anchorYoff = yoff | 0;
+  peer.decorView = unwrapView(peer.contentView) || peer.decorView;
+  peer.layoutParams ||= makePopupLayoutParams(peer.vm, null);
+  peer.decorViewLayoutParams ||= peer.layoutParams;
   showPopup(peer, point[0] + (xoff | 0), point[1] + anchorHeight + (yoff | 0));
 }
 
@@ -2695,11 +2703,88 @@ class PopupWindowPeer {
     this.$top = 0;
     this.$width = 0;
     this.$height = 0;
+    this.clipToScreenEnabled = false;
+    this.allowScrollingAnchorParent = true;
+    this.layoutInScreenEnabled = false;
+    this.layoutInsetDecor = true;
+    this.transitioningToDismiss = false;
+    this.dropDown = false;
+    this.aboveAnchor = false;
+    this.anchor = null;
+    this.attachedToAnchor = false;
+    this.anchorXoff = 0;
+    this.anchorYoff = 0;
+    this.anchorGravity = 0;
+    this.layoutParams = null;
+    this.decorView = null;
+    this.decorViewLayoutParams = null;
   }
 }
 
-const DATE_PICKER_MODE_SPINNER = 1;
-const DATE_PICKER_MODE_CALENDAR = 2;
+/** 创建 PopupWindow 使用的 WindowManager.LayoutParams 宿主对象，字段与 Window 侧保持一致。 */
+function makePopupLayoutParams(vm, token) {
+  const object = vm.allocateRawObject('Landroid/view/WindowManager$LayoutParams;');
+  object.$peer = {
+    width: -2,
+    height: -2,
+    x: 0,
+    y: 0,
+    gravity: 0x33,
+    flags: 0,
+    format: -3,
+    type: 1000,
+    softInputMode: 0,
+    token: token ?? null,
+    windowAnimations: 0,
+    alpha: 1,
+  };
+  object.$fields = object.$fields instanceof Map ? object.$fields : new Map();
+  return object;
+}
+
+/** 取 LayoutParams 对象的可写 peer。 */
+function popupLayoutParamsPeer(params) {
+  const peer = params?.$peer ?? params;
+  return peer && typeof peer === 'object' ? peer : null;
+}
+
+/** 把锚点视图的屏幕坐标与弹窗尺寸写入 LayoutParams，并返回是否向上展开。 */
+function positionPopupAtAnchor(peer, anchor, params, xoff, yoff, width, height) {
+  const layout = popupLayoutParamsPeer(params);
+  const host = unwrapView(anchor) || anchor;
+  let anchorX = 0;
+  let anchorY = 0;
+  try {
+    const point = [0, 0];
+    host?.getLocationOnScreen?.(point);
+    anchorX = point[0] | 0;
+    anchorY = point[1] | 0;
+  } catch {
+    anchorX = host?.left ?? host?.$left ?? 0;
+    anchorY = host?.top ?? host?.$top ?? 0;
+  }
+  const anchorHeight = host?.getHeight?.() || host?.height || 0;
+  const popupWidth = (width | 0) > 0 ? (width | 0) : ((peer.width | 0) > 0 ? (peer.width | 0) : 0);
+  const popupHeight = (height | 0) > 0 ? (height | 0) : ((peer.height | 0) > 0 ? (peer.height | 0) : 0);
+  const screenHeight = peer.vm?.screen?.height || 640;
+  const below = anchorY + anchorHeight + (yoff | 0);
+  const above = anchorY - popupHeight + (yoff | 0);
+  const aboveAnchor = below + popupHeight > screenHeight && above >= 0;
+  if (layout) {
+    layout.x = anchorX + (xoff | 0);
+    layout.y = aboveAnchor ? above : below;
+    layout.gravity = 0x33;
+    if (popupWidth > 0) layout.width = popupWidth;
+    if (popupHeight > 0) layout.height = popupHeight;
+  }
+  peer.aboveAnchor = aboveAnchor;
+  peer.$left = anchorX + (xoff | 0);
+  peer.$top = aboveAnchor ? above : below;
+  if (peer.showing) peer.vm?.screen?.invalidate?.();
+  return aboveAnchor;
+}
+
+const DATE_PICKER_MODE_SPINNER = 1;const DATE_PICKER_MODE_CALENDAR = 2;
 const DATE_DEFAULT_MIN = -2208988800000; // 1900-01-01T00:00:00Z
 const DATE_DEFAULT_MAX = 4102444799000;  // 2099-12-31T23:59:59Z
 
@@ -9239,6 +9324,89 @@ function inputMethodManagerInstance(vm) {
         'setWindowLayoutMode(I)V': (self, [mode]) => {
           self.windowLayoutMode = mode | 0;
         },
+        'setWindowLayoutMode(II)V': (self, [width, height]) => {
+          self.windowLayoutMode = 0;
+          self.width = width | 0;
+          self.height = height | 0;
+        },
+        'isClipToScreenEnabled()Z': (self) => !!self.clipToScreenEnabled,
+        'setClipToScreenEnabled(Z)V': (self, [value]) => {
+          self.clipToScreenEnabled = !!value;
+        },
+        'getAllowScrollingAnchorParent()Z': (self) => self.allowScrollingAnchorParent !== false,
+        'isLayoutInScreenEnabled()Z': (self) => !!self.layoutInScreenEnabled,
+        'setLayoutInScreenEnabled(Z)V': (self, [value]) => {
+          self.layoutInScreenEnabled = !!value;
+        },
+        'setLayoutInsetDecor(Z)V': (self, [value]) => {
+          self.layoutInsetDecor = !!value;
+        },
+        'isLayoutInsetDecor()Z': (self) => self.layoutInsetDecor !== false,
+        'setShowing(Z)V': (self, [value]) => {
+          self.showing = !!value;
+          if (self.showing) self.vm?.screen?.invalidate?.();
+        },
+        'setDropDown(Z)V': (self, [value]) => {
+          self.dropDown = !!value;
+        },
+        'setTransitioningToDismiss(Z)V': (self, [value]) => {
+          self.transitioningToDismiss = !!value;
+          if (value) self.showing = false;
+        },
+        'isTransitioningToDismiss()Z': (self) => !!self.transitioningToDismiss,
+        'updateAboveAnchor(Z)V': (self, [value]) => {
+          self.aboveAnchor = !!value;
+        },
+        'createPopupLayoutParams(Landroid/os/IBinder;)Landroid/view/WindowManager$LayoutParams;': (self, [token], vm) => {
+          const params = makePopupLayoutParams(vm, token);
+          const layout = params.$peer;
+          if (self.width) layout.width = self.width | 0;
+          if (self.height) layout.height = self.height | 0;
+          layout.windowAnimations = self.animationStyle | 0;
+          layout.type = self.windowLayoutType || 1000;
+          self.layoutParams = params;
+          self.decorViewLayoutParams = params;
+          return params;
+        },
+        'findDropDownPosition(Landroid/view/View;Landroid/view/WindowManager$LayoutParams;IIIIIZ)Z': (self, [anchor, params, xoff, yoff, width, height]) => {
+          positionPopupAtAnchor(self, anchor, params, xoff, yoff, width, height);
+          return self.aboveAnchor ? 1 : 0;
+        },
+        'getOnDismissListener()Landroid/widget/PopupWindow$OnDismissListener;': (self) => self.dismissListener ?? null,
+        'update(Landroid/view/View;Landroid/view/WindowManager$LayoutParams;)V': (self, [anchor, params]) => {
+          self.anchor = anchor ?? null;
+          self.attachedToAnchor = !!anchor;
+          self.decorView = unwrapView(self.contentView) || self.decorView;
+          if (params) {
+            self.layoutParams = params;
+            self.decorViewLayoutParams = params;
+            const layout = popupLayoutParamsPeer(params);
+            if (layout && (layout.width | 0) > 0) self.width = layout.width | 0;
+            if (layout && (layout.height | 0) > 0) self.height = layout.height | 0;
+          }
+          if (self.showing && anchor) positionPopupAtAnchor(self, anchor, params, 0, 0, self.width, self.height);
+        },
+        'hasContentView()Z': (self) => !!unwrapView(self.contentView),
+        'hasDecorView()Z': (self) => !!self.decorView,
+        'getDecorViewLayoutParams()Landroid/view/WindowManager$LayoutParams;': (self, _args, vm) =>
+          self.decorViewLayoutParams ?? (self.decorViewLayoutParams = makePopupLayoutParams(vm, null)),
+        'detachFromAnchor()V': (self) => {
+          self.anchor = null;
+          self.attachedToAnchor = false;
+          self.dropDown = false;
+          if (self.showing) self.vm?.screen?.invalidate?.();
+        },
+        'attachToAnchor(Landroid/view/View;III)V': (self, [anchor, xoff, yoff, gravity]) => {
+          const host = unwrapView(anchor) || anchor;
+          self.anchor = host ?? null;
+          self.attachedToAnchor = !!host;
+          self.dropDown = true;
+          self.anchorXoff = xoff | 0;
+          self.anchorYoff = yoff | 0;
+          self.anchorGravity = gravity | 0;
+          if (self.showing && host) positionPopupAtAnchor(self, host, self.layoutParams, xoff, yoff, self.width, self.height);
+        },
+        'getAnchor()Landroid/view/View;': (self) => self.anchor ?? null,
         'getWindowLayoutMode()I': (self) => self.windowLayoutMode | 0,
         'setAttachedInDecor(Z)V': () => undefined,
         'isAttachedInDecor()Z': () => false,

@@ -3549,4 +3549,69 @@ sysCall('clearProviderForTest()V', []);
 assert.equal(sysCall('getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I', [null, 'test_int', 7, 10]), 7);
 }
 
+/* 50. PopupWindow：屏幕裁剪/布局标志、锚点定位、decor 与 detach */
+{
+const PW = 'Landroid/widget/PopupWindow;';
+const popup = vm.instantiate(PW, []);
+const pw = popup.$peer;
+const pcall = (key, args = []) => call(PW, key, pw, args);
+assert.equal(pcall('isClipToScreenEnabled()Z'), false);
+pcall('setClipToScreenEnabled(Z)V', [true]);
+assert.equal(pcall('isClipToScreenEnabled()Z'), true);
+assert.equal(pcall('getAllowScrollingAnchorParent()Z'), true);
+pcall('setLayoutInScreenEnabled(Z)V', [true]);
+assert.equal(pcall('isLayoutInScreenEnabled()Z'), true);
+assert.equal(pcall('isLayoutInsetDecor()Z'), true);
+pcall('setLayoutInsetDecor(Z)V', [false]);
+assert.equal(pcall('isLayoutInsetDecor()Z'), false);
+pcall('setWindowLayoutMode(II)V', [300, 400]);
+assert.equal(pcall('getWidth()I'), 300);
+assert.equal(pcall('getHeight()I'), 400);
+pcall('setShowing(Z)V', [true]);
+assert.equal(pcall('isShowing()Z'), true);
+pcall('setDropDown(Z)V', [true]);
+assert.equal(pw.dropDown, true);
+pcall('setTransitioningToDismiss(Z)V', [true]);
+assert.equal(pcall('isTransitioningToDismiss()Z'), true);
+assert.equal(pcall('isShowing()Z'), false);
+pcall('updateAboveAnchor(Z)V', [true]);
+assert.equal(pw.aboveAnchor, true);
+
+const params = pcall('createPopupLayoutParams(Landroid/os/IBinder;)Landroid/view/WindowManager$LayoutParams;', [null]);
+assert.equal(params.$peer.type, 1000);
+assert.equal(params.$peer.width, 300);
+assert.equal(pcall('getDecorViewLayoutParams()Landroid/view/WindowManager$LayoutParams;'), params);
+
+const anchor = {
+  getLocationOnScreen(point) { point[0] = 10; point[1] = 500; },
+  getHeight() { return 100; },
+};
+assert.equal(pcall('findDropDownPosition(Landroid/view/View;Landroid/view/WindowManager$LayoutParams;IIIIIZ)Z',
+  [anchor, params, 0, 0, 300, 300]), 1);
+assert.equal(params.$peer.y, 200);
+assert.equal(pw.aboveAnchor, true);
+
+assert.equal(pcall('hasContentView()Z'), false);
+pw.contentView = { $view: { id: 'popup-content' } };
+assert.equal(pcall('hasContentView()Z'), true);
+assert.equal(pcall('hasDecorView()Z'), false);
+pcall('update(Landroid/view/View;Landroid/view/WindowManager$LayoutParams;)V', [anchor, params]);
+assert.equal(pcall('hasDecorView()Z'), true);
+assert.equal(pcall('getAnchor()Landroid/view/View;'), anchor);
+
+const listener = { onDismiss() {} };
+pcall('setOnDismissListener(Landroid/widget/PopupWindow$OnDismissListener;)V', [listener]);
+assert.equal(pcall('getOnDismissListener()Landroid/widget/PopupWindow$OnDismissListener;'), listener);
+
+pcall('detachFromAnchor()V');
+assert.equal(pcall('getAnchor()Landroid/view/View;'), null);
+assert.equal(pw.attachedToAnchor, false);
+assert.equal(pcall('attachToAnchor(Landroid/view/View;III)V', [anchor, 5, 6, 0x33]), undefined);
+assert.equal(pcall('getAnchor()Landroid/view/View;'), anchor);
+assert.equal(pw.anchorXoff, 5);
+assert.equal(pw.anchorYoff, 6);
+assert.equal(pw.attachedToAnchor, true);
+assert.equal(pw.dropDown, true);
+}
+
 console.log('framework state OK');
