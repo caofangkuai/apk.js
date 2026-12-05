@@ -988,6 +988,204 @@ function buildSensors(vm) {
   });
 }
 
+/** SensorManager 的运行态：监听注册、直连通道、动态回调、触发请求与数据注入。 */
+function sensorManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return null;
+  if (!manager.$sensorManagerState) {
+    manager.$sensorManagerState = {
+      registrations: [],
+      directChannels: new Map(),
+      nextChannelId: 1,
+      dynamicCallbacks: [],
+      triggerRequests: [],
+      operationParameters: [],
+      dataInjectionEnabled: false,
+      lastInjection: null,
+    };
+  }
+  return manager.$sensorManagerState;
+}
+
+/** 构造带传感器、精度、时间戳与数值数组的 SensorEvent。 */
+function sensorEventObject(vm, sensor, values, accuracy = 3, timestamp = null) {
+  const event = vm.allocateRawObject('Landroid/hardware/SensorEvent;');
+  event.sensor = sensor;
+  event.accuracy = accuracy;
+  event.timestamp = timestamp ?? BigInt(Date.now()) * 1000000n;
+  event.values = toFloatArray(vm, values);
+  return event;
+}
+
+/** 把传感器描述符数组包装成 ArrayList 形态的 Java 列表对象。 */
+function sensorListObject(vm, sensors) {
+  const items = sensors.map((sensor) => sensor.$object ?? sensor);
+  const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+  if (list.$peer) list.$peer.items = items;
+  else list.$peer = { items };
+  list.$data = items;
+  return list;
+}
+
+/** 优先直接调用 JS 回调，其次退回 VM 分派，保证 dex 与原生对象都能收到事件。 */
+function sensorNotify(vm, listener, name, proto, args) {
+  if (!listener) return;
+  const target = listener.$peer ?? listener;
+  if (target && typeof target[name] === 'function') {
+    target[name](...args);
+    return;
+  }
+  if (vm && typeof vm.invokeByName === 'function') {
+    try {
+      vm.invokeByName(name, proto, listener, args);
+    } catch (error) {
+      void error;
+    }
+  }
+}
+
+/** 登记一个传感器监听：按采样周期轮询真实 H5 传感器数据并派发 onSensorChanged。 */
+function registerSensorListener(self, listener, sensor, delayUs, handler, maxBatchReportLatencyUs, vm) {
+  if (!listener || !sensor) return false;
+  const state = sensorManagerState(self);
+  const type = Number(sensor.type) | 0;
+  const interval = Math.max(16, Math.min(5000, Math.round((Number(delayUs) || 200000) / 1000)));
+  stopSensorTimer(self, listener);
+  const emit = () => {
+    const values = readSensorValues(type);
+    if (!values) return;
+    sensorNotify(vm, listener, 'onSensorChanged', '(Landroid/hardware/Sensor;Landroid/hardware/SensorEvent;)V',
+      [sensorEventObject(vm, sensor, values)]);
+  };
+  const timer = setInterval(emit, interval);
+  if (typeof timer?.unref === 'function') timer.unref();
+  if (!self.$sensorTimers) self.$sensorTimers = new Map();
+  self.$sensorTimers.set(listener, timer);
+  state.registrations = state.registrations.filter((entry) => entry.listener !== listener);
+  state.registrations.push({
+    listener,
+    sensor,
+    type,
+    delayUs: Number(delayUs) || 200000,
+    handler: handler ?? null,
+    maxBatchReportLatencyUs: Number(maxBatchReportLatencyUs) || 0,
+    registeredAt: Date.now(),
+  });
+  self.$lastRegisteredSensor = { listener, sensor, type, delayUs: Number(delayUs) || 200000 };
+  sensorNotify(vm, listener, 'onAccuracyChanged', '(Landroid/hardware/Sensor;I)V', [sensor, 3]);
+  return true;
+}
+
+/** 注销监听；不传 sensor 时移除该监听的全部注册。 */
+function unregisterSensorListener(self, listener, sensor = null) {
+  stopSensorTimer(self, listener);
+  const state = sensorManagerState(self);
+  if (!sensor) state.registrations = state.registrations.filter((entry) => entry.listener !== listener);
+  else state.registrations = state.registrations.filter((entry) => entry.listener !== listener || entry.sensor !== sensor);
+  self.$lastUnregisteredSensor = sensor;
+}
+
+/** 构造 SensorDirectChannel 对象并登记到 Manager 的运行态中。 */
+function sensorDirectChannelObject(vm, state, kind, size) {
+  const channel = vm.allocateRawObject('Landroid/hardware/SensorDirectChannel;');
+  channel.$peer = {
+    vm,
+    id: state.nextChannelId++,
+    kind,
+    size: Number(size) || 0,
+    open: true,
+    sensor: null,
+    rate: 0,
+    close() { this.open = false; },
+  };
+  state.directChannels.set(channel.$peer.id, channel);
+  return channel;
+}
+
+/** 按 AOSP SensorDirectChannel 常量校验并配置直连通道；成功返回 0。 */
+function configureSensorDirectChannel(self, channel, sensor, rate, vm) {
+  const state = sensorManagerState(self);
+  const peer = channel?.$peer;
+  if (!state || !peer || !peer.open) return -2;
+  const value = Number(rate) | 0;
+  if (value < 0 || value > 3) return -3;
+  const match = buildSensors(vm).find((item) => item.type === (Number(sensor?.type) | 0));
+  if (!match) return -1;
+  peer.sensor = match.$object;
+  peer.rate = value;
+  self.$lastConfiguredChannel = { channel, sensor: match.$object, rate: value };
+  return 0;
+}
+
+/** 刷写监听：有活跃注册时返回成功，并按 AOSP 语义异步回调 onFlushCompleted。 */
+function flushSensorListener(self, listener, vm) {
+  const state = sensorManagerState(self);
+  const entry = state?.registrations.find((item) => item.listener === listener);
+  if (!entry) return false;
+  self.$sensorFlushCount = (self.$sensorFlushCount || 0) + 1;
+  const timer = setTimeout(() => {
+    sensorNotify(vm, listener, 'onFlushCompleted',
+      '(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;)V', [listener, entry.sensor]);
+  }, 0);
+  if (typeof timer?.unref === 'function') timer.unref();
+  return true;
+}
+
+/** 请求一次性触发传感器：登记请求并在下一轮事件循环派发 onTrigger。 */
+function requestSensorTrigger(self, listener, sensor, vm) {
+  if (!listener || !sensor) return false;
+  const state = sensorManagerState(self);
+  const match = buildSensors(vm).find((item) => item.type === (Number(sensor.type) | 0));
+  if (!match) return false;
+  const request = { listener, sensor: match.$object, type: match.type };
+  state.triggerRequests.push(request);
+  self.$lastTriggerSensor = match.$object;
+  const timer = setTimeout(() => {
+    state.triggerRequests = state.triggerRequests.filter((item) => item !== request);
+    const values = readSensorValues(match.type);
+    if (!values) return;
+    sensorNotify(vm, listener, 'onTrigger', '(Landroid/hardware/SensorEvent;)V',
+      [sensorEventObject(vm, request.sensor, values)]);
+  }, 0);
+  if (typeof timer?.unref === 'function') timer.unref();
+  return true;
+}
+
+/** 取消触发传感器请求；disable 记录 AOSP 的「顺带关闭传感器」语义。 */
+function cancelSensorTrigger(self, listener, sensor, disable) {
+  const state = sensorManagerState(self);
+  if (!state) return false;
+  const type = Number(sensor?.type);
+  const before = state.triggerRequests.length;
+  state.triggerRequests = state.triggerRequests.filter((item) => item.listener !== listener
+    || (!Number.isNaN(type) && item.type !== type));
+  self.$lastCancelTrigger = { listener, sensor: sensor ?? null, disable: !!disable };
+  return state.triggerRequests.length !== before;
+}
+
+/** 数据注入：向所有匹配类型的注册监听派发一次真实 SensorEvent。 */
+function injectSensorDataIntoManager(self, args, vm) {
+  const [sensor, values, accuracy, timestamp] = args || [];
+  const state = sensorManagerState(self);
+  if (!state || !state.dataInjectionEnabled || !sensor) return false;
+  const type = Number(sensor.type) | 0;
+  const event = sensorEventObject(vm, sensor, values?.$data ?? values ?? [], Number(accuracy) | 0,
+    typeof timestamp === 'bigint' ? timestamp : BigInt(Number(timestamp) || Date.now()) * 1000000n);
+  let delivered = 0;
+  for (const entry of [...state.registrations]) {
+    if (entry.type !== type) continue;
+    sensorNotify(vm, entry.listener, 'onSensorChanged', '(Landroid/hardware/Sensor;Landroid/hardware/SensorEvent;)V', [event]);
+    delivered += 1;
+  }
+  state.lastInjection = {
+    sensor,
+    values: Array.from(event.values?.$data ?? []),
+    accuracy: Number(accuracy) | 0,
+    timestamp: event.timestamp,
+    delivered,
+  };
+  return true;
+}
+
 const NATIVE_VIEW_CLASSES = {
   'Landroid/view/View;': View,
   'Landroid/view/ViewGroup;': ViewGroup,
@@ -26394,49 +26592,34 @@ function signalStrengthCell(vm, descriptor, level, dbm) {
           const s = buildSensors(vm).find((sensor) => sensor.type === (type | 0));
           return s ? s.$object : null;
         },
-        'getSensorList(I)Ljava/util/List;': (_self, _args, vm) => {
-          const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+        'getSensorList(I)Ljava/util/List;': (_self, [type], vm) => {
           const sensors = buildSensors(vm);
-          const items = sensors.map((s) => s.$object);
-          if (list.$peer) list.$peer.items = items;
-          else list.$peer = { items };
-          list.$data = items;
-          return list;
+          const wanted = Number(type);
+          const filtered = Number.isFinite(wanted) && wanted >= 0
+            ? sensors.filter((sensor) => sensor.type === wanted)
+            : sensors;
+          return sensorListObject(vm, filtered);
         },
-        'getDynamicSensorList(I)Ljava/util/List;': (_self, _args, vm) => {
-          const list = vm.allocateRawObject('Ljava/util/ArrayList;');
-          if (list.$peer) list.$peer.items = [];
-          else list.$peer = { items: [] };
-          list.$data = [];
-          return list;
+        'getFullSensorList()Ljava/util/List;': (_self, _args, vm) => sensorListObject(vm, buildSensors(vm)),
+        'getDynamicSensorList(I)Ljava/util/List;': (_self, _args, vm) => sensorListObject(vm, []),
+        'getFullDynamicSensorList()Ljava/util/List;': (_self, _args, vm) => sensorListObject(vm, []),
+        'registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z': (self, args, vm) => {
+          const [listener, sensor, delayUs] = args || [];
+          return registerSensorListener(self, listener, sensor, delayUs, null, 0, vm);
         },
-        'registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z': (_self, args, vm) => {
-          const [listener, sensor] = args || [];
-          if (!listener || !sensor || typeof vm?.invoke !== 'function') return false;
-          const type = sensor.type | 0;
-          const proto = { descriptor: '(Landroid/hardware/Sensor;Landroid/hardware/SensorEvent;)V', parameters: ['Landroid/hardware/Sensor;', 'Landroid/hardware/SensorEvent;'] };
-          const tick = () => {
-            const values = readSensorValues(type);
-            if (!values) return;
-            const event = vm.allocateRawObject('Landroid/hardware/SensorEvent;');
-            event.sensor = sensor;
-            event.accuracy = 3;
-            event.timestamp = BigInt(Date.now()) * 1000000n;
-            const vector = toFloatArray(vm, values);
-            event.values = vector;
-            vm.invoke({ classDesc: 'Landroid/hardware/SensorEventListener;', name: 'onSensorChanged', proto }, listener, [event], 'interface');
-          };
-          const timer = setInterval(tick, 200);
-          if (typeof timer?.unref === 'function') timer.unref();
-          if (!_self.$sensorTimers) _self.$sensorTimers = new Map();
-          _self.$sensorTimers.set(listener, timer);
-          return true;
+        'registerListenerImpl(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;ILandroid/os/Handler;II)Z': (self, args, vm) => {
+          const [listener, sensor, delayUs, handler, maxBatchReportLatencyUs, reservedFlags] = args || [];
+          void reservedFlags;
+          return registerSensorListener(self, listener, sensor, delayUs, handler, maxBatchReportLatencyUs, vm);
         },
         'unregisterListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;)V': (self, args) => {
-          stopSensorTimer(self, args && args[0]);
+          unregisterSensorListener(self, args && args[0], args && args[1]);
         },
         'unregisterListener(Landroid/hardware/SensorEventListener;)V': (self, args) => {
-          stopSensorTimer(self, args && args[0]);
+          unregisterSensorListener(self, args && args[0]);
+        },
+        'unregisterListenerImpl(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;)V': (self, args) => {
+          unregisterSensorListener(self, args && args[0], args && args[1]);
         },
         'getSensors()I': (_self, _args, vm) => buildSensors(vm).length,
         'getDefaultSensor(IZ)Landroid/hardware/Sensor;': (_self, [type], vm) => {
@@ -26448,26 +26631,101 @@ function signalStrengthCell(vm, descriptor, level, dbm) {
         'unregisterListener(Landroid/hardware/SensorListener;)V': () => undefined,
         'unregisterListener(Landroid/hardware/SensorListener;I)V': () => undefined,
         'registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;II)Z': (self, args, vm) => {
-          const handler = nativeMethod(vm, 'Landroid/hardware/SensorManager;', 'registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z');
-          return handler ? handler(self, args.slice(0, 3), vm) : false;
+          const [listener, sensor, delayUs, maxBatchReportLatencyUs] = args || [];
+          return registerSensorListener(self, listener, sensor, delayUs, null, maxBatchReportLatencyUs, vm);
         },
         'registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;ILandroid/os/Handler;)Z': (self, args, vm) => {
-          const handler = nativeMethod(vm, 'Landroid/hardware/SensorManager;', 'registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z');
-          return handler ? handler(self, args.slice(0, 3), vm) : false;
+          const [listener, sensor, delayUs, handler] = args || [];
+          return registerSensorListener(self, listener, sensor, delayUs, handler, 0, vm);
         },
         'registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;IILandroid/os/Handler;)Z': (self, args, vm) => {
-          const handler = nativeMethod(vm, 'Landroid/hardware/SensorManager;', 'registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z');
-          return handler ? handler(self, args.slice(0, 3), vm) : false;
+          const [listener, sensor, delayUs, maxBatchReportLatencyUs, handler] = args || [];
+          return registerSensorListener(self, listener, sensor, delayUs, handler, maxBatchReportLatencyUs, vm);
         },
-        'flush(Landroid/hardware/SensorEventListener;)Z': () => false,
-        'createDirectChannel(Landroid/os/MemoryFile;)Landroid/hardware/SensorDirectChannel;': () => null,
-        'createDirectChannel(Landroid/hardware/HardwareBuffer;)Landroid/hardware/SensorDirectChannel;': () => null,
-        'registerDynamicSensorCallback(Landroid/hardware/SensorManager$DynamicSensorCallback;)V': () => undefined,
-        'registerDynamicSensorCallback(Landroid/hardware/SensorManager$DynamicSensorCallback;Landroid/os/Handler;)V': () => undefined,
-        'unregisterDynamicSensorCallback(Landroid/hardware/SensorManager$DynamicSensorCallback;)V': () => undefined,
+        'flush(Landroid/hardware/SensorEventListener;)Z': (self, [listener], vm) => flushSensorListener(self, listener, vm),
+        'flushImpl(Landroid/hardware/SensorEventListener;)Z': (self, [listener], vm) => flushSensorListener(self, listener, vm),
+        'createDirectChannel(Landroid/os/MemoryFile;)Landroid/hardware/SensorDirectChannel;': (self, [memoryFile], vm) => {
+          if (!memoryFile) return null;
+          const state = sensorManagerState(self);
+          return sensorDirectChannelObject(vm, state, 1, memoryFile?.$peer?.size ?? memoryFile?.$peer?.length ?? 0);
+        },
+        'createDirectChannel(Landroid/hardware/HardwareBuffer;)Landroid/hardware/SensorDirectChannel;': (self, [hardwareBuffer], vm) => {
+          if (!hardwareBuffer) return null;
+          const state = sensorManagerState(self);
+          return sensorDirectChannelObject(vm, state, 2, hardwareBuffer?.$peer?.size ?? 0);
+        },
+        'createDirectChannelImpl(Landroid/os/MemoryFile;Landroid/hardware/HardwareBuffer;)Landroid/hardware/SensorDirectChannel;': (self, [memoryFile, hardwareBuffer], vm) => {
+          if (!memoryFile && !hardwareBuffer) return null;
+          const state = sensorManagerState(self);
+          if (hardwareBuffer) return sensorDirectChannelObject(vm, state, 2, hardwareBuffer?.$peer?.size ?? 0);
+          return sensorDirectChannelObject(vm, state, 1, memoryFile?.$peer?.size ?? memoryFile?.$peer?.length ?? 0);
+        },
+        'destroyDirectChannelImpl(Landroid/hardware/SensorDirectChannel;)V': (self, [channel]) => {
+          const state = sensorManagerState(self);
+          const peer = channel?.$peer;
+          if (!state || !peer) return;
+          peer.open = false;
+          state.directChannels.delete(peer.id);
+          self.$lastDestroyedChannelId = peer.id;
+        },
+        'configureDirectChannelImpl(Landroid/hardware/SensorDirectChannel;Landroid/hardware/Sensor;I)I': (self, [channel, sensor, rate], vm) =>
+          configureSensorDirectChannel(self, channel, sensor, rate, vm),
+        'registerDynamicSensorCallback(Landroid/hardware/SensorManager$DynamicSensorCallback;)V': (self, [callback]) => {
+          if (!callback) return;
+          const state = sensorManagerState(self);
+          if (!state.dynamicCallbacks.includes(callback)) state.dynamicCallbacks.push(callback);
+        },
+        'registerDynamicSensorCallback(Landroid/hardware/SensorManager$DynamicSensorCallback;Landroid/os/Handler;)V': (self, [callback]) => {
+          if (!callback) return;
+          const state = sensorManagerState(self);
+          if (!state.dynamicCallbacks.includes(callback)) state.dynamicCallbacks.push(callback);
+        },
+        'registerDynamicSensorCallbackImpl(Landroid/hardware/SensorManager$DynamicSensorCallback;Landroid/os/Handler;)V': (self, [callback]) => {
+          if (!callback) return;
+          const state = sensorManagerState(self);
+          if (!state.dynamicCallbacks.includes(callback)) state.dynamicCallbacks.push(callback);
+        },
+        'unregisterDynamicSensorCallback(Landroid/hardware/SensorManager$DynamicSensorCallback;)V': (self, [callback]) => {
+          const state = sensorManagerState(self);
+          state.dynamicCallbacks = state.dynamicCallbacks.filter((item) => item !== callback);
+        },
+        'unregisterDynamicSensorCallbackImpl(Landroid/hardware/SensorManager$DynamicSensorCallback;)V': (self, [callback]) => {
+          const state = sensorManagerState(self);
+          state.dynamicCallbacks = state.dynamicCallbacks.filter((item) => item !== callback);
+        },
         'isDynamicSensorDiscoverySupported()Z': () => false,
-        'requestTriggerSensor(Landroid/hardware/TriggerEventListener;Landroid/hardware/Sensor;)Z': () => false,
-        'cancelTriggerSensor(Landroid/hardware/TriggerEventListener;Landroid/hardware/Sensor;)Z': () => false,
+        'requestTriggerSensor(Landroid/hardware/TriggerEventListener;Landroid/hardware/Sensor;)Z': (self, [listener, sensor], vm) =>
+          requestSensorTrigger(self, listener, sensor, vm),
+        'requestTriggerSensorImpl(Landroid/hardware/TriggerEventListener;Landroid/hardware/Sensor;)Z': (self, [listener, sensor], vm) =>
+          requestSensorTrigger(self, listener, sensor, vm),
+        'cancelTriggerSensor(Landroid/hardware/TriggerEventListener;Landroid/hardware/Sensor;)Z': (self, [listener, sensor]) =>
+          cancelSensorTrigger(self, listener, sensor, false),
+        'cancelTriggerSensorImpl(Landroid/hardware/TriggerEventListener;Landroid/hardware/Sensor;Z)Z': (self, [listener, sensor, disable]) =>
+          cancelSensorTrigger(self, listener, sensor, disable),
+        'initDataInjection(Z)Z': (self, [enable]) => {
+          sensorManagerState(self).dataInjectionEnabled = !!enable;
+          return !!enable;
+        },
+        'initDataInjectionImpl(Z)Z': (self, [enable]) => {
+          sensorManagerState(self).dataInjectionEnabled = !!enable;
+          return !!enable;
+        },
+        'injectSensorData(Landroid/hardware/Sensor;[FIJ)Z': (self, args, vm) => injectSensorDataIntoManager(self, args, vm),
+        'injectSensorDataImpl(Landroid/hardware/Sensor;[FIJ)Z': (self, args, vm) => injectSensorDataIntoManager(self, args, vm),
+        'setOperationParameter(Landroid/hardware/SensorAdditionalInfo;)Z': (self, [info]) => {
+          if (!info) return false;
+          const state = sensorManagerState(self);
+          state.operationParameters.push(info);
+          self.$lastOperationParameter = info;
+          return true;
+        },
+        'setOperationParameterImpl(Landroid/hardware/SensorAdditionalInfo;)Z': (self, [info]) => {
+          if (!info) return false;
+          const state = sensorManagerState(self);
+          state.operationParameters.push(info);
+          self.$lastOperationParameter = info;
+          return true;
+        },
       },
       staticMethods: {
         'getRotationMatrix([F[F[F[F)Z': (_self, args) => {

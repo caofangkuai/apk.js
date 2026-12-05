@@ -4148,4 +4148,122 @@ assert.equal(cfg.locales, null);
     /camera failed/);
 }
 
+/* 57. SensorManager：列表、监听注册/刷写、直连通道、动态回调、触发与数据注入 */
+{
+  const SM = 'Landroid/hardware/SensorManager;';
+  const sm = vm.allocateRawObject(SM);
+  sm.$peer = { vm };
+  const scall = (key, args = []) => peerCall(SM, key, sm, args);
+
+  // 列表：全部 / 按类型过滤 / 动态列表为空
+  const all = scall('getSensorList(I)Ljava/util/List;', [-1]);
+  assert.equal(all.$data.length, 6);
+  assert.equal(scall('getFullSensorList()Ljava/util/List;').$data.length, 6);
+  assert.equal(scall('getSensorList(I)Ljava/util/List;', [1]).$data.length, 1);
+  assert.equal(scall('getSensorList(I)Ljava/util/List;', [99]).$data.length, 0);
+  assert.equal(scall('getDynamicSensorList(I)Ljava/util/List;', [-1]).$data.length, 0);
+  assert.equal(scall('getFullDynamicSensorList()Ljava/util/List;').$data.length, 0);
+  const accel = scall('getDefaultSensor(I)Landroid/hardware/Sensor;', [1]);
+  assert.equal(accel.type, 1);
+  assert.equal(scall('getSensors()I'), 6);
+
+  // 监听注册：采样周期、批处理延迟与注销
+  const events = [];
+  const listener = {
+    onSensorChanged(event) { events.push(event); },
+    onAccuracyChanged(sensor, accuracy) { events.push([sensor.type, accuracy]); },
+    onFlushCompleted() {},
+  };
+  assert.equal(scall('registerListenerImpl(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;ILandroid/os/Handler;II)Z',
+    [listener, accel, 1000000, null, 500000, 0]), true);
+  assert.equal(sm.$peer.$sensorManagerState.registrations.length, 1);
+  assert.equal(sm.$peer.$sensorManagerState.registrations[0].delayUs, 1000000);
+  assert.equal(sm.$peer.$sensorManagerState.registrations[0].maxBatchReportLatencyUs, 500000);
+  assert.equal(sm.$peer.$lastRegisteredSensor.type, 1);
+  assert.deepEqual(events, [[1, 3]]);
+  assert.equal(scall('flushImpl(Landroid/hardware/SensorEventListener;)Z', [listener]), true);
+  assert.equal(scall('flushImpl(Landroid/hardware/SensorEventListener;)Z', [null]), false);
+  assert.equal(sm.$peer.$sensorFlushCount, 1);
+  scall('unregisterListenerImpl(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;)V', [listener, accel]);
+  assert.equal(sm.$peer.$sensorManagerState.registrations.length, 0);
+  assert.equal(scall('flushImpl(Landroid/hardware/SensorEventListener;)Z', [listener]), false);
+
+  // 公开注册重载仍走同一状态
+  assert.equal(scall('registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;IILandroid/os/Handler;)Z',
+    [listener, accel, 200000, 100000, null]), true);
+  assert.equal(sm.$peer.$sensorManagerState.registrations[0].maxBatchReportLatencyUs, 100000);
+  scall('unregisterListener(Landroid/hardware/SensorEventListener;)V', [listener]);
+  assert.equal(sm.$peer.$sensorManagerState.registrations.length, 0);
+
+  // 直连通道：创建、配置、销毁与参数校验
+  const memoryFile = { $peer: { size: 4096 } };
+  const channel = scall('createDirectChannel(Landroid/os/MemoryFile;)Landroid/hardware/SensorDirectChannel;', [memoryFile]);
+  assert.equal(channel.$peer.id, 1);
+  assert.equal(channel.$peer.kind, 1);
+  assert.equal(channel.$peer.size, 4096);
+  assert.equal(scall('createDirectChannelImpl(Landroid/os/MemoryFile;Landroid/hardware/HardwareBuffer;)Landroid/hardware/SensorDirectChannel;', [null, null]), null);
+  const channelImpl = scall('createDirectChannelImpl(Landroid/os/MemoryFile;Landroid/hardware/HardwareBuffer;)Landroid/hardware/SensorDirectChannel;',
+    [null, { $peer: { size: 8192 } }]);
+  assert.equal(channelImpl.$peer.id, 2);
+  assert.equal(channelImpl.$peer.kind, 2);
+  assert.equal(scall('configureDirectChannelImpl(Landroid/hardware/SensorDirectChannel;Landroid/hardware/Sensor;I)I', [channel, accel, 2]), 0);
+  assert.equal(channel.$peer.sensor.type, 1);
+  assert.equal(channel.$peer.rate, 2);
+  assert.equal(scall('configureDirectChannelImpl(Landroid/hardware/SensorDirectChannel;Landroid/hardware/Sensor;I)I', [channel, accel, 9]), -3);
+  assert.equal(scall('configureDirectChannelImpl(Landroid/hardware/SensorDirectChannel;Landroid/hardware/Sensor;I)I',
+    [channel, { type: 99 }, 1]), -1);
+  scall('destroyDirectChannelImpl(Landroid/hardware/SensorDirectChannel;)V', [channel]);
+  assert.equal(channel.$peer.open, false);
+  assert.equal(sm.$peer.$sensorManagerState.directChannels.size, 1);
+  assert.equal(sm.$peer.$lastDestroyedChannelId, 1);
+
+  // 动态传感器回调
+  const dynamic = { onDynamicSensorConnected() {}, onDynamicSensorDisconnected() {} };
+  scall('registerDynamicSensorCallbackImpl(Landroid/hardware/SensorManager$DynamicSensorCallback;Landroid/os/Handler;)V', [dynamic, null]);
+  assert.equal(sm.$peer.$sensorManagerState.dynamicCallbacks.length, 1);
+  assert.equal(scall('isDynamicSensorDiscoverySupported()Z'), false);
+  scall('unregisterDynamicSensorCallbackImpl(Landroid/hardware/SensorManager$DynamicSensorCallback;)V', [dynamic]);
+  assert.equal(sm.$peer.$sensorManagerState.dynamicCallbacks.length, 0);
+
+  // 触发传感器：请求、取消与参数校验
+  const triggers = [];
+  const triggerListener = { onTrigger(event) { triggers.push(event); } };
+  assert.equal(scall('requestTriggerSensorImpl(Landroid/hardware/TriggerEventListener;Landroid/hardware/Sensor;)Z', [triggerListener, accel]), true);
+  assert.equal(sm.$peer.$sensorManagerState.triggerRequests.length, 1);
+  assert.equal(sm.$peer.$lastTriggerSensor.type, 1);
+  assert.equal(scall('requestTriggerSensorImpl(Landroid/hardware/TriggerEventListener;Landroid/hardware/Sensor;)Z',
+    [triggerListener, { type: 99 }]), false);
+  assert.equal(scall('cancelTriggerSensorImpl(Landroid/hardware/TriggerEventListener;Landroid/hardware/Sensor;Z)Z', [triggerListener, accel, true]), true);
+  assert.equal(sm.$peer.$sensorManagerState.triggerRequests.length, 0);
+  assert.equal(sm.$peer.$lastCancelTrigger.disable, true);
+  assert.equal(scall('cancelTriggerSensorImpl(Landroid/hardware/TriggerEventListener;Landroid/hardware/Sensor;Z)Z', [triggerListener, accel, false]), false);
+
+  // 数据注入：未开启时失败，开启后向匹配监听派发真实事件
+  const injected = [];
+  const injectionListener = { onSensorChanged(event) { injected.push(event); } };
+  assert.equal(scall('injectSensorDataImpl(Landroid/hardware/Sensor;[FIJ)Z', [accel, [1, 2, 3], 2, 123n]), false);
+  assert.equal(scall('injectSensorData(Landroid/hardware/Sensor;[FIJ)Z', [accel, [1, 2, 3], 2, 123n]), false);
+  assert.equal(scall('initDataInjectionImpl(Z)Z', [true]), true);
+  assert.equal(sm.$peer.$sensorManagerState.dataInjectionEnabled, true);
+  scall('registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z', [injectionListener, accel, 200000]);
+  assert.equal(scall('injectSensorDataImpl(Landroid/hardware/Sensor;[FIJ)Z', [accel, [1.5, 2.5, 3.5], 2, 456n]), true);
+  assert.equal(injected.length, 1);
+  assert.deepEqual(Array.from(injected[0].values.$data), [1.5, 2.5, 3.5]);
+  assert.equal(injected[0].accuracy, 2);
+  assert.equal(injected[0].timestamp, 456n);
+  assert.equal(injected[0].sensor.type, 1);
+  assert.deepEqual(sm.$peer.$sensorManagerState.lastInjection.values, [1.5, 2.5, 3.5]);
+  assert.equal(sm.$peer.$sensorManagerState.lastInjection.delivered, 1);
+  assert.equal(scall('initDataInjection(Z)Z', [false]), false);
+  assert.equal(sm.$peer.$sensorManagerState.dataInjectionEnabled, false);
+  scall('unregisterListener(Landroid/hardware/SensorEventListener;)V', [injectionListener]);
+
+  // 操作参数
+  assert.equal(scall('setOperationParameter(Landroid/hardware/SensorAdditionalInfo;)Z', [null]), false);
+  const additional = { $peer: { type: 1 } };
+  assert.equal(scall('setOperationParameterImpl(Landroid/hardware/SensorAdditionalInfo;)Z', [additional]), true);
+  assert.equal(sm.$peer.$sensorManagerState.operationParameters.length, 1);
+  assert.equal(sm.$peer.$lastOperationParameter, additional);
+}
+
 console.log('framework state OK');
