@@ -4266,4 +4266,103 @@ assert.equal(cfg.locales, null);
   assert.equal(sm.$peer.$lastOperationParameter, additional);
 }
 
+/* 58. Rect：拷贝构造、精确中心、inset、包含/相交、分割、缩放与 proto 往返 */
+{
+  const R = 'Landroid/graphics/Rect;';
+  const rect = (l, t, r, b) => vm.instantiate(R, [l, t, r, b]);
+  const rcall = (key, self, args = []) => peerCall(R, key, self, args);
+  const rstat = (key, args = []) => stat(R, key, args);
+  const rb = (target) => ({
+    left: target.$peer.rect.left,
+    top: target.$peer.rect.top,
+    right: target.$peer.rect.right,
+    bottom: target.$peer.rect.bottom,
+  });
+
+  const base = rect(1, 2, 9, 10);
+  const copied = vm.instantiate(R, [base]);
+  assert.deepEqual(rb(copied), { left: 1, top: 2, right: 9, bottom: 10 });
+  const fromInsets = vm.instantiate(R, [vm.instantiate('Landroid/graphics/Insets;', [3, 4, 5, 6])]);
+  assert.deepEqual(rb(fromInsets), { left: 3, top: 4, right: 5, bottom: 6 });
+  const emptyCopy = vm.allocateRawObject(R);
+  emptyCopy.$peer = { vm };
+  rcall('<init>(Landroid/graphics/Rect;)V', emptyCopy, [null]);
+  assert.deepEqual(rb(emptyCopy), { left: 0, top: 0, right: 0, bottom: 0 });
+
+  assert.equal(rcall('exactCenterX()F', base), 5);
+  assert.equal(rcall('exactCenterY()F', base), 6);
+  const odd = rect(1, 2, 4, 7);
+  assert.equal(rcall('exactCenterX()F', odd), 2.5);
+  assert.equal(rcall('exactCenterY()F', odd), 4.5);
+
+  // copyOrNull 与静态相交判断
+  const copiedNull = rstat('copyOrNull(Landroid/graphics/Rect;)Landroid/graphics/Rect;', [base]);
+  assert.deepEqual(rb(copiedNull), { left: 1, top: 2, right: 9, bottom: 10 });
+  assert.equal(rstat('copyOrNull(Landroid/graphics/Rect;)Landroid/graphics/Rect;', [null]), null);
+  assert.equal(rstat('intersects(Landroid/graphics/Rect;Landroid/graphics/Rect;)Z', [base, rect(8, 9, 20, 20)]), true);
+  assert.equal(rstat('intersects(Landroid/graphics/Rect;Landroid/graphics/Rect;)Z', [base, rect(9, 10, 20, 20)]), false);
+  assert.equal(rstat('intersects(Landroid/graphics/Rect;Landroid/graphics/Rect;)Z', [base, null]), false);
+
+  // inset(Rect) / inset(Insets)
+  const insetRect = rect(1, 2, 9, 10);
+  rcall('inset(Landroid/graphics/Rect;)V', insetRect, [rect(1, 1, 2, 2)]);
+  assert.deepEqual(rb(insetRect), { left: 2, top: 3, right: 7, bottom: 8 });
+  const insetInsets = rect(1, 2, 9, 10);
+  rcall('inset(Landroid/graphics/Insets;)V', insetInsets, [vm.instantiate('Landroid/graphics/Insets;', [1, 2, 3, 4])]);
+  assert.deepEqual(rb(insetInsets), { left: 2, top: 4, right: 6, bottom: 6 });
+
+  // contains 严格包含 / intersectUnchecked / union 点扩展
+  assert.equal(rcall('contains(Landroid/graphics/Rect;)Z', base, [rect(2, 3, 8, 9)]), true);
+  assert.equal(rcall('contains(Landroid/graphics/Rect;)Z', base, [rect(1, 3, 8, 9)]), false);
+  assert.equal(rcall('contains(Landroid/graphics/Rect;)Z', base, [null]), false);
+  const unchecked = rect(1, 2, 9, 10);
+  rcall('intersectUnchecked(Landroid/graphics/Rect;)V', unchecked, [rect(3, 4, 20, 20)]);
+  assert.deepEqual(rb(unchecked), { left: 3, top: 4, right: 9, bottom: 10 });
+  const unioned = rect(1, 2, 9, 10);
+  rcall('union(II)V', unioned, [-3, 12]);
+  assert.deepEqual(rb(unioned), { left: -3, top: 2, right: 9, bottom: 12 });
+
+  // splitVertically / splitHorizontally / scale
+  const source = rect(0, 0, 10, 8);
+  const vertical = vm.newArray('[Landroid/graphics/Rect;', 2, [rect(0, 0, 0, 0), rect(0, 0, 0, 0)]);
+  rcall('splitVertically([Landroid/graphics/Rect;)V', source, [vertical]);
+  assert.deepEqual(rb(vertical.$data[0]), { left: 0, top: 0, right: 5, bottom: 8 });
+  assert.deepEqual(rb(vertical.$data[1]), { left: 5, top: 0, right: 10, bottom: 8 });
+  const horizontal = vm.newArray('[Landroid/graphics/Rect;', 2, [rect(0, 0, 0, 0), rect(0, 0, 0, 0)]);
+  rcall('splitHorizontally([Landroid/graphics/Rect;)V', source, [horizontal]);
+  assert.deepEqual(rb(horizontal.$data[0]), { left: 0, top: 0, right: 10, bottom: 4 });
+  assert.deepEqual(rb(horizontal.$data[1]), { left: 0, top: 4, right: 10, bottom: 8 });
+  const scaled = rect(1, 2, 9, 10);
+  rcall('scale(F)V', scaled, [0.5]);
+  assert.deepEqual(rb(scaled), { left: 0, top: 1, right: 4, bottom: 5 });
+  rcall('scale(F)V', scaled, [1]);
+  assert.deepEqual(rb(scaled), { left: 0, top: 1, right: 4, bottom: 5 });
+
+  // toShortString / printShortString
+  assert.equal(rcall('toShortString()Ljava/lang/String;', base), '[1,2][9,10]');
+  const builder = vm.instantiate('Ljava/lang/StringBuilder;', []);
+  builder.$peer.parts.push('stale');
+  assert.equal(rcall('toShortString(Ljava/lang/StringBuilder;)Ljava/lang/String;', base, [builder]), '[1,2][9,10]');
+  assert.deepEqual(builder.$peer.parts, ['[1,2][9,10]']);
+  const stringWriter = vm.instantiate('Ljava/io/StringWriter;', []);
+  const printWriter = vm.allocateRawObject('Ljava/io/PrintWriter;');
+  printWriter.$peer = { vm, writer: stringWriter.$peer, autoFlush: false };
+  rcall('printShortString(Ljava/io/PrintWriter;)V', base, [printWriter]);
+  assert.equal(stringWriter.$peer.buffer, '[1,2][9,10]');
+
+  // dumpDebug / readFromProto 往返
+  const proto = { $peer: {} };
+  rcall('dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V', base, [proto, 7n]);
+  assert.deepEqual(proto.$peer.written[0], {
+    fieldId: 7,
+    rect: { left: 1, top: 2, right: 9, bottom: 10 },
+  });
+  const restored = rect(0, 0, 0, 0);
+  rcall('readFromProto(Landroid/util/proto/ProtoInputStream;J)V', restored, [proto, 7n]);
+  assert.deepEqual(rb(restored), { left: 1, top: 2, right: 9, bottom: 10 });
+  const untouched = rect(4, 4, 4, 4);
+  rcall('readFromProto(Landroid/util/proto/ProtoInputStream;J)V', untouched, [proto, 8n]);
+  assert.deepEqual(rb(untouched), { left: 4, top: 4, right: 4, bottom: 4 });
+}
+
 console.log('framework state OK');

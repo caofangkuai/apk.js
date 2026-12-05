@@ -700,6 +700,25 @@ function isGraphicText(text) {
   return true;
 }
 
+/** 读取 Rect/Insets 参数的边界字段：兼容 Java 对象、peer 与原生 Rect。 */
+function rectBoundsOf(value) {
+  const peer = value?.$peer ?? value;
+  if (!peer) return null;
+  if (peer.rect) return peer.rect;
+  if (typeof peer.left === 'number' && typeof peer.top === 'number') return peer;
+  return null;
+}
+
+/** 把边界写入 split* 输出数组里的元素（兼容 Java 对象与原生 RectPeer）。 */
+function setRectEntry(vm, target, left, top, right, bottom) {
+  if (!target) return;
+  const peer = target.$peer ?? target;
+  if (!peer) return;
+  if (!peer.rect) peer.rect = new Rect();
+  peer.rect.set(left | 0, top | 0, right | 0, bottom | 0);
+  void vm;
+}
+
 function makeRectObject(vm, left, top, right, bottom) {
   const object = vm.allocateRawObject('Landroid/graphics/Rect;');
   const peer = object.$peer || (object.$peer = {});
@@ -30786,6 +30805,18 @@ function coreGraphicDefs() {
         '<init>(IIII)V': (self, [l, t, r, b]) => {
           self.rect = new Rect(l | 0, t | 0, r | 0, b | 0);
         },
+        '<init>(Landroid/graphics/Rect;)V': (self, [other]) => {
+          const src = rectBoundsOf(other);
+          self.rect = src
+            ? new Rect(src.left | 0, src.top | 0, src.right | 0, src.bottom | 0)
+            : new Rect();
+        },
+        '<init>(Landroid/graphics/Insets;)V': (self, [insets]) => {
+          const src = rectBoundsOf(insets);
+          self.rect = src
+            ? new Rect(src.left | 0, src.top | 0, src.right | 0, src.bottom | 0)
+            : new Rect();
+        },
         'set(IIII)V': (self, [l, t, r, b]) => {
           self.rect = self.rect || new Rect();
           self.rect.set(l | 0, t | 0, r | 0, b | 0);
@@ -30808,7 +30839,71 @@ function coreGraphicDefs() {
         'bottom()I': (self) => (self.rect ||= new Rect()).bottom,
         'centerX()I': (self) => { const r = (self.rect ||= new Rect()); return (r.left + r.right) >> 1; },
         'centerY()I': (self) => { const r = (self.rect ||= new Rect()); return (r.top + r.bottom) >> 1; },
+        'exactCenterX()F': (self) => { const r = (self.rect ||= new Rect()); return (r.left + r.right) * 0.5; },
+        'exactCenterY()F': (self) => { const r = (self.rect ||= new Rect()); return (r.top + r.bottom) * 0.5; },
         'inset(II)V': (self, [dx, dy]) => (self.rect ||= new Rect()).inset(dx | 0, dy | 0),
+        'inset(Landroid/graphics/Rect;)V': (self, [insets]) => {
+          const rect = (self.rect ||= new Rect());
+          const src = rectBoundsOf(insets);
+          if (!src) return;
+          rect.set(rect.left + (src.left | 0), rect.top + (src.top | 0),
+            rect.right - (src.right | 0), rect.bottom - (src.bottom | 0));
+        },
+        'inset(Landroid/graphics/Insets;)V': (self, [insets]) => {
+          const rect = (self.rect ||= new Rect());
+          const src = rectBoundsOf(insets);
+          if (!src) return;
+          rect.set(rect.left + (src.left | 0), rect.top + (src.top | 0),
+            rect.right - (src.right | 0), rect.bottom - (src.bottom | 0));
+        },
+        'contains(Landroid/graphics/Rect;)Z': (self, [other]) => {
+          const rect = (self.rect ||= new Rect());
+          const src = rectBoundsOf(other);
+          return !!src && rect.left < src.left && rect.top < src.top
+            && rect.right > src.right && rect.bottom > src.bottom;
+        },
+        'intersectUnchecked(Landroid/graphics/Rect;)V': (self, [other]) => {
+          const rect = (self.rect ||= new Rect());
+          const src = rectBoundsOf(other);
+          if (!src) return;
+          const left = rect.left < src.left ? src.left : rect.left;
+          const top = rect.top < src.top ? src.top : rect.top;
+          const right = rect.right > src.right ? src.right : rect.right;
+          const bottom = rect.bottom > src.bottom ? src.bottom : rect.bottom;
+          rect.set(left | 0, top | 0, right | 0, bottom | 0);
+        },
+        'union(II)V': (self, [x, y]) => {
+          const rect = (self.rect ||= new Rect());
+          const px = x | 0;
+          const py = y | 0;
+          if (px < rect.left) rect.left = px;
+          else if (px > rect.right) rect.right = px;
+          if (py < rect.top) rect.top = py;
+          else if (py > rect.bottom) rect.bottom = py;
+        },
+        'splitVertically([Landroid/graphics/Rect;)V': (self, [out], vm) => {
+          const rect = (self.rect ||= new Rect());
+          const entries = out?.$data || out;
+          if (!entries || entries.length < 2) return;
+          const split = Math.trunc(rect.width() / 2);
+          setRectEntry(vm, entries[0], rect.left, rect.top, rect.left + split, rect.bottom);
+          setRectEntry(vm, entries[1], rect.left + split, rect.top, rect.right, rect.bottom);
+        },
+        'splitHorizontally([Landroid/graphics/Rect;)V': (self, [out], vm) => {
+          const rect = (self.rect ||= new Rect());
+          const entries = out?.$data || out;
+          if (!entries || entries.length < 2) return;
+          const split = Math.trunc(rect.height() / 2);
+          setRectEntry(vm, entries[0], rect.left, rect.top, rect.right, rect.top + split);
+          setRectEntry(vm, entries[1], rect.left, rect.top + split, rect.right, rect.bottom);
+        },
+        'scale(F)V': (self, [scale]) => {
+          const rect = (self.rect ||= new Rect());
+          const factor = Number(scale) || 0;
+          if (factor === 1) return;
+          rect.set(Math.trunc(rect.left * factor) | 0, Math.trunc(rect.top * factor) | 0,
+            Math.trunc(rect.right * factor) | 0, Math.trunc(rect.bottom * factor) | 0);
+        },
         'offset(II)V': (self, [dx, dy]) => (self.rect ||= new Rect()).offset(dx | 0, dy | 0),
         'contains(II)Z': (self, [x, y]) => (self.rect ||= new Rect()).contains(x | 0, y | 0),
         'contains(IIII)Z': (self, [l, t, r, b]) => {
@@ -30921,9 +31016,54 @@ function coreGraphicDefs() {
           const rect = (self.rect ||= new Rect());
           return `[${rect.left},${rect.top}][${rect.right},${rect.bottom}]`;
         },
+        'toShortString(Ljava/lang/StringBuilder;)Ljava/lang/String;': (self, [builder], vm) => {
+          const rect = (self.rect ||= new Rect());
+          const text = `[${rect.left},${rect.top}][${rect.right},${rect.bottom}]`;
+          const peer = builder?.$peer ?? builder;
+          if (Array.isArray(peer?.parts)) peer.parts.length = 0;
+          appendClipText(vm, builder, text);
+          return text;
+        },
+        'printShortString(Ljava/io/PrintWriter;)V': (self, [writer], vm) => {
+          const rect = (self.rect ||= new Rect());
+          try {
+            vm.invokeByName('print', '(Ljava/lang/String;)V', writer,
+              [`[${rect.left},${rect.top}][${rect.right},${rect.bottom}]`]);
+          } catch (error) {
+            void error;
+          }
+        },
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;J)V': (self, [proto, fieldId]) => {
+          const rect = (self.rect ||= new Rect());
+          const peer = proto?.$peer ?? proto;
+          if (peer && typeof peer === 'object') {
+            (peer.written ||= []).push({
+              fieldId: Number(fieldId ?? 0),
+              rect: { left: rect.left | 0, top: rect.top | 0, right: rect.right | 0, bottom: rect.bottom | 0 },
+            });
+          }
+        },
+        'readFromProto(Landroid/util/proto/ProtoInputStream;J)V': (self, [proto, fieldId]) => {
+          const peer = proto?.$peer ?? proto;
+          const entries = Array.isArray(peer?.written) ? peer.written : [];
+          const target = [...entries].reverse().find((entry) => Number(entry.fieldId) === Number(fieldId));
+          if (!target?.rect) return;
+          const rect = (self.rect ||= new Rect());
+          rect.set(target.rect.left | 0, target.rect.top | 0, target.rect.right | 0, target.rect.bottom | 0);
+        },
         'toString()Ljava/lang/String;': (self) => (self.rect ||= new Rect()).toString(),
       },
       staticMethods: {
+        'copyOrNull(Landroid/graphics/Rect;)Landroid/graphics/Rect;': (_self, [rect], vm) => {
+          const src = rectBoundsOf(rect);
+          return src ? makeRectObject(vm, src.left, src.top, src.right, src.bottom) : null;
+        },
+        'intersects(Landroid/graphics/Rect;Landroid/graphics/Rect;)Z': (_self, [a, b]) => {
+          const first = rectBoundsOf(a);
+          const second = rectBoundsOf(b);
+          return !!first && !!second && first.left < second.right && second.left < first.right
+            && first.top < second.bottom && second.top < first.bottom;
+        },
         'unflattenFromString(Ljava/lang/String;)Landroid/graphics/Rect;': (_self, [text], vm) => {
           const parts = jsString(text).trim().split(/\s+/).map((value) => Number.parseInt(value, 10) || 0);
           if (parts.length < 4) return null;
