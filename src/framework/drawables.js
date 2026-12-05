@@ -2757,12 +2757,55 @@ function tileModeObject(vm, name) {
   return object;
 }
 
+/** 生成 ColorSpace 宿主对象；浏览器侧统一使用 sRGB。 */
+function shaderColorSpaceObject(vm, name) {
+  const object = vm.allocateRawObject('Landroid/graphics/ColorSpace;');
+  object.$peer = { vm, name };
+  return object;
+}
+
+/** 分配（或复用）Shader 的原生句柄，对应 AOSP 的 mNativeInstance。 */
+function shaderNativeInstance(self, vm, forceNew) {
+  if (forceNew || !self.nativeInstance) {
+    vm.$shaderNativeIds = (vm.$shaderNativeIds || 0) + 1;
+    self.nativeInstance = BigInt(vm.$shaderNativeIds);
+  }
+  return self.nativeInstance;
+}
+
 const ShaderDef = nativeDef('Landroid/graphics/Shader;', {
   super: 'Ljava/lang/Object;',
   methods: {
+    '<init>(Landroid/graphics/ColorSpace;)V': (self, [colorSpace]) => { self.colorSpaceObject = colorSpace ?? null; },
+    'colorSpace()Landroid/graphics/ColorSpace;': (self) => self.colorSpaceObject ?? null,
+    'createNativeInstance(JZ)J': (self, [contextHandle, isDirect], vm) => {
+      if (!isDirect && self.nativeInstance) return self.nativeInstance;
+      self.nativeContextHandle = Number(contextHandle);
+      return shaderNativeInstance(self, vm, true);
+    },
+    'discardNativeInstance()V': (self) => {
+      self.nativeInstance = 0n;
+      self.nativeDirty = true;
+    },
+    'shouldDiscardNativeInstance(Z)Z': (self, [forceNew]) => (
+      (forceNew || !self.nativeInstance) ? 1 : 0
+    ),
+    'getNativeInstance(Z)J': (self, [forceNew], vm) => shaderNativeInstance(self, vm, !!forceNew),
+    'getNativeInstance()J': (self, _args, vm) => shaderNativeInstance(self, vm, false),
     'setLocalMatrix(Landroid/graphics/Matrix;)V': () => undefined,
     'getLocalMatrix(Landroid/graphics/Matrix;)Z': () => 0,
     'hasLocalMatrix()Z': () => 0,
+  },
+  staticMethods: {
+    'convertColors([I)[J': (_self, [colors], vm) => {
+      const values = colors?.$data ?? colors ?? [];
+      const result = vm.newArray('[J', values.length, null);
+      for (let index = 0; index < values.length; index += 1) {
+        result.$data[index] = BigInt(Number(values[index]) >>> 0);
+      }
+      return result;
+    },
+    'detectColorSpace([J)Landroid/graphics/ColorSpace;': (_self, [_colors], vm) => shaderColorSpaceObject(vm, 'sRGB'),
   },
 });
 

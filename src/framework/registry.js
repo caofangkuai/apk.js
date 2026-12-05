@@ -18705,6 +18705,93 @@ function vmShowChild(self, index) {
           rect.$peer = { rect: new Rect(params.leftMargin | 0, params.topMargin | 0, params.rightMargin | 0, params.bottomMargin | 0) };
           return rect;
         },
+        'copyMarginsFrom(Landroid/view/ViewGroup$MarginLayoutParams;)V': (self, [other]) => {
+          const source = other?.object?.$layoutParams ?? other?.$layoutParams ?? other?.$peer?.$layoutParams ?? other ?? {};
+          const params = self.object.$layoutParams || {};
+          for (const key of ['leftMargin', 'topMargin', 'rightMargin', 'bottomMargin', 'startMargin', 'endMargin', 'marginsRelative', 'layoutDirection', 'resolvedLayoutDirection']) {
+            if (source[key] !== undefined) params[key] = source[key];
+          }
+          self.object.$layoutParams = params;
+        },
+        'setMarginsRelative(IIII)V': (self, [start, top, end, bottom]) => {
+          const params = self.object.$layoutParams || {};
+          params.startMargin = start | 0;
+          params.endMargin = end | 0;
+          params.topMargin = top | 0;
+          params.bottomMargin = bottom | 0;
+          params.leftMargin = start | 0;
+          params.rightMargin = end | 0;
+          params.marginsRelative = true;
+          self.object.$layoutParams = params;
+        },
+        'isMarginRelative()Z': (self) => (self.object.$layoutParams?.marginsRelative ? 1 : 0),
+        'setLayoutDirection(I)V': (self, [direction]) => {
+          const params = self.object.$layoutParams || {};
+          params.layoutDirection = direction | 0;
+          self.object.$layoutParams = params;
+        },
+        'getLayoutDirection()I': (self) => {
+          const direction = self.object.$layoutParams?.layoutDirection;
+          return direction === undefined ? -1 : direction | 0;
+        },
+        'resolveLayoutDirection(I)V': (self, [layoutDirection]) => {
+          const params = self.object.$layoutParams || {};
+          params.resolvedLayoutDirection = layoutDirection | 0;
+          if (params.marginsRelative) {
+            const start = params.startMargin ?? params.leftMargin ?? 0;
+            const end = params.endMargin ?? params.rightMargin ?? 0;
+            if ((layoutDirection | 0) === 1) {
+              params.leftMargin = end | 0;
+              params.rightMargin = start | 0;
+            } else {
+              params.leftMargin = start | 0;
+              params.rightMargin = end | 0;
+            }
+          }
+          self.object.$layoutParams = params;
+        },
+        'isLayoutRtl()Z': (self) => {
+          const params = self.object.$layoutParams || {};
+          const direction = params.resolvedLayoutDirection ?? params.layoutDirection ?? -1;
+          return (direction | 0) === 1 ? 1 : 0;
+        },
+        'onDebugDraw(Landroid/view/View;Landroid/graphics/Canvas;Landroid/graphics/Paint;)V': (self, [view, canvas, paint], vm) => {
+          const params = self.object.$layoutParams || {};
+          const target = view?.$view ?? view;
+          if (!canvas || !target) return;
+          const width = Number(target.width ?? target.getWidth?.() ?? 0);
+          const height = Number(target.height ?? target.getHeight?.() ?? 0);
+          try {
+            vm.invokeByName('drawRect', '(FFFFLandroid/graphics/Paint;)V', canvas, [
+              -(params.leftMargin | 0), -(params.topMargin | 0),
+              width + (params.rightMargin | 0), height + (params.bottomMargin | 0), paint ?? null,
+            ]);
+          } catch (_) {
+            // Canvas 后端不可用时跳过调试绘制。
+          }
+        },
+        'encodeProperties(Landroid/view/ViewHierarchyEncoder;)V': (self, [encoder], vm) => {
+          const params = self.object.$layoutParams || {};
+          const values = {
+            leftMargin: params.leftMargin | 0,
+            topMargin: params.topMargin | 0,
+            rightMargin: params.rightMargin | 0,
+            bottomMargin: params.bottomMargin | 0,
+          };
+          const peer = encoder?.$peer ?? encoder;
+          if (peer && typeof peer === 'object') {
+            const properties = { ...(peer.properties || {}) };
+            for (const [key, value] of Object.entries(values)) properties[`layout:${key}`] = value;
+            peer.properties = properties;
+          }
+          for (const [key, value] of Object.entries(values)) {
+            try {
+              vm.invokeByName('addProperty', '(Ljava/lang/String;I)V', encoder, [`layout:${key}`, value]);
+            } catch (_) {
+              // 既有宿主编码器可能没有 addProperty，属性已写入 peer.properties。
+            }
+          }
+        },
       },
       instanceFields: new Map([
         ['leftMargin:I', 0],
@@ -28515,7 +28602,13 @@ function signalStrengthCell(vm, descriptor, level, dbm) {
         'getSpeed()F': (self) => Number(self.speed ?? 0),
         'getBearing()F': (self) => Number(self.bearing ?? 0),
         'getTime()J': (self) => BigInt(self.time ?? Date.now()),
-        'getElapsedRealtimeNanos()J': (self) => BigInt(Math.round((self.time ?? Date.now()) * 1e6)),
+        'getElapsedRealtimeNanos()J': (self) => BigInt(Math.round(self.elapsedNanos ?? ((self.time ?? Date.now()) * 1e6))),
+        'getElapsedRealtimeMillis()J': (self) => BigInt(Math.floor(Number(self.elapsedNanos ?? ((self.time ?? Date.now()) * 1e6)) / 1e6)),
+        'getElapsedRealtimeAgeMillis()J': (self) => BigInt(Math.max(0, Date.now() - Math.floor(Number(self.elapsedNanos ?? ((self.time ?? Date.now()) * 1e6)) / 1e6))),
+        'getElapsedRealtimeAgeMillis(J)J': (self, [baseMillis]) => {
+          const elapsed = Math.floor(Number(self.elapsedNanos ?? ((self.time ?? Date.now()) * 1e6)) / 1e6);
+          return BigInt(Math.max(0, Number(baseMillis) - elapsed));
+        },
         'getProvider()Ljava/lang/String;': (self) => self.provider ?? 'gps',
         'setLatitude(D)V': (self, [value]) => { self.latitude = Number(value); },
         'setLongitude(D)V': (self, [value]) => { self.longitude = Number(value); },
@@ -28543,6 +28636,32 @@ function signalStrengthCell(vm, descriptor, level, dbm) {
         'isFromMockProvider()Z': (self) => (self.mock ? 1 : 0),
         'isMock()Z': (self) => (self.mock ? 1 : 0),
         'setMock(Z)V': (self, [value]) => { self.mock = !!value; },
+        'setIsFromMockProvider(Z)V': (self, [value]) => { self.mock = !!value; },
+        'removeVerticalAccuracy()V': (self) => { self.verticalAccuracy = undefined; },
+        'removeSpeedAccuracy()V': (self) => { self.speedAccuracy = undefined; },
+        'removeBearingAccuracy()V': (self) => { self.bearingAccuracy = undefined; },
+        'isComplete()Z': (self) => (
+          self.provider != null
+          && Number(self.time || 0) !== 0
+          && Number(self.elapsedNanos || 0) !== 0
+          && self.accuracy != null
+          && self.altitude != null
+          && self.speed != null
+          && self.bearing != null
+            ? 1 : 0
+        ),
+        'makeComplete()V': (self) => {
+          if (self.provider == null) self.provider = 'unknown';
+          if (!Number(self.time || 0)) self.time = Date.now();
+          if (!Number(self.elapsedNanos || 0)) self.elapsedNanos = Date.now() * 1e6;
+          if (self.accuracy == null) self.accuracy = 0;
+          if (self.altitude == null) self.altitude = 0;
+          if (self.speed == null) self.speed = 0;
+          if (self.bearing == null) self.bearing = 0;
+          if (self.verticalAccuracy == null) self.verticalAccuracy = 0;
+          if (self.speedAccuracy == null) self.speedAccuracy = 0;
+          if (self.bearingAccuracy == null) self.bearingAccuracy = 0;
+        },
         'dump(Landroid/util/Printer;Ljava/lang/String;)V': (self, [printer, prefix], vm) => {
           if (printer) {
             try {

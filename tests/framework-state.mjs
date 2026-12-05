@@ -5665,4 +5665,74 @@ assert.equal(cfg.locales, null);
   assert.equal(proto.$peer.written[0].fieldId, 123);
 }
 
+/* 72. MarginLayoutParams / Location / Shader：相对边距、定位完整性与着色器句柄 */
+{
+  const MLP = 'Landroid/view/ViewGroup$MarginLayoutParams;';
+  const margin = { object: { $layoutParams: { width: -2, height: -2, leftMargin: 0, topMargin: 0, rightMargin: 0, bottomMargin: 0 } } };
+  call(MLP, 'setMargins(IIII)V', margin, [1, 2, 3, 4]);
+  assert.equal(margin.object.$layoutParams.leftMargin, 1);
+  call(MLP, 'setMarginsRelative(IIII)V', margin, [5, 6, 7, 8]);
+  assert.equal(call(MLP, 'isMarginRelative()Z', margin), 1);
+  assert.equal(margin.object.$layoutParams.startMargin, 5);
+  call(MLP, 'setLayoutDirection(I)V', margin, [1]);
+  assert.equal(call(MLP, 'getLayoutDirection()I', margin), 1);
+  call(MLP, 'resolveLayoutDirection(I)V', margin, [1]);
+  assert.equal(margin.object.$layoutParams.leftMargin, 7);
+  assert.equal(margin.object.$layoutParams.rightMargin, 5);
+  assert.equal(call(MLP, 'isLayoutRtl()Z', margin), 1);
+  call(MLP, 'resolveLayoutDirection(I)V', margin, [0]);
+  assert.equal(margin.object.$layoutParams.leftMargin, 5);
+  assert.equal(call(MLP, 'isLayoutRtl()Z', margin), 0);
+  call(MLP, 'copyMarginsFrom(Landroid/view/ViewGroup$MarginLayoutParams;)V', margin,
+    [{ object: { $layoutParams: { leftMargin: 10, topMargin: 11, rightMargin: 12, bottomMargin: 13 } } }]);
+  assert.equal(margin.object.$layoutParams.leftMargin, 10);
+  assert.equal(margin.object.$layoutParams.bottomMargin, 13);
+  const encoder = { $peer: {} };
+  call(MLP, 'encodeProperties(Landroid/view/ViewHierarchyEncoder;)V', margin, [encoder]);
+  assert.equal(encoder.$peer.properties['layout:leftMargin'], 10);
+  call(MLP, 'onDebugDraw(Landroid/view/View;Landroid/graphics/Canvas;Landroid/graphics/Paint;)V', margin, [null, null, null]);
+
+  // Location
+  const LOC = 'Landroid/location/Location;';
+  const loc = { provider: 'gps', latitude: 1, longitude: 2 };
+  loc.elapsedNanos = 5_000_000;
+  assert.equal(call(LOC, 'getElapsedRealtimeMillis()J', loc), 5n);
+  assert.equal(call(LOC, 'getElapsedRealtimeAgeMillis(J)J', loc, [100n]), 95n);
+  assert.ok(call(LOC, 'getElapsedRealtimeAgeMillis()J', loc) >= BigInt(0));
+  assert.equal(call(LOC, 'isComplete()Z', loc), 0);
+  call(LOC, 'makeComplete()V', loc);
+  assert.equal(call(LOC, 'isComplete()Z', loc), 1);
+  assert.equal(call(LOC, 'hasVerticalAccuracy()Z', loc), 1);
+  assert.equal(call(LOC, 'hasSpeedAccuracy()Z', loc), 1);
+  assert.equal(call(LOC, 'hasBearingAccuracy()Z', loc), 1);
+  call(LOC, 'removeVerticalAccuracy()V', loc);
+  call(LOC, 'removeSpeedAccuracy()V', loc);
+  call(LOC, 'removeBearingAccuracy()V', loc);
+  assert.equal(call(LOC, 'hasVerticalAccuracy()Z', loc), 0);
+  assert.equal(call(LOC, 'hasSpeedAccuracy()Z', loc), 0);
+  assert.equal(call(LOC, 'hasBearingAccuracy()Z', loc), 0);
+  call(LOC, 'setIsFromMockProvider(Z)V', loc, [true]);
+  assert.equal(call(LOC, 'isFromMockProvider()Z', loc), 1);
+
+  // Shader
+  const SH = 'Landroid/graphics/Shader;';
+  const shader = {};
+  const colorSpace = { $peer: { name: 'sRGB' } };
+  call(SH, '<init>(Landroid/graphics/ColorSpace;)V', shader, [colorSpace]);
+  assert.equal(call(SH, 'colorSpace()Landroid/graphics/ColorSpace;', shader), colorSpace);
+  vm.$shaderNativeIds = 0;
+  assert.equal(call(SH, 'getNativeInstance()J', shader), 1n);
+  assert.equal(call(SH, 'getNativeInstance()J', shader), 1n);
+  assert.equal(call(SH, 'getNativeInstance(Z)J', shader, [true]), 2n);
+  assert.equal(call(SH, 'shouldDiscardNativeInstance(Z)Z', shader, [false]), 0);
+  call(SH, 'discardNativeInstance()V', shader);
+  assert.equal(shader.nativeInstance, 0n);
+  assert.equal(call(SH, 'shouldDiscardNativeInstance(Z)Z', shader, [false]), 1);
+  assert.equal(call(SH, 'createNativeInstance(JZ)J', shader, [99n, false]), 3n);
+  assert.equal(shader.nativeContextHandle, 99);
+  const converted = stat(SH, 'convertColors([I)[J', [intArray([0xffff0000, 0xff00ff00])]);
+  assert.deepEqual(converted.$data, [4294901760n, 4278255360n]);
+  assert.equal(stat(SH, 'detectColorSpace([J)Landroid/graphics/ColorSpace;', [converted]).$peer.name, 'sRGB');
+}
+
 console.log('framework state OK');
