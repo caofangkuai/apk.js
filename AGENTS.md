@@ -166,10 +166,10 @@ npm run site
 ### 当前状态
 
 - **分支说明**：当前工作分支是 `trae/agent-vx9iLg`（从 `main` 拉出的 Agent 长任务分支，用于连续补全 Android Framework 宿主）。不要直接改 `main`，也不要在未确认的情况下合并回 `main`；所有轮次提交都留在此分支。
-- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第五十四轮 DownloadManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
-- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources、`ea05419` UsbManager、`34089cf` SignalStrength、`80d5041` TextUtils、`4f40b9c` Settings$System、`e9f06b9` PopupWindow、`0d4b68e` Settings$Secure、`8ed8093` Configuration、`9efd568` ViewConfiguration、`2e654fb` ViewGroup；本轮 DownloadManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
-- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 12082 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11657/12733，缺失 1076（`--json=/tmp/sdk25.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
-- **下一轮切入点**：`Configuration`、`ViewConfiguration`、`ViewGroup`、`DownloadManager` 均已 0 缺失。按最新缺口排序，下一批最大缺口是 `android.hardware.camera2/CameraManager`（18）、`android.hardware/SensorManager`（18）、`android/graphics/Rect`（18）、`android/view/WindowManager`（17）。
+- **同步状态**：工作分支已推送到 `origin/trae/agent-vx9iLg`，远端与本地一致（以 `git log -1` / `git ls-remote origin trae/agent-vx9iLg` 为准）。最新功能提交是第五十五轮 CameraManager 隐藏 API 补全；本轮完成后执行 `git push origin HEAD`（该分支未设置 upstream，不要直接 `git push`）。
+- **提交历史**：功能提交依次为 `315e723` StrictMode/Process、`ec3fdc5` View 隐藏 API、`a4f6f41` PackageManager、`85779a9` Context/ContextWrapper、`f1600af` ActivityManager、`eb6ea93` StorageManager、`4bb9fe9` UserManager、`4c6027a` IntentFilter/Intent、`007d2f6` Activity、`be3ea66` LocationManager、`2942a82` AccessibilityManager、`2a53638` AssetManager、`ec01bbf` MotionEvent、`99c1f40` Window、`28d67cb` TextView、`ec6bc11` TelephonyManager、`b58c94e` NotificationManager、`03f895b` Vibrator、`2beb178`/`0afac6c` android.system.Os、`9a6adb5` InputMethodManager、`1810437` Display、`fe220d9` ActivityInfo、`8bdf920` Resources、`ea05419` UsbManager、`34089cf` SignalStrength、`80d5041` TextUtils、`4f40b9c` Settings$System、`e9f06b9` PopupWindow、`0d4b68e` Settings$Secure、`8ed8093` Configuration、`9efd568` ViewConfiguration、`2e654fb` ViewGroup、`793cc92` DownloadManager；本轮 CameraManager 是最新一次功能提交。`23ea1a1`、`652099f` 等工作区快照与文档提交穿插其中，完整链路以 `git log` 为准。
+- **覆盖率基线**：`npm run docs:coverage` 显示 483 个类 / 12100 个方法键；`node tools/check-sdk.mjs --jar=/tmp/sdk/android-all.jar` 显示 11675/12733，缺失 1058（`--json=/tmp/sdk25.json` 为最近一次明细）。SDK jar 缓存为 `/tmp/sdk/android-all.jar`（Robolectric android-all 12），环境重置后需重新下载；DeviceInfoHW APK 在 `.uploads/` 下，可复制到 `/tmp/devinfo.apk` 用于冒烟。
+- **下一轮切入点**：`Configuration`、`ViewConfiguration`、`ViewGroup`、`DownloadManager`、`CameraManager` 均已 0 缺失。按最新缺口排序，下一批最大缺口是 `android.hardware/SensorManager`（18）、`android/graphics/Rect`（18）、`android/view/WindowManager`（17）、`android/graphics/Typeface`（17）。
 - **每轮硬流程**：补全源码 → 在 `tests/framework-state.mjs` 增加对应段落（真实状态断言，禁止空 stub）→ `npm run docs:coverage` → `npm run test:all` → `npm run build` → `npm run site` → `node tools/apk-smoke.mjs /tmp/devinfo.apk --out=devinfo-smoke --settle=3000` → 更新本节「本轮已完成」→ `git add -A && git commit && git push origin HEAD`。
 - TextInputLayout 浮动标签这条线**已闭环**：样例 APK 能画出输入框，底色是正确的主题色（详见下方「洋红底色已修复」）。
 - 推送认证注意：GitHub 不接受 `用户名:token` 形式（会返回 401），要用 `x-access-token:token` 作为凭据，或写进 `~/.git-credentials` 的 `https://x-access-token:<token>@github.com` 行配合 `git config credential.helper store`。
@@ -179,6 +179,21 @@ npm run site
 - 提交前三项校验：`npm run build`、`npm run test:all`、`npm run site`。
 - 自检：`grep -rin "androidx\|com.google" src/` 必须为空；`npm run test:bundles` 会校验两个产物的依赖方向与导出面。
 - Via 浏览器（`/tmp/via.apk`）：隐私弹窗 → 主页可正常渲染（标题/底栏改为主题深色文字，此前误显示白字），冒烟无未捕获异常；WebView 内容区仍为空（宿主不解析真实网页）。
+
+### 本轮已完成（2026-12-05 第五十五轮：CameraManager 隐藏 API）
+
+按 `check-sdk` 缺失清单补全 `android.hardware.camera2.CameraManager`（18），已 0 缺失：
+
+1. **状态与列表**：`<init>(Context)` 初始化 `$cm` 状态；`getCameraIdList`/`getCameraIdListNoLazy` 返回统一相机列表；`getConcurrentCameraIds` 返回真实并发组合 Set。
+2. **并发配置**：`isConcurrentSessionConfigurationSupported` 解析 Map 的 entries/map，校验数量、去重与 id 合法性。
+3. **回调注册**：两个 `registerAvailabilityCallback` 重载、两个 `registerTorchCallback` 重载与 `unregisterTorchCallback` 都写入真实回调表。
+4. **打开设备**：五个 `openCamera*` 重载统一生成 CameraDevice 会话（sessionId/uid/injected），合法 id 触发 `onOpened`，非法 id 触发 `onError(code=2)` 并记录 `$cm.openDevices`。
+5. **手电筒**：`setTorchMode` 更新 `$cm.torchStates` 并向所有 TorchCallback 广播 `onTorchModeChanged`。
+6. **扩展与注入**：`getCameraExtensionCharacteristics` 校验 id 后返回能力对象，非法 id 抛 IllegalArgumentException；`injectCamera` 记录注入会话并触发 started/succeeded（非法 id 走 onInjectionError(3)）。
+7. **静态工具**：`throwAsPublicException` 把 Throwable 转成带 message/cause 的异常；`isHiddenPhysicalCamera` 依据模拟相机列表判断。
+8. **回归**：`tests/framework-state.mjs` 新增第 56 段，覆盖列表/并发/回调/打开/手电筒/扩展/注入与静态工具。
+9. **全流程**：`docs:coverage`（483 类 / 12100 方法键）/ `test:all` / `build` / `site` 全绿；DeviceInfoHW 18 个标签冒烟全部 `clicked=true`、未绑定=0、异常=0（`--settle=3000`）。
+10. **覆盖率**：`check-sdk` 缺失 1076 → 1058（CameraManager 0 缺失），方法覆盖 11657/12733 → 11675/12733。
 
 ### 本轮已完成（2026-12-05 第五十四轮：DownloadManager 隐藏 API）
 

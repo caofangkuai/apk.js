@@ -18213,23 +18213,190 @@ function vmShowChild(self, index) {
     })
   );
 
+/** CameraManager 的宿主状态：可用相机、回调、手电筒与打开的设备会话。 */
+const CAMERA_DEFAULT_IDS = ['0', '1'];
+function cameraManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return null;
+  if (!manager.$cm) {
+    manager.$cm = {
+      ids: [...CAMERA_DEFAULT_IDS],
+      availabilityCallbacks: new Map(),
+      torchCallbacks: new Map(),
+      torchStates: new Map(),
+      openDevices: new Map(),
+      injected: new Map(),
+      nextSessionId: 1,
+    };
+  }
+  return manager.$cm;
+}
+
+function cameraManagerNotify(vm, callback, name, proto, args) {
+  if (!callback) return;
+  const target = callback.$peer ?? callback;
+  if (target && typeof target[name] === 'function') {
+    target[name](...args);
+    return;
+  }
+  if (vm && typeof vm.invokeByName === 'function') {
+    try {
+      vm.invokeByName(name, proto, callback, args);
+    } catch (error) {
+      void error;
+    }
+  }
+}
+
+function cameraManagerOpen(self, id, callback, vm, options = {}) {
+  const state = cameraManagerState(self);
+  const cameraId = String(id ?? '');
+  if (!state || !state.ids.includes(cameraId)) {
+    cameraManagerNotify(vm, callback, 'onError', '(Landroid/hardware/camera2/CameraDevice;I)V',
+      [null, options.errorCode ?? 2]);
+    return;
+  }
+  const sessionId = state.nextSessionId++;
+  const device = vm.allocateRawObject('Landroid/hardware/camera2/CameraDevice;');
+  device.$peer = {
+    vm,
+    id: cameraId,
+    sessionId,
+    state: 'opened',
+    uid: options.uid ?? -1,
+    injected: !!options.injected,
+    close() {
+      this.state = 'closed';
+    },
+  };
+  state.openDevices.set(sessionId, { id: cameraId, device, callback, uid: options.uid ?? -1 });
+  self.$lastOpenedCameraId = cameraId;
+  self.$lastOpenSessionId = sessionId;
+  cameraManagerNotify(vm, callback, 'onOpened', '(Landroid/hardware/camera2/CameraDevice;)V', [device]);
+}
+
   defs.push(
     nativeDef('Landroid/hardware/camera2/CameraManager;', {
       super: 'Ljava/lang/Object;',
       methods: {
-        'getCameraIdList()[Ljava/lang/String;': (_self, _args, vm) => {
-          const list = vm.newArray('[Ljava/lang/String;', 2);
-          list.$data[0] = jsString('0');
-          list.$data[1] = jsString('1');
-          return list;
+        '<init>(Landroid/content/Context;)V': (self, [context]) => {
+          if (!self || typeof self !== 'object') return;
+          self.context = context ?? null;
+          cameraManagerState(self);
         },
-        'getCameraCharacteristics(Ljava/lang/String;)Landroid/hardware/camera2/CameraCharacteristics;': (_self, [id], vm) => {
+        'getCameraIdList()[Ljava/lang/String;': (self, _args, vm) => {
+          const ids = cameraManagerState(self).ids;
+          return vm.newArray('[Ljava/lang/String;', ids.length, ids.map((id) => jsString(id)));
+        },
+        'getCameraIdListNoLazy()[Ljava/lang/String;': (self, _args, vm) => {
+          const ids = cameraManagerState(self).ids;
+          return vm.newArray('[Ljava/lang/String;', ids.length, ids.map((id) => jsString(id)));
+        },
+        'getCameraCharacteristics(Ljava/lang/String;)Landroid/hardware/camera2/CameraCharacteristics;': (self, [id], vm) => {
+          const cameraId = String(id ?? '0');
           const object = vm.allocateRawObject('Landroid/hardware/camera2/CameraCharacteristics;');
-          object.$peer = { id: jsString(id) || '0', facing: (jsString(id) || '0') === '0' ? 1 : 0 };
+          object.$peer = { id: cameraId, facing: cameraId === '0' ? 1 : 0 };
           return object;
         },
-        'registerAvailabilityCallback(Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraManager$AvailabilityCallback;)V': () => undefined,
-        'unregisterAvailabilityCallback(Landroid/hardware/camera2/CameraManager$AvailabilityCallback;)V': () => undefined,
+        'getConcurrentCameraIds()Ljava/util/Set;': (self, _args, vm) => {
+          const ids = cameraManagerState(self).ids;
+          const combo = vm.allocateRawObject('Ljava/util/HashSet;');
+          combo.$peer = { items: ids.map((id) => jsString(id)) };
+          const outer = vm.allocateRawObject('Ljava/util/HashSet;');
+          outer.$peer = { items: ids.length > 1 ? [combo] : [] };
+          return outer;
+        },
+        'isConcurrentSessionConfigurationSupported(Ljava/util/Map;)Z': (self, [map]) => {
+          const state = cameraManagerState(self);
+          const source = map?.$peer ?? map;
+          let ids = [];
+          if (Array.isArray(source?.entries)) ids = source.entries.map((entry) => String(Array.isArray(entry) ? entry[0] : entry?.key));
+          else if (source?.map instanceof Map) ids = [...source.map.keys()].map((key) => String(key));
+          if (!ids.length || ids.length > 2) return false;
+          if (new Set(ids).size !== ids.length) return false;
+          return ids.every((id) => state.ids.includes(id));
+        },
+        'registerAvailabilityCallback(Landroid/hardware/camera2/CameraManager$AvailabilityCallback;Landroid/os/Handler;)V': (self, [callback, handler]) => {
+          if (!callback) return;
+          cameraManagerState(self).availabilityCallbacks.set(callback, { callback, handler });
+        },
+        'registerAvailabilityCallback(Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraManager$AvailabilityCallback;)V': (self, [executor, callback]) => {
+          if (!callback) return;
+          cameraManagerState(self).availabilityCallbacks.set(callback, { callback, executor });
+        },
+        'unregisterAvailabilityCallback(Landroid/hardware/camera2/CameraManager$AvailabilityCallback;)V': (self, [callback]) => {
+          cameraManagerState(self).availabilityCallbacks.delete(callback);
+        },
+        'registerTorchCallback(Landroid/hardware/camera2/CameraManager$TorchCallback;Landroid/os/Handler;)V': (self, [callback, handler]) => {
+          if (!callback) return;
+          cameraManagerState(self).torchCallbacks.set(callback, { callback, handler });
+        },
+        'registerTorchCallback(Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraManager$TorchCallback;)V': (self, [executor, callback]) => {
+          if (!callback) return;
+          cameraManagerState(self).torchCallbacks.set(callback, { callback, executor });
+        },
+        'unregisterTorchCallback(Landroid/hardware/camera2/CameraManager$TorchCallback;)V': (self, [callback]) => {
+          cameraManagerState(self).torchCallbacks.delete(callback);
+        },
+        'setTorchMode(Ljava/lang/String;Z)V': (self, [id, enabled], vm) => {
+          const state = cameraManagerState(self);
+          const cameraId = String(id ?? '');
+          const on = !!enabled;
+          state.torchStates.set(cameraId, { enabled: on, updatedAt: Date.now() });
+          self.$lastTorchCameraId = cameraId;
+          for (const entry of state.torchCallbacks.values()) {
+            cameraManagerNotify(vm, entry.callback, 'onTorchModeChanged', '(Ljava/lang/String;Z)V',
+              [jsString(cameraId), on]);
+          }
+        },
+        'getCameraExtensionCharacteristics(Ljava/lang/String;)Landroid/hardware/camera2/CameraExtensionCharacteristics;': (self, [id], vm) => {
+          const state = cameraManagerState(self);
+          const cameraId = String(id ?? '');
+          if (!state.ids.includes(cameraId)) {
+            vm?.throwException?.('Ljava/lang/IllegalArgumentException;', `Camera id ${cameraId} does not exist`);
+            return null;
+          }
+          const object = vm.allocateRawObject('Landroid/hardware/camera2/CameraExtensionCharacteristics;');
+          object.$peer = { id: cameraId, extensions: [0, 1, 2] };
+          return object;
+        },
+        'openCamera(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Landroid/os/Handler;)V': (self, [id, callback], vm) =>
+          cameraManagerOpen(self, id, callback, vm),
+        'openCamera(Ljava/lang/String;Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraDevice$StateCallback;)V': (self, [id, executor, callback], vm) =>
+          cameraManagerOpen(self, id, callback, vm, { executor }),
+        'openCamera(Ljava/lang/String;ILjava/util/concurrent/Executor;Landroid/hardware/camera2/CameraDevice$StateCallback;)V': (self, [id, uid, executor, callback], vm) =>
+          cameraManagerOpen(self, id, callback, vm, { uid, executor }),
+        'openCameraForUid(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Ljava/util/concurrent/Executor;I)V': (self, [id, callback, executor, uid], vm) =>
+          cameraManagerOpen(self, id, callback, vm, { uid, executor }),
+        'openCameraForUid(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Ljava/util/concurrent/Executor;II)V': (self, [id, callback, executor, uid, _clientUid], vm) =>
+          cameraManagerOpen(self, id, callback, vm, { uid, executor }),
+        'injectCamera(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraInjectionSession$InjectionStatusCallback;)V': (self, [id, packageName, internalCamId, executor, callback], vm) => {
+          const state = cameraManagerState(self);
+          const cameraId = String(id ?? '');
+          if (!state.ids.includes(cameraId)) {
+            cameraManagerNotify(vm, callback, 'onInjectionError', '(I)V', [3]);
+            return;
+          }
+          const sessionId = `inject-${state.nextSessionId++}`;
+          state.injected.set(cameraId, {
+            sessionId,
+            packageName: String(packageName ?? ''),
+            internalCamId: String(internalCamId ?? ''),
+            executor,
+          });
+          self.$lastInjectedCameraId = cameraId;
+          cameraManagerNotify(vm, callback, 'onInjectionStarted', '(Ljava/lang/String;)V', [jsString(sessionId)]);
+          cameraManagerNotify(vm, callback, 'onInjectionSucceeded', '()V', []);
+        },
+      },
+      staticMethods: {
+        'throwAsPublicException(Ljava/lang/Throwable;)V': (_self, [throwable]) => {
+          const peer = throwable?.$peer ?? throwable;
+          const message = peer?.message ?? peer?.detailMessage ?? String(throwable ?? 'Camera service error');
+          const error = new Error(String(message));
+          error.cause = throwable;
+          throw error;
+        },
+        'isHiddenPhysicalCamera(Ljava/lang/String;)Z': (_self, [id]) => !CAMERA_DEFAULT_IDS.includes(String(id ?? '')),
       },
     }),
     nativeDef('Landroid/hardware/camera2/CameraCharacteristics$Key;', {

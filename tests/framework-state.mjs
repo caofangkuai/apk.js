@@ -4042,4 +4042,110 @@ assert.equal(cfg.locales, null);
   assert.equal(dstat('getActiveNetworkWarningBytes(Landroid/content/Context;)J', [null]), 2n * 1024n * 1024n * 1024n);
 }
 
+/* 56. CameraManager：相机列表、并发配置、回调注册、打开设备与手电筒 */
+{
+  const CM = 'Landroid/hardware/camera2/CameraManager;';
+  const cm = vm.allocateRawObject(CM);
+  cm.$peer = { vm };
+  const ccall = (key, args = []) => peerCall(CM, key, cm, args);
+  const cstat = (key, args = []) => stat(CM, key, args);
+
+  ccall('<init>(Landroid/content/Context;)V', [null]);
+  assert.ok(cm.$peer.$cm);
+  const ids = ccall('getCameraIdList()[Ljava/lang/String;');
+  assert.deepEqual(Array.from(ids.$data), ['0', '1']);
+  const noLazy = ccall('getCameraIdListNoLazy()[Ljava/lang/String;');
+  assert.deepEqual(Array.from(noLazy.$data), ['0', '1']);
+
+  const concurrent = ccall('getConcurrentCameraIds()Ljava/util/Set;');
+  assert.equal(concurrent.$peer.items.length, 1);
+  assert.deepEqual(concurrent.$peer.items[0].$peer.items, ['0', '1']);
+  assert.equal(ccall('isConcurrentSessionConfigurationSupported(Ljava/util/Map;)Z',
+    [{ $peer: { entries: [['0', {}], ['1', {}]] } }]), true);
+  assert.equal(ccall('isConcurrentSessionConfigurationSupported(Ljava/util/Map;)Z',
+    [{ $peer: { entries: [['0', {}], ['9', {}]] } }]), false);
+  assert.equal(ccall('isConcurrentSessionConfigurationSupported(Ljava/util/Map;)Z', [{}]), false);
+
+  // 可用性回调注册/注销
+  const availability = { onCameraAvailable() {}, onCameraUnavailable() {} };
+  ccall('registerAvailabilityCallback(Landroid/hardware/camera2/CameraManager$AvailabilityCallback;Landroid/os/Handler;)V',
+    [availability, null]);
+  assert.equal(cm.$peer.$cm.availabilityCallbacks.size, 1);
+  ccall('unregisterAvailabilityCallback(Landroid/hardware/camera2/CameraManager$AvailabilityCallback;)V', [availability]);
+  assert.equal(cm.$peer.$cm.availabilityCallbacks.size, 0);
+
+  // 手电筒回调注册/注销与状态广播
+  const torchEvents = [];
+  const torch = {
+    onTorchModeChanged(id, enabled) { torchEvents.push([id, enabled]); },
+    onTorchModeUnavailable() {},
+  };
+  ccall('registerTorchCallback(Landroid/hardware/camera2/CameraManager$TorchCallback;Landroid/os/Handler;)V', [torch, null]);
+  const torch2 = { onTorchModeChanged() {}, onTorchModeUnavailable() {} };
+  ccall('registerTorchCallback(Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraManager$TorchCallback;)V', [null, torch2]);
+  assert.equal(cm.$peer.$cm.torchCallbacks.size, 2);
+  ccall('setTorchMode(Ljava/lang/String;Z)V', ['0', true]);
+  assert.deepEqual(torchEvents, [['0', true]]);
+  assert.equal(cm.$peer.$cm.torchStates.get('0').enabled, true);
+  assert.equal(cm.$peer.$lastTorchCameraId, '0');
+  ccall('unregisterTorchCallback(Landroid/hardware/camera2/CameraManager$TorchCallback;)V', [torch]);
+  assert.equal(cm.$peer.$cm.torchCallbacks.size, 1);
+
+  // 扩展能力只接受已存在的 camera id
+  const extension = ccall('getCameraExtensionCharacteristics(Ljava/lang/String;)Landroid/hardware/camera2/CameraExtensionCharacteristics;', ['0']);
+  assert.equal(extension.$peer.id, '0');
+  assert.deepEqual(extension.$peer.extensions, [0, 1, 2]);
+  assert.throws(() => ccall('getCameraExtensionCharacteristics(Ljava/lang/String;)Landroid/hardware/camera2/CameraExtensionCharacteristics;', ['9']));
+
+  // 打开设备：合法 id 走 onOpened，非法 id 走 onError
+  const opened = [];
+  const errors = [];
+  const stateCallback = {
+    onOpened(device) { opened.push(device); },
+    onError(device, code) { errors.push([device, code]); },
+    onDisconnected() {},
+    onClosed() {},
+  };
+  ccall('openCamera(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Landroid/os/Handler;)V', ['0', stateCallback, null]);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].$peer.id, '0');
+  assert.equal(opened[0].$peer.sessionId, 1);
+  assert.equal(cm.$peer.$cm.openDevices.size, 1);
+  ccall('openCamera(Ljava/lang/String;Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraDevice$StateCallback;)V', ['1', null, stateCallback]);
+  assert.equal(opened[1].$peer.id, '1');
+  ccall('openCamera(Ljava/lang/String;ILjava/util/concurrent/Executor;Landroid/hardware/camera2/CameraDevice$StateCallback;)V', ['0', 10, null, stateCallback]);
+  assert.equal(opened[2].$peer.uid, 10);
+  ccall('openCameraForUid(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Ljava/util/concurrent/Executor;I)V', ['0', stateCallback, null, 11]);
+  assert.equal(opened[3].$peer.uid, 11);
+  ccall('openCameraForUid(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Ljava/util/concurrent/Executor;II)V', ['0', stateCallback, null, 12, 13]);
+  assert.equal(opened[4].$peer.uid, 12);
+  assert.equal(cm.$peer.$cm.openDevices.size, 5);
+  ccall('openCamera(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Landroid/os/Handler;)V', ['9', stateCallback, null]);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0][1], 2);
+
+  // 注入会话
+  const injections = { started: [], succeeded: 0, errors: [] };
+  const injectionCallback = {
+    onInjectionStarted(sessionId) { injections.started.push(sessionId); },
+    onInjectionSucceeded() { injections.succeeded += 1; },
+    onInjectionError(code) { injections.errors.push(code); },
+  };
+  ccall('injectCamera(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraInjectionSession$InjectionStatusCallback;)V',
+    ['0', 'com.example', 'internal-0', null, injectionCallback]);
+  assert.equal(injections.started.length, 1);
+  assert.equal(injections.succeeded, 1);
+  assert.equal(cm.$peer.$cm.injected.get('0').packageName, 'com.example');
+  assert.equal(cm.$peer.$lastInjectedCameraId, '0');
+  ccall('injectCamera(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraInjectionSession$InjectionStatusCallback;)V',
+    ['9', 'com.example', 'internal-9', null, injectionCallback]);
+  assert.deepEqual(injections.errors, [3]);
+
+  // 静态工具
+  assert.equal(cstat('isHiddenPhysicalCamera(Ljava/lang/String;)Z', ['0']), false);
+  assert.equal(cstat('isHiddenPhysicalCamera(Ljava/lang/String;)Z', ['2']), true);
+  assert.throws(() => cstat('throwAsPublicException(Ljava/lang/Throwable;)V', [{ $peer: { message: 'camera failed' } }]),
+    /camera failed/);
+}
+
 console.log('framework state OK');
