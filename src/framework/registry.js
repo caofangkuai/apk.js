@@ -28920,6 +28920,150 @@ function settingsDefs() {
   const settingDef = (descriptor) => {
     const namespace = descriptor.endsWith('$Global;') ? 'global'
       : (descriptor.endsWith('$Secure;') ? 'secure' : 'system');
+    const userSettingKey = (name, userId) => {
+      const id = toInt(userId);
+      return id === 0 || id < 0 ? jsString(name) : `${id}:${jsString(name)}`;
+    };
+    const readUserSetting = (name, userId) => {
+      const id = toInt(userId);
+      const store = settingsWriteStore(descriptor);
+      const key = userSettingKey(name, id);
+      if (store.has(key)) return store.get(key);
+      return id === 0 || id < 0 ? readSetting(descriptor, name) : null;
+    };
+    const writeUserSetting = (name, value, userId) => {
+      const key = userSettingKey(name, userId);
+      const store = settingsWriteStore(descriptor);
+      if (value === null || value === undefined) store.delete(key);
+      else store.set(key, String(value));
+      return true;
+    };
+    const settingValue = (name) => {
+      const value = readSetting(descriptor, name);
+      return value === null ? null : String(value);
+    };
+    const pushSetValue = (set, value) => {
+      const peer = set?.$peer ?? set;
+      if (!peer) return;
+      if (!Array.isArray(peer.setItems)) peer.setItems = [];
+      if (!peer.setItems.includes(value)) peer.setItems.push(value);
+    };
+    const putMapValue = (map, key, value) => {
+      const peer = map?.$peer ?? map;
+      if (!peer) return;
+      if (peer.map instanceof Map) peer.map.set(key, value);
+      else if (Array.isArray(peer.entries)) peer.entries.push([key, value]);
+      else if (Array.isArray(peer.setItems)) peer.setItems.push(key, value);
+    };
+    const movedToGlobal = [
+      'adb_enabled', 'bluetooth_on', 'data_roaming', 'development_settings_enabled',
+      'device_provisioned', 'http_proxy', 'network_preference', 'usb_mass_storage_enabled',
+      'wifi_display_on', 'wifi_networks_available_notification_on', 'wifi_sleep_policy',
+    ];
+    const movedToSecure = [
+      'android_id', 'bluetooth_address', 'location_providers_allowed', 'mock_location',
+      'install_non_market_apps', 'parental_control_enabled', 'parental_control_last_update',
+    ];
+    const publicSettingNames = [
+      'screen_brightness', 'screen_brightness_mode', 'screen_off_timeout', 'font_scale',
+      'date_format', 'time_12_24', 'sound_effects_enabled', 'vibrate_on',
+      'accelerometer_rotation', 'user_rotation',
+    ];
+    const systemExtras = namespace === 'system' ? {
+      'getMovedToGlobalSettings(Ljava/util/Set;)V': (_self, [set]) => {
+        for (const name of movedToGlobal) pushSetValue(set, name);
+      },
+      'getMovedToSecureSettings(Ljava/util/Set;)V': (_self, [set]) => {
+        for (const name of movedToSecure) pushSetValue(set, name);
+      },
+      'getNonLegacyMovedKeys(Ljava/util/HashSet;)V': (_self, [set]) => {
+        for (const name of ['wifi_networks_available_notification_on', 'wifi_display_on']) pushSetValue(set, name);
+      },
+      'clearProviderForTest()V': () => {
+        settingsWriteStore(descriptor).clear();
+      },
+      'getPublicSettings(Ljava/util/Set;Ljava/util/Set;Landroid/util/ArrayMap;)V': (_self, [publicKeys, privateKeys, map]) => {
+        for (const name of publicSettingNames) {
+          pushSetValue(publicKeys, name);
+          const value = settingValue(name);
+          if (value !== null) putMapValue(map, name, value);
+        }
+        for (const name of ['android_id', 'adb_enabled', 'development_settings_enabled']) pushSetValue(privateKeys, name);
+      },
+      'getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;': (_self, [_resolver, name, userId]) =>
+        readUserSetting(name, userId),
+      'putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Z)Z': (_self, [_resolver, name, value]) =>
+        writeSetting(descriptor, name, jsString(value)),
+      'putStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;I)Z': (_self, [_resolver, name, value, userId]) =>
+        writeUserSetting(name, jsString(value), userId),
+      'getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I': (_self, [_resolver, name, fallback, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? toInt(fallback) : (Number.parseInt(value, 10) || 0);
+      },
+      'getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)I': (_self, [_resolver, name, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? 0 : (Number.parseInt(value, 10) || 0);
+      },
+      'putIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)Z': (_self, [_resolver, name, value, userId]) =>
+        writeUserSetting(name, toInt(value), userId),
+      'getLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;JI)J': (_self, [_resolver, name, fallback, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? BigInt(Math.trunc(Number(fallback ?? 0))) : BigInt(Number.parseInt(value, 10) || 0);
+      },
+      'getLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)J': (_self, [_resolver, name, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? 0n : BigInt(Number.parseInt(value, 10) || 0);
+      },
+      'putLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;JI)Z': (_self, [_resolver, name, value, userId]) =>
+        writeUserSetting(name, String(BigInt(value ?? 0)), userId),
+      'getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)F': (_self, [_resolver, name, fallback, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? Number(fallback) : (Number.parseFloat(value) || 0);
+      },
+      'getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)F': (_self, [_resolver, name, userId]) => {
+        const value = readUserSetting(name, userId);
+        return value === null ? 0 : (Number.parseFloat(value) || 0);
+      },
+      'putFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)Z': (_self, [_resolver, name, value, userId]) =>
+        writeUserSetting(name, String(Number(value) || 0), userId),
+      'adjustConfigurationForUser(Landroid/content/ContentResolver;Landroid/content/res/Configuration;IZ)V': (_self, [_resolver, config, userId]) => {
+        if (!(config?.$fields instanceof Map)) return;
+        const scale = readUserSetting('font_scale', userId);
+        if (scale !== null) config.$fields.set('Landroid/content/res/Configuration;->fontScale:F', numberToFloatBits(Number.parseFloat(scale) || 1));
+        const density = readUserSetting('density_dpi', userId);
+        if (density !== null) config.$fields.set('Landroid/content/res/Configuration;->densityDpi:I', Number.parseInt(density, 10) || 0);
+      },
+      'clearConfiguration(Landroid/content/res/Configuration;)V': (_self, [config]) => {
+        if (!(config?.$fields instanceof Map)) return;
+        config.$fields.set('Landroid/content/res/Configuration;->fontScale:F', numberToFloatBits(1));
+        config.$fields.set('Landroid/content/res/Configuration;->densityDpi:I', 0);
+        config.$fields.set('Landroid/content/res/Configuration;->layoutDirection:I', 0);
+        config.$fields.set('Landroid/content/res/Configuration;->colorMode:I', 0);
+      },
+      'putConfigurationForUser(Landroid/content/ContentResolver;Landroid/content/res/Configuration;I)Z': (_self, [_resolver, config, userId]) => {
+        if (!(config?.$fields instanceof Map)) return true;
+        const scale = config.$fields.get('Landroid/content/res/Configuration;->fontScale:F');
+        if (typeof scale === 'number') writeUserSetting('font_scale', floatBitsToNumber(scale), userId);
+        const density = config.$fields.get('Landroid/content/res/Configuration;->densityDpi:I');
+        if (typeof density === 'number') writeUserSetting('density_dpi', density | 0, userId);
+        return true;
+      },
+      'hasInterestingConfigurationChanges(I)Z': (_self, [changes]) =>
+        (toInt(changes) & (0x0004 | 0x2000 | 0x4000 | 0x40000000)) !== 0,
+      'getShowGTalkServiceStatusForUser(Landroid/content/ContentResolver;I)Z': (_self, [_resolver, userId]) =>
+        readUserSetting('gtalk_service_status', userId) === '1',
+      'setShowGTalkServiceStatusForUser(Landroid/content/ContentResolver;ZI)V': (_self, [_resolver, value, userId]) => {
+        writeUserSetting('gtalk_service_status', value ? 1 : 0, userId);
+      },
+      'getCloneToManagedProfileSettings(Ljava/util/Set;)V': (_self, [set]) => {
+        for (const name of ['screen_brightness', 'screen_brightness_mode', 'screen_off_timeout', 'font_scale']) {
+          pushSetValue(set, name);
+        }
+      },
+      'getCloneFromParentOnValueSettings(Ljava/util/Map;)V': (_self, [map]) => {
+        for (const name of ['screen_brightness', 'screen_off_timeout', 'font_scale']) putMapValue(map, name, true);
+      },
+    } : {};
     return nativeDef(descriptor, {
       super: 'Ljava/lang/Object;',
       staticFields: new Map([
@@ -28927,6 +29071,7 @@ function settingsDefs() {
         ['ACTION_SETTINGS:Ljava/lang/String;', 'android.settings.SETTINGS'],
       ]),
       methods: {
+        ...systemExtras,
         '<init>()V': () => undefined,
         'getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;': (_self, [_resolver, name]) =>
           readSetting(descriptor, name),

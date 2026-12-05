@@ -10,6 +10,7 @@ import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
 import { JAVA_CORE_CLASSES, VIRTUAL_FS } from '../src/framework/java-core.js';
 import { NativeClassDef } from '../src/runtime/class-registry.js';
 import { View } from '../src/framework/view.js';
+import { floatBitsToNumber, numberToFloatBits } from '../src/runtime/values.js';
 
 const vm = new JavaVM({});
 registerFrameworkNativeClasses(vm);
@@ -3471,6 +3472,81 @@ assert.equal(tu('trimToLengthWithEllipsis(Ljava/lang/CharSequence;I)Ljava/lang/C
 assert.equal(tu('trimToLengthWithEllipsis(Ljava/lang/CharSequence;I)Ljava/lang/CharSequence;', ['abc', 4]), 'abc');
 assert.equal(tu('withoutPrefix(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', ['pre-value', 'pre-']), 'value');
 assert.equal(tu('withoutPrefix(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', ['value', 'pre-']), 'value');
+}
+
+/* 49. Settings$System：按用户读写、迁移键集合、公开设置与配置应用 */
+{
+const SYS = 'Landroid/provider/Settings$System;';
+const sys = {};
+const sysCall = (key, args) => call(SYS, key, sys, args);
+const setObject = () => ({ $peer: { setItems: [] } });
+
+sysCall('putIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)Z', [null, 'test_int', 42, 10]);
+assert.equal(sysCall('getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I', [null, 'test_int', 7, 10]), 42);
+assert.equal(sysCall('getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I', [null, 'test_int', 7, 0]), 7);
+sysCall('putStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;I)Z', [null, 'user_name', 'alice', 10]);
+assert.equal(sysCall('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'user_name', 10]), 'alice');
+assert.equal(sysCall('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'user_name', 0]), null);
+sysCall('putLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;JI)Z', [null, 'big_value', 1234567890123n, 11]);
+assert.equal(sysCall('getLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;JI)J', [null, 'big_value', 0n, 11]), 1234567890123n);
+assert.equal(sysCall('getLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;JI)J', [null, 'missing_long', 5n, 11]), 5n);
+assert.equal(sysCall('getLongForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)J', [null, 'big_value', 11]), 1234567890123n);
+sysCall('putFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)Z', [null, 'ratio', 1.5, 10]);
+assert.equal(sysCall('getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)F', [null, 'ratio', 0, 10]), 1.5);
+assert.equal(sysCall('getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)F', [null, 'ratio', 2.25, 99]), 2.25);
+assert.equal(sysCall('getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)F', [null, 'ratio', 10]), 1.5);
+sysCall('putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Z)Z', [null, 'base_name', 'base']);
+assert.equal(sysCall('getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;', [null, 'base_name', 0]), 'base');
+
+const globalSet = setObject();
+sysCall('getMovedToGlobalSettings(Ljava/util/Set;)V', [globalSet]);
+assert.equal(globalSet.$peer.setItems.includes('adb_enabled'), true);
+const secureSet = setObject();
+sysCall('getMovedToSecureSettings(Ljava/util/Set;)V', [secureSet]);
+assert.equal(secureSet.$peer.setItems.includes('android_id'), true);
+const nonLegacy = setObject();
+sysCall('getNonLegacyMovedKeys(Ljava/util/HashSet;)V', [nonLegacy]);
+assert.equal(nonLegacy.$peer.setItems.includes('wifi_display_on'), true);
+
+sysCall('putInt(Landroid/content/ContentResolver;Ljava/lang/String;I)Z', [null, 'font_scale', 1]);
+const publicKeys = setObject();
+const privateKeys = setObject();
+const settingsMap = { $peer: { map: new Map() } };
+sysCall('putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Z)Z', [null, 'font_scale', '1.5']);
+sysCall('getPublicSettings(Ljava/util/Set;Ljava/util/Set;Landroid/util/ArrayMap;)V', [publicKeys, privateKeys, settingsMap]);
+assert.equal(publicKeys.$peer.setItems.includes('screen_brightness'), true);
+assert.equal(publicKeys.$peer.setItems.includes('font_scale'), true);
+assert.equal(privateKeys.$peer.setItems.includes('android_id'), true);
+assert.equal(settingsMap.$peer.map.get('font_scale'), '1.5');
+
+const config = { $fields: new Map() };
+sysCall('putFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)Z', [null, 'font_scale', 1.25, 12]);
+sysCall('adjustConfigurationForUser(Landroid/content/ContentResolver;Landroid/content/res/Configuration;IZ)V', [null, config, 12, true]);
+assert.equal(floatBitsToNumber(config.$fields.get('Landroid/content/res/Configuration;->fontScale:F')), 1.25);
+sysCall('clearConfiguration(Landroid/content/res/Configuration;)V', [config]);
+assert.equal(floatBitsToNumber(config.$fields.get('Landroid/content/res/Configuration;->fontScale:F')), 1);
+assert.equal(config.$fields.get('Landroid/content/res/Configuration;->densityDpi:I'), 0);
+
+const config2 = { $fields: new Map([
+  ['Landroid/content/res/Configuration;->fontScale:F', numberToFloatBits(2)],
+]) };
+sysCall('putConfigurationForUser(Landroid/content/ContentResolver;Landroid/content/res/Configuration;I)Z', [null, config2, 13]);
+assert.equal(sysCall('getFloatForUser(Landroid/content/ContentResolver;Ljava/lang/String;FI)F', [null, 'font_scale', 0, 13]), 2);
+
+assert.equal(sysCall('hasInterestingConfigurationChanges(I)Z', [0x40000000]), true);
+assert.equal(sysCall('hasInterestingConfigurationChanges(I)Z', [0]), false);
+sysCall('setShowGTalkServiceStatusForUser(Landroid/content/ContentResolver;ZI)V', [null, true, 14]);
+assert.equal(sysCall('getShowGTalkServiceStatusForUser(Landroid/content/ContentResolver;I)Z', [null, 14]), true);
+
+const cloneSet = setObject();
+sysCall('getCloneToManagedProfileSettings(Ljava/util/Set;)V', [cloneSet]);
+assert.equal(cloneSet.$peer.setItems.includes('screen_brightness'), true);
+const cloneMap = { $peer: { map: new Map() } };
+sysCall('getCloneFromParentOnValueSettings(Ljava/util/Map;)V', [cloneMap]);
+assert.equal(cloneMap.$peer.map.get('font_scale'), true);
+
+sysCall('clearProviderForTest()V', []);
+assert.equal(sysCall('getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I', [null, 'test_int', 7, 10]), 7);
 }
 
 console.log('framework state OK');
