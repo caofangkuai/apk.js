@@ -16782,13 +16782,28 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/widget/Adapter;', {
       super: 'Ljava/lang/Object;',
       methods: {
-        'getCount()I': () => 0,
+        'getCount()I': (self) => (Array.isArray(self.items) ? self.items.length : 0),
+        'getItem(I)Ljava/lang/Object;': (self, [position]) => (self.items ? self.items[toInt(position)] ?? null : null),
+        'getItemId(I)J': (self, [position]) => {
+          const item = self.items ? self.items[toInt(position)] : null;
+          const id = item?.$peer?.id ?? item?.id;
+          return BigInt(id === undefined ? toInt(position) : Number(id));
+        },
+        'getView(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;': (self, [position, convertView], vm) => {
+          if (typeof self.createView === 'function') return self.createView(toInt(position), convertView ?? null, vm);
+          return convertView ?? null;
+        },
+        'getAutofillOptions()[Ljava/lang/CharSequence;': (self) => self.autofillOptions ?? null,
         'isEmpty()Z': (self, _args, vm) => {
           const count = vm.invokeByName('getCount', '()I', self.$object || self, []);
           return !(Number(count) > 0);
         },
-        'registerDataSetObserver(Landroid/database/DataSetObserver;)V': () => undefined,
-        'unregisterDataSetObserver(Landroid/database/DataSetObserver;)V': () => undefined,
+        'registerDataSetObserver(Landroid/database/DataSetObserver;)V': (self, [observer]) => {
+          self.dataSetObservers = [...(self.dataSetObservers || []), observer];
+        },
+        'unregisterDataSetObserver(Landroid/database/DataSetObserver;)V': (self, [observer]) => {
+          self.dataSetObservers = (self.dataSetObservers || []).filter((item) => item !== observer);
+        },
         'hasStableIds()Z': () => false,
         'getItemViewType(I)I': () => 0,
         'getViewTypeCount()I': () => 1,
@@ -18328,6 +18343,24 @@ function vmShowChild(self, index) {
           self.view.requestLayout?.();
         },
         'getAdapter()Landroid/widget/ListAdapter;': (self) => self.view?.adapter ?? null,
+        'shouldDrawSelector()Z': (self) => {
+          const rect = self.view?.selectorRect;
+          if (!rect) return 0;
+          return (Number(rect.right) > Number(rect.left) && Number(rect.bottom) > Number(rect.top)) ? 1 : 0;
+        },
+        'setRemoteViewsAdapterAsync(Landroid/content/Intent;)Ljava/lang/Runnable;': (self, [intent], vm) =>
+          makeRunnableObject(vm, () => { self.view.remoteAdapterIntent = intent ?? null; }),
+        'setRemoteViewsAdapter(Landroid/content/Intent;Z)V': (self, [intent, isAsync], vm) => {
+          if (!self.view) return;
+          const adapter = vm.allocateRawObject('Landroid/widget/RemoteViewsAdapter;');
+          adapter.$peer = { vm, intent: intent ?? null, isAsync: !!isAsync, interactionHandler: null };
+          self.view.remoteAdapter = adapter;
+          self.view.remoteAdapterIntent = intent ?? null;
+        },
+        'setRemoteViewsInteractionHandler(Landroid/widget/RemoteViews$InteractionHandler;)V': (self, [handler]) => {
+          const adapter = self.view?.remoteAdapter;
+          if (adapter?.$peer) adapter.$peer.interactionHandler = handler ?? null;
+        },
         'setOnItemClickListener(Landroid/widget/AdapterView$OnItemClickListener;)V': (self, [listener]) => {
           if (self.view) self.view.$onItemClickListener = listener;
         },
@@ -18557,6 +18590,39 @@ function vmShowChild(self, index) {
           self.view.requestLayout?.();
         },
         'getAdapter()Landroid/widget/ListAdapter;': (self) => self.view?.adapter ?? null,
+        'recycleOnMeasure()Z': () => 1,
+        'wrapHeaderListAdapterInternal(Ljava/util/ArrayList;Ljava/util/ArrayList;Landroid/widget/ListAdapter;)Landroid/widget/HeaderViewListAdapter;': (_self, [headers, footers, adapter], vm) => {
+          const object = vm.allocateRawObject('Landroid/widget/HeaderViewListAdapter;');
+          object.$peer = {
+            vm,
+            headers: headers?.$data ?? headers ?? [],
+            footers: footers?.$data ?? footers ?? [],
+            wrapped: adapter ?? null,
+          };
+          return object;
+        },
+        'wrapHeaderListAdapterInternal()V': (self, _args, vm) => {
+          if (!self.view?.adapter) return;
+          const object = vm.allocateRawObject('Landroid/widget/HeaderViewListAdapter;');
+          object.$peer = {
+            vm,
+            headers: self.view.headerViews ?? [],
+            footers: self.view.footerViews ?? [],
+            wrapped: self.view.adapter,
+          };
+          self.view.wrappedAdapter = object;
+        },
+        'dispatchDataSetObserverOnChangedInternal()V': (self, _args, vm) => {
+          const observers = self.view?.$dataSetObservers || [];
+          for (const observer of observers) {
+            try {
+              vm?.invokeInterface?.(observer, 'onChanged', '()V', []);
+            } catch (_error) {
+              // 单个观察者异常不影响后续通知。
+            }
+          }
+          self.view.$dataSetVersion = (self.view.$dataSetVersion | 0) + 1;
+        },
         'setOnItemClickListener(Landroid/widget/AdapterView$OnItemClickListener;)V': (self, [listener]) => {
           if (self.view) self.view.$onItemClickListener = listener;
         },
@@ -30663,6 +30729,33 @@ function signalStrengthCell(vm, descriptor, level, dbm) {
         }
       },
       methods: {
+        '<init>(Landroid/content/Context;Landroid/os/Handler;)V': (self, [context, handler]) => {
+          self.context = context ?? null;
+          self.handler = handler ?? null;
+          self.clip = null;
+          self.listeners = new Set();
+        },
+        'setPrimaryClipAsPackage(Landroid/content/ClipData;Ljava/lang/String;)V': (self, [clip, packageName], vm) => {
+          self.clip = clip ?? null;
+          self.sourcePackage = jsString(packageName);
+          if (!(self.listeners instanceof Set)) self.listeners = new Set();
+          const text = clipTextContent(clip);
+          if (text && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(text).catch(() => undefined);
+          }
+          for (const listener of self.listeners) {
+            try {
+              vm.invokeByName('onPrimaryClipChanged', '()V', listener, []);
+            } catch (_) {
+              // 监听器抛错不应阻止剪贴板更新。
+            }
+          }
+        },
+        'getPrimaryClipDescription()Landroid/content/ClipDescription;': (self, _args, vm) => {
+          const description = self.clip?.$peer?.$description ?? self.clip?.$description ?? null;
+          return description ? copyClipDescription(vm, description) : null;
+        },
+        'getPrimaryClipSource()Ljava/lang/String;': (self) => self.sourcePackage ?? null,
         'setPrimaryClip(Landroid/content/ClipData;)V': (self, [clip], vm) => {
           self.clip = clip ?? null;
           if (!(self.listeners instanceof Set)) self.listeners = new Set();

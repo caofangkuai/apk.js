@@ -2449,7 +2449,31 @@ const VectorDrawableDef = nativeDef('Landroid/graphics/drawable/VectorDrawable;'
     'setTint(I)V': (self, [color]) => { self.tint = toInt(color) >>> 0; },
     'setTintList(Landroid/content/res/ColorStateList;)V': (self, [list]) => { self.tintList = list ?? null; },
     'getOpacity()I': () => -3,
+    'getPixelSize()F': (self) => {
+      const baseWidth = Number(self.baseWidth) || 0;
+      const baseHeight = Number(self.baseHeight) || 0;
+      const viewportWidth = Number(self.viewportWidth) || 0;
+      const viewportHeight = Number(self.viewportHeight) || 0;
+      if (!baseWidth || !baseHeight || !viewportWidth || !viewportHeight) return 1;
+      return Math.min(viewportWidth / baseWidth, viewportHeight / baseHeight);
+    },
+    'getNativeTree()J': (self, _args, vm) => {
+      if (self.nativeTree === undefined) {
+        vm.nativeTreeCounter = (vm.nativeTreeCounter | 0) + 1;
+        self.nativeTree = vm.nativeTreeCounter;
+      }
+      return BigInt(self.nativeTree);
+    },
+    'setAntiAlias(Z)V': (self, [enabled]) => { self.antiAlias = !!enabled; },
     ...baseDrawableMethods(),
+  },
+  staticMethods: {
+    'create(Landroid/content/res/Resources;I)Landroid/graphics/drawable/VectorDrawable;': (_self, [resources, resId], vm) => {
+      const target = resources ?? vm.resources;
+      if (!target?.getDrawable) return null;
+      const description = target.getDrawable(toInt(resId) >>> 0);
+      return description ? drawableObject(vm, description) : null;
+    },
   },
 });
 
@@ -3008,8 +3032,58 @@ const RadialGradientDef = nativeDef('Landroid/graphics/RadialGradient;', {
       self.colors = [color0 >>> 0, color1 >>> 0];
       self.positions = [];
     },
+    '<init>(FFF[I[FLandroid/graphics/Shader$TileMode;)V': (self, [cx, cy, radius, colors, positions]) => {
+      self.kind = 'radial';
+      self.cx = Number(cx) || 0;
+      self.cy = Number(cy) || 0;
+      self.radius = Number(radius) || 0;
+      self.radius1 = self.radius;
+      self.colors = intArrayValues(colors);
+      self.positions = floatArrayValues(positions);
+    },
+    '<init>(FFF[J[FLandroid/graphics/Shader$TileMode;)V': (self, [cx, cy, radius, colors, positions]) => {
+      self.kind = 'radial';
+      self.cx = Number(cx) || 0;
+      self.cy = Number(cy) || 0;
+      self.radius = Number(radius) || 0;
+      self.radius1 = self.radius;
+      self.colors = longArrayColors(colors);
+      self.positions = floatArrayValues(positions);
+    },
+    '<init>(FFFFFF[J[FLandroid/graphics/Shader$TileMode;)V': (self, [cx, cy, radius, focalX, focalY, focalRadius, colors, positions]) => {
+      self.kind = 'radial';
+      self.cx = Number(cx) || 0;
+      self.cy = Number(cy) || 0;
+      self.radius = Number(radius) || 0;
+      self.radius1 = self.radius;
+      self.focalX = Number(focalX) || 0;
+      self.focalY = Number(focalY) || 0;
+      self.focalRadius = Number(focalRadius) || 0;
+      self.colors = longArrayColors(colors);
+      self.positions = floatArrayValues(positions);
+    },
+    '<init>(FFFJJLandroid/graphics/Shader$TileMode;)V': (self, [cx, cy, radius, color0, color1]) => {
+      self.kind = 'radial';
+      self.cx = Number(cx) || 0;
+      self.cy = Number(cy) || 0;
+      self.radius = Number(radius) || 0;
+      self.radius1 = self.radius;
+      self.colors = [longColorValue(color0), longColorValue(color1)];
+      self.positions = [];
+    },
   },
 });
+
+/** 把 Java long 颜色（可能为 BigInt）转换为 32 位 ARGB。 */
+function longColorValue(value) {
+  if (typeof value === 'bigint') return Number(BigInt.asUintN(32, value)) >>> 0;
+  return toInt(value) >>> 0;
+}
+
+function longArrayColors(values) {
+  const list = values?.$data || values || [];
+  return list.map(longColorValue);
+}
 
 const SweepGradientDef = nativeDef('Landroid/graphics/SweepGradient;', {
   super: 'Landroid/graphics/Shader;',

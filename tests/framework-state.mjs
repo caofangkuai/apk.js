@@ -7180,6 +7180,125 @@ assert.equal(cfg.locales, null);
   const xfermode = { $peer: { name: 'PorterDuffXfermode' } };
   call(IV, 'setXfermode(Landroid/graphics/Xfermode;)V', imageView, [xfermode]);
   assert.equal(imageView.view.imageXfermode, xfermode);
+
+  // Adapter：item/id/view 复用与 autofill 选项
+  const AD = 'Landroid/widget/Adapter;';
+  const adapterItems = [{ id: 7, name: 'a' }, { id: 9, name: 'b' }];
+  const adapter = { items: adapterItems };
+  assert.equal(call(AD, 'getItem(I)Ljava/lang/Object;', adapter, [1]), adapterItems[1]);
+  assert.equal(call(AD, 'getItemId(I)J', adapter, [0]), 7n);
+  const convertView = { $peer: { reused: true } };
+  assert.equal(call(AD, 'getView(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;', adapter,
+    [0, convertView, null]), convertView);
+  assert.equal(call(AD, 'getView(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;', adapter,
+    [0, null, null]), null);
+  const creatingAdapter = { createView: (position) => ({ $peer: { position } }) };
+  const createdView = call(AD, 'getView(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;',
+    creatingAdapter, [3, null, null], vm);
+  assert.equal(createdView.$peer.position, 3);
+  assert.equal(call(AD, 'getAutofillOptions()[Ljava/lang/CharSequence;', adapter), null);
+
+  // AbsListView：选择器绘制、RemoteViews 适配器与交互处理器
+  const ALV = 'Landroid/widget/AbsListView;';
+  const selectorView = { selectorRect: { left: 0, top: 0, right: 10, bottom: 10 } };
+  const absListView = { view: selectorView };
+  assert.equal(call(ALV, 'shouldDrawSelector()Z', absListView), 1);
+  selectorView.selectorRect = { left: 5, top: 5, right: 5, bottom: 5 };
+  assert.equal(call(ALV, 'shouldDrawSelector()Z', absListView), 0);
+  const remoteIntent = { $peer: { action: 'android.intent.action.VIEW' } };
+  const remoteRunnable = call(ALV, 'setRemoteViewsAdapterAsync(Landroid/content/Intent;)Ljava/lang/Runnable;',
+    absListView, [remoteIntent], vm);
+  remoteRunnable.$peer.run();
+  assert.equal(selectorView.remoteAdapterIntent, remoteIntent);
+  call(ALV, 'setRemoteViewsAdapter(Landroid/content/Intent;Z)V', absListView, [remoteIntent, true], vm);
+  assert.equal(selectorView.remoteAdapter.$peer.intent, remoteIntent);
+  assert.equal(selectorView.remoteAdapter.$peer.isAsync, true);
+  const interactionHandler = { $peer: {} };
+  call(ALV, 'setRemoteViewsInteractionHandler(Landroid/widget/RemoteViews$InteractionHandler;)V',
+    absListView, [interactionHandler]);
+  assert.equal(selectorView.remoteAdapter.$peer.interactionHandler, interactionHandler);
+
+  // ListView：recycleOnMeasure、Header 包装与数据集通知
+  const LV = 'Landroid/widget/ListView;';
+  assert.equal(call(LV, 'recycleOnMeasure()Z', {}), 1);
+  const wrappedAdapter = call(LV, 'wrapHeaderListAdapterInternal(Ljava/util/ArrayList;Ljava/util/ArrayList;Landroid/widget/ListAdapter;)Landroid/widget/HeaderViewListAdapter;',
+    {}, [[1], [2], 'base-adapter'], vm);
+  assert.deepEqual(wrappedAdapter.$peer.headers, [1]);
+  assert.deepEqual(wrappedAdapter.$peer.footers, [2]);
+  assert.equal(wrappedAdapter.$peer.wrapped, 'base-adapter');
+  const listView = { view: { adapter: 'adapter', headerViews: ['h'], footerViews: ['f'] } };
+  call(LV, 'wrapHeaderListAdapterInternal()V', listView, [], vm);
+  assert.equal(listView.view.wrappedAdapter.$peer.wrapped, 'adapter');
+  const dataSetObserverDef = new NativeClassDef('Ltest/DataSetObserver;', {
+    methods: { 'onChanged()V': (self) => { self.changes = (self.changes || 0) + 1; } },
+  });
+  vm.registry.registerNative(dataSetObserverDef);
+  const dataSetObserver = vm.allocateRawObject('Ltest/DataSetObserver;');
+  listView.view.$dataSetObservers = [dataSetObserver];
+  call(LV, 'dispatchDataSetObserverOnChangedInternal()V', listView, [], vm);
+  assert.equal(dataSetObserver.changes, 1);
+  assert.equal(listView.view.$dataSetVersion, 1);
+
+  // ClipboardManager：带包名写入、ClipDescription 与来源
+  const CM = 'Landroid/content/ClipboardManager;';
+  const clipboardManager = {};
+  call(CM, '<init>(Landroid/content/Context;Landroid/os/Handler;)V', clipboardManager, [null, null]);
+  const clipData = stat('Landroid/content/ClipData;', 'newPlainText(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;',
+    ['label', 'hello clipboard']);
+  call(CM, 'setPrimaryClipAsPackage(Landroid/content/ClipData;Ljava/lang/String;)V',
+    clipboardManager, [clipData, 'com.example.source']);
+  assert.equal(clipboardManager.clip, clipData);
+  assert.equal(call(CM, 'getPrimaryClipSource()Ljava/lang/String;', clipboardManager), 'com.example.source');
+  const clipDescription = call(CM, 'getPrimaryClipDescription()Landroid/content/ClipDescription;', clipboardManager, [], vm);
+  assert.notEqual(clipDescription, clipData.$peer.$description);
+  assert.deepEqual(clipDescription.$peer.$mimeTypes, ['text/plain']);
+  assert.equal(clipDescription.$peer.$label, 'label');
+
+  // RadialGradient：int/long 颜色与 focal 构造
+  const RG = 'Landroid/graphics/RadialGradient;';
+  const radialInt = {};
+  call(RG, '<init>(FFF[I[FLandroid/graphics/Shader$TileMode;)V', radialInt,
+    [10, 20, 30, vm.newArray('[I', 2, [0xff000000, 0xffffffff]),
+      vm.newArray('[F', 2, [numberToFloatBits(0), numberToFloatBits(1)]), null]);
+  assert.equal(radialInt.cx, 10);
+  assert.equal(radialInt.cy, 20);
+  assert.equal(radialInt.radius, 30);
+  assert.deepEqual(radialInt.colors, [0xff000000 | 0, 0xffffffff | 0]);
+  assert.deepEqual(radialInt.positions, [0, 1]);
+  const radialLong = {};
+  call(RG, '<init>(FFF[J[FLandroid/graphics/Shader$TileMode;)V', radialLong,
+    [1, 2, 3, vm.newArray('[J', 2, [0x11223344n, 0xff00ff00n]),
+      vm.newArray('[F', 2, [numberToFloatBits(0), numberToFloatBits(1)]), null]);
+  assert.deepEqual(radialLong.colors, [0x11223344, 0xff00ff00]);
+  const radialFocal = {};
+  call(RG, '<init>(FFFFFF[J[FLandroid/graphics/Shader$TileMode;)V', radialFocal,
+    [5, 6, 7, 8, 9, 10, vm.newArray('[J', 1, [0xff0000ffn]), vm.newArray('[F', 1, [numberToFloatBits(0)]), null]);
+  assert.equal(radialFocal.focalX, 8);
+  assert.equal(radialFocal.focalY, 9);
+  assert.equal(radialFocal.focalRadius, 10);
+  assert.deepEqual(radialFocal.colors, [0xff0000ff]);
+  const radialTwoLong = {};
+  call(RG, '<init>(FFFJJLandroid/graphics/Shader$TileMode;)V', radialTwoLong, [1, 2, 3, 0xffff0000n, 0xff00ff00n, null]);
+  assert.deepEqual(radialTwoLong.colors, [0xffff0000, 0xff00ff00]);
+
+  // VectorDrawable：像素比、native tree、抗锯齿与 create
+  const VD = 'Landroid/graphics/drawable/VectorDrawable;';
+  const vectorDrawable = { baseWidth: 24, baseHeight: 24, viewportWidth: 48, viewportHeight: 24 };
+  assert.equal(call(VD, 'getPixelSize()F', vectorDrawable), 1);
+  vectorDrawable.viewportHeight = 48;
+  assert.equal(call(VD, 'getPixelSize()F', vectorDrawable), 2);
+  assert.equal(call(VD, 'getPixelSize()F', {}), 1);
+  const nativeTree = call(VD, 'getNativeTree()J', vectorDrawable, [], vm);
+  assert.ok(nativeTree > 0n);
+  assert.equal(call(VD, 'getNativeTree()J', vectorDrawable, [], vm), nativeTree);
+  call(VD, 'setAntiAlias(Z)V', vectorDrawable, [true]);
+  assert.equal(vectorDrawable.antiAlias, true);
+  const vectorResources = { getDrawable: () => ({ type: 'color', color: 0xff00ff00 }) };
+  const createdVector = stat(VD, 'create(Landroid/content/res/Resources;I)Landroid/graphics/drawable/VectorDrawable;',
+    [vectorResources, 1], vm);
+  assert.ok(createdVector);
+  assert.equal(stat(VD, 'create(Landroid/content/res/Resources;I)Landroid/graphics/drawable/VectorDrawable;',
+    [{ getDrawable: () => null }, 1], vm), null);
 }
 
 console.log('framework state OK');
