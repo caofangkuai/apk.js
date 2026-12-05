@@ -8606,6 +8606,16 @@ function osStructObject(vm, descriptor, fields) {
       this.keyRepeatTimeout = 500;
       this.windowTouchSlop = 8;
       this.hoverSlop = 8;
+      this.doubleTapTouchSlop = 8;
+      this.minScrollbarTouchTarget = 48;
+      this.scrollFactor = 1;
+      this.globalActionKeyTimeout = 2000;
+      this.screenshotChordKeyTimeout = 1000;
+      this.accessibilityShortcutKeyTimeout = 3000;
+      this.accessibilityShortcutKeyTimeoutAfterConfirmation = 1000;
+      this.fadingMarqueeEnabled = true;
+      this.smartSelectionInitializedTimeout = 2000;
+      this.smartSelectionInitializingTimeout = 500;
     }
   }
 
@@ -8708,9 +8718,29 @@ function osStructObject(vm, descriptor, fields) {
         'getScaledMaximumDrawingCacheSize()I': () => 0,
         'getScaledAmbiguousGestureMultiplier()F': () => 1.5,
         'shouldShowMenuShortcutsWhenKeyboardPresent()Z': () => false,
+        'getScaledMinScrollbarTouchTarget()I': (self) => toInt(self?.minScrollbarTouchTarget ?? 48),
+        'getScaledDoubleTapTouchSlop()I': (self) => toInt(self?.doubleTapTouchSlop ?? 8),
+        'getScaledScrollFactor()I': (self) => toInt(self?.scrollFactor ?? 1),
+        'getDeviceGlobalActionKeyTimeout()J': (self) => BigInt(toInt(self?.globalActionKeyTimeout ?? 2000)),
+        'getScreenshotChordKeyTimeout()J': (self) => BigInt(toInt(self?.screenshotChordKeyTimeout ?? 1000)),
+        'getAccessibilityShortcutKeyTimeout()J': (self) => BigInt(toInt(self?.accessibilityShortcutKeyTimeout ?? 3000)),
+        'getAccessibilityShortcutKeyTimeoutAfterConfirmation()J': (self) =>
+          BigInt(toInt(self?.accessibilityShortcutKeyTimeoutAfterConfirmation ?? 1000)),
+        'isFadingMarqueeEnabled()Z': (self) => (self?.fadingMarqueeEnabled === false ? false : true),
+        'getSmartSelectionInitializedTimeout()I': (self) => toInt(self?.smartSelectionInitializedTimeout ?? 2000),
+        'getSmartSelectionInitializingTimeout()I': (self) => toInt(self?.smartSelectionInitializingTimeout ?? 500),
       },
       staticMethods: {
         '<init>()V': () => undefined,
+        'getDoubleTapMinTime()I': () => 40,
+        'getHoverTapTimeout()I': () => 150,
+        'getHoverTapSlop()I': () => 20,
+        'getDoubleTapSlop()I': () => 100,
+        'getSendRecurringAccessibilityEventsInterval()J': () => 100n,
+        'getLongPressTooltipHideTimeout()I': () => 1500,
+        'getHoverTooltipShowTimeout()I': () => 500,
+        'getHoverTooltipHideTimeout()I': () => 300,
+        'getHoverTooltipHideShortTimeout()I': () => 5,
         'getScrollBarSize()I': () => 4,
         'getScrollBarFadeDuration()I': () => 250,
         'getScrollDefaultDelay()I': () => 300,

@@ -3757,4 +3757,32 @@ assert.equal(cfg.locale, null);
 assert.equal(cfg.locales, null);
 }
 
+/* 53. ViewConfiguration：手势/工具提示/无障碍快捷键的时间与滑动常量 */
+{
+  const VC = 'Landroid/view/ViewConfiguration;';
+  const vc = vm.instantiate(VC, []);
+  assert.equal(peerCall(VC, 'getScaledMinScrollbarTouchTarget()I', vc), 48);
+  assert.equal(peerCall(VC, 'getScaledDoubleTapTouchSlop()I', vc), 8);
+  assert.equal(peerCall(VC, 'getScaledScrollFactor()I', vc), 1);
+  assert.equal(peerCall(VC, 'getDeviceGlobalActionKeyTimeout()J', vc), 2000n);
+  assert.equal(peerCall(VC, 'getScreenshotChordKeyTimeout()J', vc), 1000n);
+  assert.equal(peerCall(VC, 'getAccessibilityShortcutKeyTimeout()J', vc), 3000n);
+  assert.equal(peerCall(VC, 'getAccessibilityShortcutKeyTimeoutAfterConfirmation()J', vc), 1000n);
+  assert.equal(peerCall(VC, 'isFadingMarqueeEnabled()Z', vc), true);
+  assert.equal(peerCall(VC, 'getSmartSelectionInitializedTimeout()I', vc), 2000);
+  assert.equal(peerCall(VC, 'getSmartSelectionInitializingTimeout()I', vc), 500);
+  assert.equal(peerCall(VC, 'isFadingMarqueeEnabled()Z', { fadingMarqueeEnabled: false }), false);
+  assert.equal(peerCall(VC, 'getScaledDoubleTapTouchSlop()I', { doubleTapTouchSlop: 12 }), 12);
+
+  assert.equal(stat(VC, 'getDoubleTapMinTime()I'), 40);
+  assert.equal(stat(VC, 'getHoverTapTimeout()I'), 150);
+  assert.equal(stat(VC, 'getHoverTapSlop()I'), 20);
+  assert.equal(stat(VC, 'getDoubleTapSlop()I'), 100);
+  assert.equal(stat(VC, 'getSendRecurringAccessibilityEventsInterval()J'), 100n);
+  assert.equal(stat(VC, 'getLongPressTooltipHideTimeout()I'), 1500);
+  assert.equal(stat(VC, 'getHoverTooltipShowTimeout()I'), 500);
+  assert.equal(stat(VC, 'getHoverTooltipHideTimeout()I'), 300);
+  assert.equal(stat(VC, 'getHoverTooltipHideShortTimeout()I'), 5);
+}
+
 console.log('framework state OK');
