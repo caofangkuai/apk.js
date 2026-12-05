@@ -7410,6 +7410,84 @@ assert.equal(cfg.locales, null);
   const nativeInterpolator = call(AI, 'createNativeInterpolator()J', accelerateFactor, [], vm);
   assert.ok(nativeInterpolator > 0n);
   assert.equal(call(AI, 'createNativeInterpolator()J', accelerateFactor, [], vm), nativeInterpolator);
+
+  // Overshoot/Anticipate/Cycle：tension/cycles 构造与属性读取
+  const OI = 'Landroid/view/animation/OvershootInterpolator;';
+  const overshoot = { tension: 2 };
+  assert.ok(Math.abs(call(OI, 'getInterpolation(F)F', overshoot, [0.5]) - 1.125) < 1e-6);
+  const overshootTension = {};
+  call(OI, '<init>(F)V', overshootTension, [3]);
+  assert.ok(Math.abs(call(OI, 'getInterpolation(F)F', overshootTension, [0.5]) - 1.25) < 1e-6);
+  const overshootAttr = {};
+  call(OI, '<init>(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;)V',
+    overshootAttr, [null, null, { $attrNode: { attrs: [{ name: 'android:tension', value: '1.5' }] } }]);
+  assert.ok(Math.abs(call(OI, 'getInterpolation(F)F', overshootAttr, [0.5]) - 1.0625) < 1e-6);
+  const ANI = 'Landroid/view/animation/AnticipateInterpolator;';
+  const anticipate = { tension: 2 };
+  assert.ok(Math.abs(call(ANI, 'getInterpolation(F)F', anticipate, [0.5]) + 0.125) < 1e-6);
+  const anticipateTension = {};
+  call(ANI, '<init>(F)V', anticipateTension, [4]);
+  assert.ok(Math.abs(call(ANI, 'getInterpolation(F)F', anticipateTension, [0.5]) + 0.375) < 1e-6);
+  const CY = 'Landroid/view/animation/CycleInterpolator;';
+  const cycle = { cycles: 2 };
+  assert.ok(Math.abs(call(CY, 'getInterpolation(F)F', cycle, [0.25])) < 1e-6);
+  const cycleAttr = {};
+  call(CY, '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V',
+    cycleAttr, [null, { $attrNode: { attrs: [{ name: 'android:cycles', value: '1.5' }] } }]);
+  assert.equal(cycleAttr.cycles, 1.5);
+  const cycleNative = call(CY, 'createNativeInterpolator()J', cycle, [], vm);
+  assert.ok(cycleNative > 0n);
+  assert.equal(call(CY, 'createNativeInterpolator()J', cycle, [], vm), cycleNative);
+
+  // Message：setCallback/setWhat 链式与 recycle 限制
+  const MSG = 'Landroid/os/Message;';
+  const message = { what: 0, callback: null };
+  const messageCallback = { $peer: {} };
+  assert.equal(call(MSG, 'setCallback(Ljava/lang/Runnable;)Landroid/os/Message;', message, [messageCallback]), message);
+  assert.equal(call(MSG, 'getCallback()Ljava/lang/Runnable;', message), messageCallback);
+  assert.equal(call(MSG, 'setWhat(I)Landroid/os/Message;', message, [42]), message);
+  assert.equal(message.what, 42);
+  stat(MSG, 'updateCheckRecycle(I)V', [31]);
+  assert.equal(vm.messageRecycleLimit, 31);
+
+  // Toast：Looper 构造、WindowParams 与带 Looper 的 makeText
+  const TS = 'Landroid/widget/Toast;';
+  const toastPeer = {};
+  call(TS, '<init>(Landroid/content/Context;Landroid/os/Looper;)V', toastPeer, [null, 'looper']);
+  assert.equal(toastPeer.looper, 'looper');
+  toastPeer.gravity = 81;
+  toastPeer.xOffset = 12;
+  toastPeer.yOffset = 24;
+  const windowParams = call(TS, 'getWindowParams()Landroid/view/WindowManager$LayoutParams;', toastPeer, [], vm);
+  assert.equal(windowParams.$peer.gravity, 81);
+  assert.equal(windowParams.$peer.x, 12);
+  assert.equal(windowParams.$peer.y, 24);
+  assert.equal(call(TS, 'getWindowParams()Landroid/view/WindowManager$LayoutParams;', toastPeer, [], vm), windowParams);
+  const looperToast = stat(TS, 'makeText(Landroid/content/Context;Landroid/os/Looper;Ljava/lang/CharSequence;I)Landroid/widget/Toast;',
+    [null, 'looper', 'hello toast', 1], vm);
+  assert.equal(looperToast.$peer.text, 'hello toast');
+  assert.equal(looperToast.$peer.duration, 1);
+  assert.equal(looperToast.$peer.looper, 'looper');
+
+  // ColorMatrixColorFilter：数组/ColorMatrix 设置与读取
+  const CMC = 'Landroid/graphics/ColorMatrixColorFilter;';
+  const colorFilter = { matrix: null };
+  const identityBits = vm.newArray('[F', 20, [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]
+    .map((value) => numberToFloatBits(value)));
+  call(CMC, 'setColorMatrixArray([F)V', colorFilter, [identityBits]);
+  const matrixTarget = { $peer: {} };
+  call(CMC, 'getColorMatrix(Landroid/graphics/ColorMatrix;)V', colorFilter, [matrixTarget]);
+  assert.deepEqual(matrixTarget.$peer.values, [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]);
+  const colorMatrix = { $peer: { values: [0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 1, 0] } };
+  call(CMC, 'setColorMatrix(Landroid/graphics/ColorMatrix;)V', colorFilter, [colorMatrix]);
+  const matrixTarget2 = { $peer: {} };
+  call(CMC, 'getColorMatrix(Landroid/graphics/ColorMatrix;)V', colorFilter, [matrixTarget2]);
+  assert.equal(matrixTarget2.$peer.values[0], 0.5);
+  const emptyFilter = { matrix: null };
+  const identityTarget = { $peer: {} };
+  call(CMC, 'getColorMatrix(Landroid/graphics/ColorMatrix;)V', emptyFilter, [identityTarget]);
+  assert.equal(identityTarget.$peer.values.length, 20);
+  assert.equal(identityTarget.$peer.values[0], 1);
 }
 
 console.log('framework state OK');

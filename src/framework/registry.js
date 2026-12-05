@@ -8065,6 +8065,14 @@ export function buildFrameworkDefinitions(vm) {
         'toString()Ljava/lang/String;': (self) => `Message{what=${self.what}}`,
         'setAsynchronous(Z)V': (self, [value]) => { self.asynchronous = !!value; },
         'isAsynchronous()Z': (self) => !!self.asynchronous,
+        'setCallback(Ljava/lang/Runnable;)Landroid/os/Message;': (self, [callback]) => {
+          self.callback = callback ?? null;
+          return self.$object ?? self;
+        },
+        'setWhat(I)Landroid/os/Message;': (self, [what]) => {
+          self.what = toInt(what);
+          return self.$object ?? self;
+        },
         'getTarget()Landroid/os/Handler;': (self) => self.target ?? null,
         'setTarget(Landroid/os/Handler;)V': (self, [handler]) => { self.target = handler ?? null; },
         'getWhen()J': (self) => BigInt(Number(self.when) || 0),
@@ -8086,6 +8094,9 @@ export function buildFrameworkDefinitions(vm) {
         'writeToParcel(Landroid/os/Parcel;I)V': () => undefined,
       },
       staticMethods: {
+        'updateCheckRecycle(I)V': (_self, [targetSdkVersion], vm) => {
+          if (vm) vm.messageRecycleLimit = toInt(targetSdkVersion);
+        },
         'obtain()Landroid/os/Message;': (_self, _args, vm) => new MessagePeer(vm),
         'obtain(Landroid/os/Handler;)Landroid/os/Message;': (_self, [handler], vm) => {
           const message = new MessagePeer(vm);
@@ -8712,6 +8723,30 @@ function osStructObject(vm, descriptor, fields) {
           self.verticalMargin = 0;
           self.callbacks = [];
         },
+        '<init>(Landroid/content/Context;Landroid/os/Looper;)V': (self, [context, looper]) => {
+          self.context = context ?? null;
+          self.looper = looper ?? null;
+          self.gravity = 81;
+          self.callbacks = [];
+        },
+        'getWindowParams()Landroid/view/WindowManager$LayoutParams;': (self, _args, vm) => {
+          if (self.windowParams) return self.windowParams;
+          const params = vm.allocateRawObject('Landroid/view/WindowManager$LayoutParams;');
+          params.$peer = {
+            gravity: Number(self.gravity) | 0,
+            x: Number(self.xOffset) | 0,
+            y: Number(self.yOffset) | 0,
+            horizontalMargin: Number(self.horizontalMargin) || 0,
+            verticalMargin: Number(self.verticalMargin) || 0,
+            width: -2,
+            height: -2,
+            format: -1,
+            flags: 0x00000100 | 0x00000200,
+            token: null,
+          };
+          self.windowParams = params;
+          return params;
+        },
         'setText(Ljava/lang/CharSequence;)V': (self, [text]) => {
           self.text = jsString(text);
           self.view = null;
@@ -8772,6 +8807,15 @@ function osStructObject(vm, descriptor, fields) {
         'makeText(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;': (_self, [context, text, duration], vm) => (
           createToast(vm, text, duration)
         ),
+        'makeText(Landroid/content/Context;Landroid/os/Looper;Ljava/lang/CharSequence;I)Landroid/widget/Toast;': (_self, [context, looper, text, duration], vm) => {
+          const toast = createToast(vm, text, duration);
+          const peer = toast?.$peer;
+          if (peer) {
+            peer.context = context ?? null;
+            peer.looper = looper ?? null;
+          }
+          return toast;
+        },
         'makeText(Landroid/content/Context;II)Landroid/widget/Toast;': (_self, [context, resId, duration], vm) => (
           createToast(vm, vm.resources.getString(resId >>> 0), duration)
         ),
@@ -10806,10 +10850,40 @@ function inputMethodManagerInstance(vm) {
       },
       methods: {
         '<init>(Landroid/graphics/ColorMatrix;)V': (self, [matrix]) => { self.matrix = matrix ?? null; },
-        '<init>([F)V': (self, [matrix]) => { self.matrix = matrix ?? null; },
+        '<init>([F)V': (self, [matrix]) => { self.matrix = colorMatrixValuesFromArray(matrix); },
+        'setColorMatrix(Landroid/graphics/ColorMatrix;)V': (self, [matrix]) => {
+          self.matrix = matrix ?? null;
+        },
+        'setColorMatrixArray([F)V': (self, [matrix]) => {
+          self.matrix = colorMatrixValuesFromArray(matrix);
+        },
+        'getColorMatrix(Landroid/graphics/ColorMatrix;)V': (self, [target]) => {
+          const values = colorMatrixValues(self.matrix);
+          if (!target) return;
+          const peer = target.$peer ?? target;
+          if (peer && typeof peer === 'object') {
+            peer.values = [...values];
+            peer.array = [...values];
+          }
+        },
       },
     }),
   );
+
+  /** 读取 ColorMatrix peer 的 20 个浮点值（兼容 values/array/$data 三种宿主表示）。 */
+  function colorMatrixValues(matrix) {
+    const peer = matrix?.$peer ?? matrix;
+    if (!peer) return IDENTITY_COLOR_MATRIX.slice();
+    const list = Array.isArray(peer) ? peer : peer.values ?? peer.array ?? peer.$data;
+    return Array.isArray(list) && list.length ? list.map((value) => Number(value) || 0) : IDENTITY_COLOR_MATRIX.slice();
+  }
+
+  /** 把 Java float[]（位表示）转换为 ColorMatrix 浮点值。 */
+  function colorMatrixValuesFromArray(matrix) {
+    const list = matrix?.$data ?? matrix;
+    if (!Array.isArray(list)) return IDENTITY_COLOR_MATRIX.slice();
+    return list.map((value) => floatBitsToNumber(Number(value) || 0));
+  }
 
   defs.push(
     nativeDef('Landroid/widget/PopupWindow;', {
@@ -37758,6 +37832,14 @@ function mapVector(matrix, x, y) {
   const [a, b, c, d] = matrix || [1, 0, 0, 1, 0, 0];
   return [a * x + c * y, b * x + d * y];
 }
+
+// AOSP ColorMatrix 默认单位矩阵（4x5）。
+const IDENTITY_COLOR_MATRIX = [
+  1, 0, 0, 0, 0,
+  0, 1, 0, 0, 0,
+  0, 0, 1, 0, 0,
+  0, 0, 0, 1, 0,
+];
 
 // AOSP TypedValue.RADIX_MULTS：按 radix（0..3）把 mantissa<<8 还原为浮点值。
 const TYPED_VALUE_RADIX_MULTS = [1 / 256, 1 / 32768, 1 / 8388608, 1 / 2147483648];

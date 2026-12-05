@@ -13169,16 +13169,45 @@ JAVA_CORE_CLASSES['Landroid/view/animation/AccelerateDecelerateInterpolator;'] =
   const value = Math.max(0, Math.min(1, input));
   return (Math.cos((value + 1) * Math.PI) / 2) + 0.5;
 });
-JAVA_CORE_CLASSES['Landroid/view/animation/OvershootInterpolator;'] = interpolatorDef('Landroid/view/animation/OvershootInterpolator;', (input) => {
-  const tension = 2;
-  const value = Math.max(0, Math.min(1, input)) - 1;
-  return value * value * ((tension + 1) * value + tension) + 1;
-});
-JAVA_CORE_CLASSES['Landroid/view/animation/AnticipateInterpolator;'] = interpolatorDef('Landroid/view/animation/AnticipateInterpolator;', (input) => {
-  const tension = 2;
-  const value = Math.max(0, Math.min(1, input));
-  return value * value * ((tension + 1) * value - tension);
-});
+/** 带 tension 参数的内插器（Overshoot/Anticipate 共用构造与属性读取逻辑）。 */
+function tensionInterpolatorDef(descriptor, interpolate) {
+  return nativeDef(descriptor, {
+    super: 'Ljava/lang/Object;',
+    interfaces: ['Landroid/view/animation/Interpolator;', 'Landroid/animation/TimeInterpolator;'],
+    ctor: peerClass(function () { this.tension = 2; }, { tension: 2 }),
+    methods: {
+      '<init>()V': (self) => { self.tension = 2; },
+      '<init>(F)V': (self, [tension]) => { self.tension = Number(tension) || 0; },
+      '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self, [_context, attrs]) => {
+        self.tension = interpolatorAttributeFloat(attrs, 'tension', 2);
+      },
+      '<init>(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;)V': (self, [_resources, _theme, attrs]) => {
+        self.tension = interpolatorAttributeFloat(attrs, 'tension', 2);
+      },
+      'getInterpolation(F)F': (self, [input]) => {
+        const value = Math.max(0, Math.min(1, Number(input) || 0));
+        return interpolate(value, Number(self.tension) || 0);
+      },
+      'createNativeInterpolator()J': (self, _args, vm) => {
+        if (self.nativeInterpolator === undefined) {
+          vm.nativeInterpolatorCounter = (vm.nativeInterpolatorCounter | 0) + 1;
+          self.nativeInterpolator = vm.nativeInterpolatorCounter;
+        }
+        return BigInt(self.nativeInterpolator);
+      },
+    },
+  });
+}
+
+JAVA_CORE_CLASSES['Landroid/view/animation/OvershootInterpolator;'] =
+  tensionInterpolatorDef('Landroid/view/animation/OvershootInterpolator;', (input, tension) => {
+    const value = input - 1;
+    return value * value * ((tension + 1) * value + tension) + 1;
+  });
+JAVA_CORE_CLASSES['Landroid/view/animation/AnticipateInterpolator;'] =
+  tensionInterpolatorDef('Landroid/view/animation/AnticipateInterpolator;', (input, tension) => {
+    return input * input * ((tension + 1) * input - tension);
+  });
 JAVA_CORE_CLASSES['Landroid/view/animation/BounceInterpolator;'] = interpolatorDef('Landroid/view/animation/BounceInterpolator;', (input) => {
   const value = Math.max(0, Math.min(1, input));
   if (value < 1 / 2.75) return 7.5625 * value * value;
@@ -13199,9 +13228,22 @@ JAVA_CORE_CLASSES['Landroid/view/animation/CycleInterpolator;'] = nativeDef('Lan
   ctor: peerClass(function (_vm, _object, cycles) { this.cycles = Number(cycles) || 1; }, { cycles: 1 }),
   methods: {
     '<init>(F)V': (self, [cycles]) => { self.cycles = Number(cycles) || 1; },
+    '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self, [_context, attrs]) => {
+      self.cycles = interpolatorAttributeFloat(attrs, 'cycles', 1);
+    },
+    '<init>(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;Landroid/util/AttributeSet;)V': (self, [_resources, _theme, attrs]) => {
+      self.cycles = interpolatorAttributeFloat(attrs, 'cycles', 1);
+    },
     'getInterpolation(F)F': (self, [input]) => {
       const value = Math.max(0, Math.min(1, Number(input) || 0));
       return Math.sin(2 * Math.PI * (Number(self.cycles) || 1) * value);
+    },
+    'createNativeInterpolator()J': (self, _args, vm) => {
+      if (self.nativeInterpolator === undefined) {
+        vm.nativeInterpolatorCounter = (vm.nativeInterpolatorCounter | 0) + 1;
+        self.nativeInterpolator = vm.nativeInterpolatorCounter;
+      }
+      return BigInt(self.nativeInterpolator);
     },
   },
 });
