@@ -7488,6 +7488,99 @@ assert.equal(cfg.locales, null);
   call(CMC, 'getColorMatrix(Landroid/graphics/ColorMatrix;)V', emptyFilter, [identityTarget]);
   assert.equal(identityTarget.$peer.values.length, 20);
   assert.equal(identityTarget.$peer.values[0], 1);
+
+  // WebViewClient：提交可见、未处理输入与渲染进程崩溃
+  const WVC = 'Landroid/webkit/WebViewClient;';
+  const webViewClient = {};
+  call(WVC, 'onPageCommitVisible(Landroid/webkit/WebView;Ljava/lang/String;)V', webViewClient,
+    [null, 'https://example.com/committed']);
+  assert.equal(webViewClient.lastCommittedUrl, 'https://example.com/committed');
+  const inputEvent = { $peer: { action: 0 } };
+  call(WVC, 'onUnhandledInputEvent(Landroid/webkit/WebView;Landroid/view/InputEvent;)V', webViewClient, [null, inputEvent]);
+  assert.equal(webViewClient.lastUnhandledInputEvent, inputEvent);
+  const renderGoneDetail = { $peer: { crashed: true } };
+  assert.equal(call(WVC, 'onRenderProcessGone(Landroid/webkit/WebView;Landroid/webkit/RenderProcessGoneDetail;)Z',
+    webViewClient, [null, renderGoneDetail]), 0);
+  assert.equal(webViewClient.lastRenderProcessGoneDetail, renderGoneDetail);
+
+  // AdapterViewFlipper：autoStart 状态同步与宿主推进通知
+  const AVF = 'Landroid/widget/AdapterViewFlipper;';
+  const flipper = { autoStart: false, flipping: false };
+  call(AVF, 'setAutoStart(Z)V', flipper, [true]);
+  assert.equal(flipper.autoStart, true);
+  assert.equal(flipper.flipping, true);
+  assert.equal(call(AVF, 'isAutoStart()Z', flipper), 1);
+  call(AVF, 'setAutoStart(Z)V', flipper, [false]);
+  assert.equal(flipper.flipping, false);
+  call(AVF, 'fyiWillBeAdvancedByHostKThx()V', flipper);
+  call(AVF, 'fyiWillBeAdvancedByHostKThx()V', flipper);
+  assert.equal(flipper.hostAdvancedCount, 2);
+
+  // StrictMode Violation：cause、stack trace 与 fillInStackTrace
+  const VI = 'Landroid/os/strictmode/Violation;';
+  const violation = {};
+  const violationCause = { $peer: { message: 'cause' } };
+  assert.equal(call(VI, 'initCause(Ljava/lang/Throwable;)Ljava/lang/Throwable;', violation, [violationCause]), violation);
+  assert.equal(violation.cause, violationCause);
+  assert.throws(() => call(VI, 'initCause(Ljava/lang/Throwable;)Ljava/lang/Throwable;', violation, [violationCause]));
+  const stackTrace = vm.newArray('[Ljava/lang/StackTraceElement;', 1, [{ $peer: { methodName: 'run' } }]);
+  call(VI, 'setStackTrace([Ljava/lang/StackTraceElement;)V', violation, [stackTrace]);
+  assert.equal(violation.stackTrace.length, 1);
+  assert.equal(call(VI, 'fillInStackTrace()Ljava/lang/Throwable;', violation), violation);
+
+  // Dialog：Message 构造、onWindowDismissed 与 takeCancelAndDismissListeners
+  const DLG = 'Landroid/app/Dialog;';
+  const cancelMessage = { $peer: { what: 7 } };
+  const dialog = { cancelMessage: null, cancelable: true };
+  call(DLG, '<init>(Landroid/content/Context;ZLandroid/os/Message;)V', dialog, [null, false, cancelMessage]);
+  assert.equal(dialog.cancelable, false);
+  assert.equal(dialog.cancelMessage, cancelMessage);
+  const cancelListener = { $peer: { name: 'cancel' } };
+  const dismissListener = { $peer: { name: 'dismiss' } };
+  assert.equal(call(DLG, 'takeCancelAndDismissListeners(Ljava/lang/String;Landroid/content/DialogInterface$OnCancelListener;Landroid/content/DialogInterface$OnDismissListener;)Z',
+    dialog, ['who1', cancelListener, dismissListener]), 1);
+  assert.equal(dialog.cancelListener, cancelListener);
+  assert.equal(dialog.dismissListener, dismissListener);
+  assert.equal(dialog.mCancelAndDismissTaken, 'who1');
+  const emptyDialog = {};
+  assert.equal(call(DLG, 'takeCancelAndDismissListeners(Ljava/lang/String;Landroid/content/DialogInterface$OnCancelListener;Landroid/content/DialogInterface$OnDismissListener;)Z',
+    emptyDialog, ['who', null, null]), 0);
+  const dismissListenerDef = new NativeClassDef('Ltest/OnDismiss;', {
+    methods: { 'onDismiss(Landroid/content/DialogInterface;)V': (self) => { self.dismissed = true; } },
+  });
+  vm.registry.registerNative(dismissListenerDef);
+  const onDismiss = vm.allocateRawObject('Ltest/OnDismiss;');
+  const shownDialog = { showing: true, vm, dismissListener: onDismiss, dialogObject: 'dialog-object' };
+  call(DLG, 'onWindowDismissed(ZZ)V', shownDialog);
+  assert.equal(shownDialog.showing, false);
+  assert.equal(onDismiss.dismissed, true);
+
+  // RatingBar：监听器读写与 indicator
+  const RB = 'Landroid/widget/RatingBar;';
+  const ratingBar = { view: { invalidate: () => {} } };
+  const ratingListener = { $peer: {} };
+  call(RB, 'setOnRatingBarChangeListener(Landroid/widget/RatingBar$OnRatingBarChangeListener;)V', ratingBar, [ratingListener]);
+  assert.equal(call(RB, 'getOnRatingBarChangeListener()Landroid/widget/RatingBar$OnRatingBarChangeListener;', ratingBar), ratingListener);
+  assert.equal(call(RB, 'isIndicator()Z', ratingBar), 0);
+  call(RB, 'setIsIndicator(Z)V', ratingBar, [true]);
+  assert.equal(call(RB, 'isIndicator()Z', ratingBar), 1);
+
+  // Filter：performFiltering/publishResults 与 delayer
+  const FT = 'Landroid/widget/Filter;';
+  const filter = { items: ['apple', 'banana', 'avocado'] };
+  const filterResults = call(FT, 'performFiltering(Ljava/lang/CharSequence;)Landroid/widget/Filter$FilterResults;', filter, ['ap'], vm);
+  assert.equal(filterResults.$peer.count, 1);
+  assert.deepEqual(filterResults.$peer.values, ['apple']);
+  const allResults = call(FT, 'performFiltering(Ljava/lang/CharSequence;)Landroid/widget/Filter$FilterResults;', filter, [null], vm);
+  assert.equal(allResults.$peer.count, 3);
+  call(FT, 'publishResults(Ljava/lang/CharSequence;Landroid/widget/Filter$FilterResults;)V', filter,
+    ['ap', filterResults]);
+  assert.equal(filter.lastConstraint, 'ap');
+  assert.deepEqual(filter.filteredItems, ['apple']);
+  assert.equal(filter.filterVersion, 1);
+  const delayer = { $peer: {} };
+  call(FT, 'setDelayer(Landroid/widget/Filter$Delayer;)V', filter, [delayer]);
+  assert.equal(filter.delayer, delayer);
 }
 
 console.log('framework state OK');

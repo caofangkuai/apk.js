@@ -14540,6 +14540,16 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         'shouldOverrideUrlLoading(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Z': () => false,
         'onPageStarted(Landroid/webkit/WebView;Ljava/lang/String;Landroid/graphics/Bitmap;)V': () => undefined,
         'onPageFinished(Landroid/webkit/WebView;Ljava/lang/String;)V': () => undefined,
+        'onPageCommitVisible(Landroid/webkit/WebView;Ljava/lang/String;)V': (self, [_view, url]) => {
+          self.lastCommittedUrl = jsString(url);
+        },
+        'onUnhandledInputEvent(Landroid/webkit/WebView;Landroid/view/InputEvent;)V': (self, [_view, event]) => {
+          self.lastUnhandledInputEvent = event ?? null;
+        },
+        'onRenderProcessGone(Landroid/webkit/WebView;Landroid/webkit/RenderProcessGoneDetail;)Z': (self, [_view, detail]) => {
+          self.lastRenderProcessGoneDetail = detail ?? null;
+          return 0;
+        },
         'onReceivedError(Landroid/webkit/WebView;ILjava/lang/String;Ljava/lang/String;)V': () => undefined,
       },
     })
@@ -14741,6 +14751,17 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         'getFlipInterval()I': (self) => self.flipInterval | 0,
         'startFlipping()V': (self) => { self.flipping = true; },
         'stopFlipping()V': (self) => { self.flipping = false; },
+        'setAutoStart(Z)V': (self, [value]) => {
+          const autoStart = !!value;
+          if (autoStart !== !!self.autoStart) {
+            self.autoStart = autoStart;
+            self.flipping = autoStart;
+          }
+        },
+        'isAutoStart()Z': (self) => (self.autoStart ? 1 : 0),
+        'fyiWillBeAdvancedByHostKThx()V': (self) => {
+          self.hostAdvancedCount = (self.hostAdvancedCount | 0) + 1;
+        },
         'isFlipping()Z': (self) => (self.flipping ? 1 : 0),
       },
     })
@@ -16152,7 +16173,23 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/os/StrictMode$ViolationLogger;', { super: 'Ljava/lang/Object;' }),
     nativeDef('Landroid/os/StrictMode$OnThreadViolationListener;', { super: 'Ljava/lang/Object;' }),
     nativeDef('Landroid/os/StrictMode$OnVmViolationListener;', { super: 'Ljava/lang/Object;' }),
-    nativeDef('Landroid/os/strictmode/Violation;', { super: 'Ljava/lang/Object;' }),
+    nativeDef('Landroid/os/strictmode/Violation;', {
+      super: 'Ljava/lang/Throwable;',
+      methods: {
+        'initCause(Ljava/lang/Throwable;)Ljava/lang/Throwable;': (self, [cause], vm) => {
+          if (self.cause !== undefined && self.cause !== null) {
+            vm?.throwException?.('Ljava/lang/IllegalStateException;', 'Can\'t overwrite cause');
+            return self.$object ?? self;
+          }
+          self.cause = cause ?? null;
+          return self.$object ?? self;
+        },
+        'setStackTrace([Ljava/lang/StackTraceElement;)V': (self, [trace]) => {
+          self.stackTrace = Array.from(trace?.$data ?? trace ?? []);
+        },
+        'fillInStackTrace()Ljava/lang/Throwable;': (self) => self.$object ?? self,
+      },
+    }),
     nativeDef('Landroid/os/StrictMode$ThreadPolicy$Builder;', {
       super: 'Ljava/lang/Object;',
       methods: strictModePolicyBuilderMethods('Landroid/os/StrictMode$ThreadPolicy;', 'Landroid/os/StrictMode$ThreadPolicy$Builder;'),
@@ -16983,6 +17020,24 @@ function vmShowChild(self, index) {
         'onKeyUp(ILandroid/view/KeyEvent;)Z': () => false,
         'onKeyMultiple(IILandroid/view/KeyEvent;)Z': () => false,
         'onKeyShortcut(ILandroid/view/KeyEvent;)Z': () => false,
+        '<init>(Landroid/content/Context;ZLandroid/os/Message;)V': (self, [context, cancelable, cancelMessage]) => {
+          self.context = context ?? null;
+          self.showing = false;
+          self.cancelable = !!cancelable;
+          self.cancelMessage = cancelMessage ?? null;
+        },
+        'onWindowDismissed(ZZ)V': (self) => dialogDismiss(self),
+        'takeCancelAndDismissListeners(Ljava/lang/String;Landroid/content/DialogInterface$OnCancelListener;Landroid/content/DialogInterface$OnDismissListener;)Z': (self, [who, cancel, dismiss]) => {
+          if (self.mCancelAndDismissTaken !== null && self.mCancelAndDismissTaken !== undefined) {
+            self.mCancelAndDismissTaken = null;
+          } else if (self.cancelMessage == null && self.dismissMessage == null) {
+            return 0;
+          }
+          self.cancelListener = cancel ?? null;
+          self.dismissListener = dismiss ?? null;
+          self.mCancelAndDismissTaken = jsString(who);
+          return 1;
+        },
         'onBackPressed()V': (self) => dialogDismiss(self),
         'onTouchEvent(Landroid/view/MotionEvent;)Z': () => false,
         'onTrackballEvent(Landroid/view/MotionEvent;)Z': () => false,
@@ -17982,6 +18037,9 @@ function vmShowChild(self, index) {
         'setStepSize(F)V': (self, [value]) => { self.stepSize = Number(value) || 1; },
         'getStepSize()F': (self) => Number(self.stepSize) || 1,
         'setOnRatingBarChangeListener(Landroid/widget/RatingBar$OnRatingBarChangeListener;)V': (self, [listener]) => { self.ratingListener = listener; },
+        'getOnRatingBarChangeListener()Landroid/widget/RatingBar$OnRatingBarChangeListener;': (self) => self.ratingListener ?? null,
+        'setIsIndicator(Z)V': (self, [value]) => { self.isIndicator = !!value; },
+        'isIndicator()Z': (self) => (self.isIndicator ? 1 : 0),
         'performClick()Z': (self, _args, vm) => {
           const stars = Math.max(1, self.numStars | 0 || 5);
           const step = Number(self.stepSize) || 1;
@@ -18178,6 +18236,27 @@ function vmShowChild(self, index) {
         'filter(Ljava/lang/CharSequence;Landroid/widget/Filter$FilterListener;)V': (self, [constraint, listener], vm) =>
           runArrayFilter(self, constraint, listener, vm),
         'convertResultToString(Ljava/lang/Object;)Ljava/lang/CharSequence;': (_self, [value]) => jsString(value) ?? '',
+        'setDelayer(Landroid/widget/Filter$Delayer;)V': (self, [delayer]) => { self.delayer = delayer ?? null; },
+        'performFiltering(Ljava/lang/CharSequence;)Landroid/widget/Filter$FilterResults;': (self, [constraint], vm) => {
+          const source = Array.isArray(self.items) ? self.items
+            : Array.isArray(self.objects) ? self.objects
+              : Array.isArray(self.values) ? self.values : [];
+          const needle = (constraint === null || constraint === undefined ? '' : String(jsString(constraint))).toLowerCase();
+          const values = needle
+            ? source.filter((item) => String(jsString(item) ?? '').toLowerCase().includes(needle))
+            : source.slice();
+          const results = vm.allocateRawObject('Landroid/widget/Filter$FilterResults;');
+          results.$peer = { count: values.length, values };
+          return results;
+        },
+        'publishResults(Ljava/lang/CharSequence;Landroid/widget/Filter$FilterResults;)V': (self, [constraint, results]) => {
+          const peer = results?.$peer ?? results;
+          const values = Array.isArray(peer?.values) ? peer.values : [];
+          self.lastConstraint = jsString(constraint);
+          self.lastResults = results ?? null;
+          self.filteredItems = values;
+          self.filterVersion = (self.filterVersion | 0) + 1;
+        },
       },
     })
   );
