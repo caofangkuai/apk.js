@@ -7046,6 +7046,140 @@ assert.equal(cfg.locales, null);
   assert.equal(downloadRequest.requiresCharging, true);
   call(DMR, 'setRequiresDeviceIdle(Z)Landroid/app/DownloadManager$Request;', downloadRequest, [true]);
   assert.equal(downloadRequest.requiresDeviceIdle, true);
+
+  // SpannableString：带 span 拷贝、valueOf、removeSpan 与 subSequence 裁剪
+  const SS = 'Landroid/text/SpannableString;';
+  const copySpan = { $descriptor: 'Ltest/PlainSpan;' };
+  const noCopySpan = { $descriptor: 'Landroid/text/NoCopySpan;' };
+  const spanSource = vm.allocateRawObject(SS);
+  spanSource.$peer = {
+    text: 'hello',
+    spans: [
+      { span: copySpan, start: 0, end: 2, flags: 1 },
+      { span: noCopySpan, start: 1, end: 4, flags: 0 },
+    ],
+  };
+  const copiedSpannable = {};
+  call(SS, '<init>(Ljava/lang/CharSequence;Z)V', copiedSpannable, [spanSource, true]);
+  assert.equal(copiedSpannable.text, 'hello');
+  assert.equal(copiedSpannable.spans.length, 1);
+  assert.equal(copiedSpannable.spans[0].span, copySpan);
+  const allCopied = {};
+  call(SS, '<init>(Ljava/lang/CharSequence;Z)V', allCopied, [spanSource, false]);
+  assert.equal(allCopied.spans.length, 2);
+  const stringValue = stat(SS, 'valueOf(Ljava/lang/CharSequence;)Landroid/text/SpannableString;', ['world']);
+  assert.equal(stringValue.$peer.text, 'world');
+  assert.equal(stat(SS, 'valueOf(Ljava/lang/CharSequence;)Landroid/text/SpannableString;', [spanSource]), spanSource);
+  assert.equal(stat(SS, 'valueOf(Ljava/lang/CharSequence;)Landroid/text/SpannableString;', [null]), null);
+  call(SS, 'removeSpan(Ljava/lang/Object;)V', copiedSpannable, [copySpan]);
+  assert.equal(copiedSpannable.spans.length, 0);
+  const subsequence = call(SS, 'subSequence(II)Ljava/lang/CharSequence;', spanSource.$peer, [1, 4], vm);
+  assert.equal(subsequence.$peer.text, 'ell');
+  assert.equal(subsequence.$peer.spans.length, 2);
+  assert.equal(subsequence.$peer.spans[0].start, 0);
+  assert.equal(subsequence.$peer.spans[0].end, 1);
+  assert.equal(subsequence.$peer.spans[1].start, 0);
+  assert.equal(subsequence.$peer.spans[1].end, 3);
+
+  // HandlerThread：Looper 准备、线程 Handler 与 quit 返回值
+  const HT = 'Landroid/os/HandlerThread;';
+  const handlerThread = { name: 'worker' };
+  call(HT, 'start()V', handlerThread, [], vm);
+  assert.ok(handlerThread.looper);
+  call(HT, 'onLooperPrepared()V', handlerThread);
+  assert.equal(handlerThread.looperPrepared, true);
+  const threadHandler = call(HT, 'getThreadHandler()Landroid/os/Handler;', handlerThread, [], vm);
+  assert.equal(threadHandler.$peer.queue, vm.messageQueue);
+  assert.equal(call(HT, 'quit()Z', handlerThread), true);
+  assert.equal(handlerThread.looper, null);
+  assert.equal(call(HT, 'quitSafely()Z', handlerThread), true);
+
+  // Chronometer：format/监听器、setStarted 与彩蛋 URL
+  const CH = 'Landroid/widget/Chronometer;';
+  const clockTexts = [];
+  const chronometer = {
+    view: { setText: (text) => clockTexts.push(text), invalidate: () => {} },
+    base: Date.now() - 2000,
+  };
+  call(CH, 'setFormat(Ljava/lang/String;)V', chronometer, ['%s s']);
+  assert.equal(call(CH, 'getFormat()Ljava/lang/String;', chronometer), '%s s');
+  const tickListener = { $peer: {} };
+  call(CH, 'setOnChronometerTickListener(Landroid/widget/Chronometer$OnChronometerTickListener;)V', chronometer, [tickListener]);
+  assert.equal(call(CH, 'getOnChronometerTickListener()Landroid/widget/Chronometer$OnChronometerTickListener;', chronometer), tickListener);
+  call(CH, 'setStarted(Z)V', chronometer, [true]);
+  assert.equal(chronometer.started, true);
+  assert.equal(chronometer.running, true);
+  assert.ok(clockTexts.length >= 1);
+  call(CH, 'setStarted(Z)V', chronometer, [false]);
+  assert.equal(chronometer.running, false);
+  assert.equal(call(CH, 'isTheFinalCountDown()Z', chronometer), 1);
+  assert.equal(chronometer.finalCountDownUrl, 'https://youtu.be/9jK-NcRmVcw');
+
+  // CompoundButton：状态文案、默认状态描述与异步按钮图标
+  const CB = 'Landroid/widget/CompoundButton;';
+  const buttonView = { checked: true, invalidate: () => {} };
+  const compoundButton = {
+    view: buttonView,
+    object: { $fields: new Map([['Landroid/widget/CompoundButton;->mChecked:Z', true]]) },
+  };
+  assert.equal(call(CB, 'getButtonStateDescription()Ljava/lang/CharSequence;', compoundButton), 'On');
+  call(CB, 'setDefaultStateDescription()V', compoundButton);
+  assert.equal(buttonView.stateDescription, 'On');
+  compoundButton.object.$fields.set('Landroid/widget/CompoundButton;->mChecked:Z', false);
+  buttonView.checked = false;
+  assert.equal(call(CB, 'getButtonStateDescription()Ljava/lang/CharSequence;', compoundButton), 'Off');
+  call(CB, 'setDefaultStateDescription()V', compoundButton);
+  assert.equal(buttonView.stateDescription, 'Off');
+  const buttonResourceRunnable = call(CB, 'setButtonDrawableAsync(I)Ljava/lang/Runnable;', compoundButton, [0], vm);
+  buttonResourceRunnable.$peer.run();
+  assert.equal(buttonView.buttonDrawable, null);
+  const buttonIcon = { $peer: { drawable: 'button-icon' } };
+  const buttonIconRunnable = call(CB, 'setButtonIconAsync(Landroid/graphics/drawable/Icon;)Ljava/lang/Runnable;', compoundButton, [buttonIcon], vm);
+  buttonIconRunnable.$peer.run();
+  assert.equal(buttonView.buttonDrawable, 'button-icon');
+  assert.equal(buttonView.buttonIcon, buttonIcon);
+
+  // EdgeEffect：拉拽距离、释放/吸收、blendMode 与尺寸
+  const EE = 'Landroid/widget/EdgeEffect;';
+  const edgeEffect = { distance: 0, height: 100, width: 20, finished: true };
+  assert.equal(call(EE, 'onPullDistance(FF)F', edgeEffect, [10, 0]), 10);
+  assert.equal(call(EE, 'getDistance()F', edgeEffect), 10);
+  assert.equal(call(EE, 'isFinished()Z', edgeEffect), 0);
+  assert.equal(call(EE, 'onPullDistance(FF)F', edgeEffect, [-30, 0]), -10);
+  assert.equal(call(EE, 'getDistance()F', edgeEffect), 0);
+  assert.equal(call(EE, 'isFinished()Z', edgeEffect), 1);
+  call(EE, 'onPull(F)V', edgeEffect, [15]);
+  assert.equal(call(EE, 'getDistance()F', edgeEffect), 15);
+  call(EE, 'onRelease()V', edgeEffect);
+  assert.equal(call(EE, 'getDistance()F', edgeEffect), 0);
+  call(EE, 'onAbsorb(I)V', edgeEffect, [100]);
+  assert.equal(call(EE, 'getDistance()F', edgeEffect), 50);
+  const edgeBlendMode = { $peer: { name: 'SRC_OVER' } };
+  call(EE, 'setBlendMode(Landroid/graphics/BlendMode;)V', edgeEffect, [edgeBlendMode]);
+  assert.equal(call(EE, 'getBlendMode()Landroid/graphics/BlendMode;', edgeEffect), edgeBlendMode);
+  call(EE, 'setSize(II)V', edgeEffect, [30, 200]);
+  assert.equal(call(EE, 'getMaxHeight()I', edgeEffect), 100);
+  call(EE, 'finish()V', edgeEffect);
+  assert.equal(call(EE, 'isFinished()Z', edgeEffect), 1);
+
+  // ImageView：异步资源/URI/Icon 与 Xfermode
+  const IV = 'Landroid/widget/ImageView;';
+  const imageView = { view: { drawable: null, invalidate: () => {} } };
+  const imageResourceRunnable = call(IV, 'setImageResourceAsync(I)Ljava/lang/Runnable;', imageView, [0], vm);
+  imageResourceRunnable.$peer.run();
+  assert.equal(imageView.view.drawable, null);
+  const imageUriRunnable = call(IV, 'setImageURIAsync(Landroid/net/Uri;)Ljava/lang/Runnable;', imageView,
+    [{ $peer: { path: 'https://example.com/a.png' } }], vm);
+  imageUriRunnable.$peer.run();
+  assert.equal(imageView.view.drawable, null);
+  const imageIcon = { $peer: { drawable: 'image-icon' } };
+  const imageIconRunnable = call(IV, 'setImageIconAsync(Landroid/graphics/drawable/Icon;)Ljava/lang/Runnable;', imageView, [imageIcon], vm);
+  imageIconRunnable.$peer.run();
+  assert.equal(imageView.view.drawable, 'image-icon');
+  assert.equal(imageView.view.imageIcon, imageIcon);
+  const xfermode = { $peer: { name: 'PorterDuffXfermode' } };
+  call(IV, 'setXfermode(Landroid/graphics/Xfermode;)V', imageView, [xfermode]);
+  assert.equal(imageView.view.imageXfermode, xfermode);
 }
 
 console.log('framework state OK');

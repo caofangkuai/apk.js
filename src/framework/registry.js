@@ -647,6 +647,17 @@ function iconDrawable(icon) {
   return peer.drawable ?? null;
 }
 
+/** 从 Uri 解析宿主 Drawable：优先 Uri peer 自带 drawable，其次资源表按 uri 查找。 */
+function imageUriDrawable(vm, uri) {
+  if (uri === null || uri === undefined) return null;
+  const peer = uri.$peer ?? uri;
+  if (peer?.drawable) return drawableObject(vm, peer.drawable);
+  const path = peer?.path ?? peer?.uri ?? null;
+  if (!path) return null;
+  if (peer?.drawableId !== undefined) return drawableObject(vm, vm.resources.getDrawable(peer.drawableId >>> 0));
+  return null;
+}
+
 /** ResolveInfo 内部组件/应用信息的 peer 解析（字段可能来自 DEX $fields 或宿主流）。 */
 function resolveInfoComponentPeer(self) {
   const component = peerField(self, 'activityInfo') ?? peerField(self, 'serviceInfo') ?? peerField(self, 'providerInfo');
@@ -7713,6 +7724,18 @@ export function buildFrameworkDefinitions(vm) {
         'getLooper()Landroid/os/Looper;': (self) => self.looper,
         'quit()V': (self) => { self.looper = null; },
         'quitSafely()V': (self) => { self.looper = null; },
+        'quit()Z': (self) => { self.looper = null; return true; },
+        'quitSafely()Z': (self) => { self.looper = null; return true; },
+        'onLooperPrepared()V': (self) => { self.looperPrepared = true; },
+        'getThreadHandler()Landroid/os/Handler;': (self, _args, vm) => {
+          const handler = vm.allocateRawObject('Landroid/os/Handler;');
+          handler.$peer = {
+            vm,
+            looper: self.looper ?? null,
+            queue: self.looper?.$peer?.queue ?? null,
+          };
+          return handler;
+        },
         'getThreadId()I': () => 4242,
       },
     })
@@ -14992,24 +15015,24 @@ function vmShowChild(self, index) {
         'setFormat(Ljava/lang/String;)V': (self, [format]) => { self.format = jsString(format); self.refreshChronometer?.(); },
         'setCountDown(Z)V': (self, [value]) => { self.countDown = !!value; },
         'isCountDown()Z': (self) => (self.countDown ? 1 : 0),
-        'start()V': (self) => {
-          self.running = true;
-          const tick = () => {
-            if (!self.running) return;
-            self.refreshChronometer?.();
-            self.timer = setTimeout(tick, 1000);
-            self.timer?.unref?.();
-          };
-          self.refreshChronometer = () => {
-            const elapsed = Math.max(0, ((Date.now() - (self.base || Date.now())) / 1000) | 0);
-            const value = self.countDown ? Math.max(0, elapsed) : elapsed;
-            const text = self.format ? String(self.format).replace('%s', String(value)) : String(value);
-            self.view?.setText?.(text);
-            self.view?.invalidate?.();
-          };
-          tick();
-        },
+        'start()V': (self) => startChronometer(self),
         'stop()V': (self) => { self.running = false; if (self.timer) clearTimeout(self.timer); self.timer = null; },
+        'setStarted(Z)V': (self, [started]) => {
+          self.started = !!started;
+          if (started) startChronometer(self);
+          else {
+            self.running = false;
+            if (self.timer) clearTimeout(self.timer);
+            self.timer = null;
+          }
+        },
+        'isTheFinalCountDown()Z': (self, _args, vm) => {
+          self.finalCountDownUrl = 'https://youtu.be/9jK-NcRmVcw';
+          vm?.openExternalUrl?.(self.finalCountDownUrl);
+          return 1;
+        },
+        'getFormat()Ljava/lang/String;': (self) => self.format ?? null,
+        'getOnChronometerTickListener()Landroid/widget/Chronometer$OnChronometerTickListener;': (self) => self.tickListener ?? null,
         'setOnChronometerTickListener(Landroid/widget/Chronometer$OnChronometerTickListener;)V': (self, [listener]) => { self.tickListener = listener; },
       },
     })
@@ -15163,6 +15186,33 @@ function vmShowChild(self, index) {
           if (self.view) self.view.buttonTintBlendMode = mode ?? null;
         },
         'getButtonTintBlendMode()Landroid/graphics/BlendMode;': (self) => self.view?.buttonTintBlendMode ?? null,
+        'getButtonStateDescription()Ljava/lang/CharSequence;': (self) => {
+          const checked = self.object?.$fields?.get('Landroid/widget/CompoundButton;->mChecked:Z') ?? self.view?.checked;
+          return checked ? 'On' : 'Off';
+        },
+        'setDefaultStateDescription()V': (self) => {
+          const checked = self.object?.$fields?.get('Landroid/widget/CompoundButton;->mChecked:Z') ?? self.view?.checked;
+          if (self.view) self.view.stateDescription = checked ? 'On' : 'Off';
+        },
+        'setButtonDrawableAsync(I)Ljava/lang/Runnable;': (self, [resId], vm) => {
+          const drawable = toInt(resId) ? drawableObject(vm, vm.resources.getDrawable(toInt(resId) >>> 0)) : null;
+          return makeRunnableObject(vm, () => {
+            if (self.view) {
+              self.view.buttonDrawable = drawable;
+              self.view.invalidate?.();
+            }
+          });
+        },
+        'setButtonIconAsync(Landroid/graphics/drawable/Icon;)Ljava/lang/Runnable;': (self, [icon], vm) => {
+          const drawable = drawableObject(vm, iconDrawable(icon));
+          return makeRunnableObject(vm, () => {
+            if (self.view) {
+              self.view.buttonIcon = icon ?? null;
+              self.view.buttonDrawable = drawable;
+              self.view.invalidate?.();
+            }
+          });
+        },
       },
     })
   );
@@ -15290,6 +15340,25 @@ function vmShowChild(self, index) {
       },
     })
   );
+
+  /** 启动 Chronometer 的 1s 定时刷新，并立即刷新一次当前文本。 */
+  function startChronometer(self) {
+    self.running = true;
+    const tick = () => {
+      if (!self.running) return;
+      self.refreshChronometer?.();
+      self.timer = setTimeout(tick, 1000);
+      self.timer?.unref?.();
+    };
+    self.refreshChronometer = () => {
+      const elapsed = Math.max(0, ((Date.now() - (self.base || Date.now())) / 1000) | 0);
+      const value = self.countDown ? Math.max(0, elapsed) : elapsed;
+      const text = self.format ? String(self.format).replace('%s', String(value)) : String(value);
+      self.view?.setText?.(text);
+      self.view?.invalidate?.();
+    };
+    tick();
+  }
 
   function resetScroller(self) {
     self.scrollerFinished = true;
@@ -16021,20 +16090,48 @@ function vmShowChild(self, index) {
     nativeDef('Landroid/widget/EdgeEffect;', {
       super: 'Ljava/lang/Object;',
       ctor: class EdgeEffectPeer {
-        constructor() { this.finished = true; this.color = -1; }
+        constructor() { this.finished = true; this.color = -1; this.distance = 0; this.width = 0; this.height = 0; }
       },
       methods: {
         '<init>(Landroid/content/Context;)V': () => undefined,
         '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': () => undefined,
-        'setSize(II)V': () => undefined,
-        'finish()V': (self) => { self.finished = true; },
-        'isFinished()Z': () => 1,
+        'setSize(II)V': (self, [width, height]) => {
+          self.width = toInt(width);
+          self.height = toInt(height);
+        },
+        'finish()V': (self) => { self.finished = true; self.distance = 0; },
+        'isFinished()Z': (self) => ((Number(self.distance) || 0) > 0 ? 0 : 1),
         'draw(Landroid/graphics/Canvas;)Z': () => 0,
-        'getMaxHeight()I': () => 0,
-        'onPull(F)V': () => undefined,
-        'onPull(FF)V': () => undefined,
-        'onRelease()V': () => undefined,
-        'onAbsorb(I)V': () => undefined,
+        'getMaxHeight()I': (self) => Math.trunc((Number(self.height) || 0) * 0.5),
+        'onPull(F)V': (self, [deltaDistance]) => {
+          const max = Math.trunc((Number(self.height) || 0) * 0.5) || Infinity;
+          self.distance = Math.min(max, (Number(self.distance) || 0) + Math.abs(Number(deltaDistance) || 0));
+          self.finished = false;
+        },
+        'onPull(FF)V': (self, [deltaDistance, displacement]) => {
+          void displacement;
+          const max = Math.trunc((Number(self.height) || 0) * 0.5) || Infinity;
+          self.distance = Math.min(max, (Number(self.distance) || 0) + Math.abs(Number(deltaDistance) || 0));
+          self.finished = false;
+        },
+        'onPullDistance(FF)F': (self, [deltaDistance, displacement]) => {
+          void displacement;
+          const max = Math.trunc((Number(self.height) || 0) * 0.5) || Infinity;
+          const previous = Number(self.distance) || 0;
+          const next = Math.max(0, Math.min(max, previous + (Number(deltaDistance) || 0)));
+          self.distance = next;
+          self.finished = next <= 0;
+          return next - previous;
+        },
+        'getDistance()F': (self) => Number(self.distance) || 0,
+        'setBlendMode(Landroid/graphics/BlendMode;)V': (self, [mode]) => { self.blendMode = mode ?? null; },
+        'getBlendMode()Landroid/graphics/BlendMode;': (self) => self.blendMode ?? null,
+        'onRelease()V': (self) => { self.finished = true; self.distance = 0; },
+        'onAbsorb(I)V': (self, [velocity]) => {
+          const max = Math.trunc((Number(self.height) || 0) * 0.5) || Math.abs(Number(velocity) || 0);
+          self.distance = max;
+          self.finished = false;
+        },
         'getColor()I': (self) => self.color | 0,
         'setColor(I)V': (self, [color]) => { self.color = color | 0; },
       },
@@ -16270,6 +16367,38 @@ function vmShowChild(self, index) {
           self.view.invalidate();
         },
         'setImageIcon(Landroid/graphics/drawable/Icon;)V': () => undefined,
+        'setImageResourceAsync(I)Ljava/lang/Runnable;': (self, [resId], vm) => {
+          const drawable = toInt(resId) ? drawableObject(vm, vm.resources.getDrawable(toInt(resId) >>> 0)) : null;
+          return makeRunnableObject(vm, () => {
+            if (self.view) {
+              self.view.drawable = drawable;
+              self.view.invalidate?.();
+            }
+          });
+        },
+        'setImageURIAsync(Landroid/net/Uri;)Ljava/lang/Runnable;': (self, [uri], vm) => {
+          const drawable = imageUriDrawable(vm, uri);
+          return makeRunnableObject(vm, () => {
+            if (self.view) {
+              self.view.drawable = drawable;
+              self.view.invalidate?.();
+            }
+          });
+        },
+        'setImageIconAsync(Landroid/graphics/drawable/Icon;)Ljava/lang/Runnable;': (self, [icon], vm) => {
+          const drawable = drawableObject(vm, iconDrawable(icon));
+          return makeRunnableObject(vm, () => {
+            if (self.view) {
+              self.view.drawable = drawable;
+              self.view.imageIcon = icon ?? null;
+              self.view.invalidate?.();
+            }
+          });
+        },
+        'setXfermode(Landroid/graphics/Xfermode;)V': (self, [xfermode]) => {
+          if (self.view) self.view.imageXfermode = xfermode ?? null;
+          self.view?.invalidate?.();
+        },
         'setImageLevel(I)V': (self, [level]) => {
           if (self.view.drawable) self.view.drawable.level = toInt(level);
           self.view.invalidate();

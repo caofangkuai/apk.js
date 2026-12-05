@@ -3189,10 +3189,21 @@ JAVA_CORE_CLASSES['Landroid/text/SpannableString;'] = nativeDef('Landroid/text/S
       self.text = jsString(source);
       self.spans = [];
     },
+    '<init>(Ljava/lang/CharSequence;Z)V': (self, [source, ignoreNoCopySpan]) => {
+      self.text = jsString(source);
+      const sourcePeer = source?.$peer;
+      const spans = Array.isArray(sourcePeer?.spans) ? sourcePeer.spans : [];
+      self.spans = spans
+        .filter((entry) => !ignoreNoCopySpan || !spannableIsNoCopySpan(entry.span))
+        .map((entry) => ({ ...entry }));
+    },
     'toString()Ljava/lang/String;': (self) => self.text || '',
     'length()I': (self) => (self.text || '').length,
     'setSpan(Ljava/lang/Object;III)V': (self, [span, start, end, flags]) => {
       self.spans.push({ span, start: toInt(start), end: toInt(end), flags: toInt(flags) });
+    },
+    'removeSpan(Ljava/lang/Object;)V': (self, [span]) => {
+      self.spans = (self.spans || []).filter((entry) => entry.span !== span);
     },
     'getSpanStart(Ljava/lang/Object;)I': (self, [span]) => self.spans.find((s) => s.span === span)?.start ?? -1,
     'getSpanEnd(Ljava/lang/Object;)I': (self, [span]) => self.spans.find((s) => s.span === span)?.end ?? -1,
@@ -3200,8 +3211,40 @@ JAVA_CORE_CLASSES['Landroid/text/SpannableString;'] = nativeDef('Landroid/text/S
       const items = self.spans.map((s) => s.span);
       return vm.newArray('[Ljava/lang/Object;', items);
     },
+    'subSequence(II)Ljava/lang/CharSequence;': (self, [start, end], vm) => {
+      const text = self.text || '';
+      const from = Math.max(0, Math.min(text.length, toInt(start)));
+      const to = Math.max(from, Math.min(text.length, toInt(end)));
+      const object = vm.allocateRawObject('Landroid/text/SpannableString;');
+      object.$peer = {
+        text: text.slice(from, to),
+        spans: (self.spans || [])
+          .filter((entry) => entry.end > from && entry.start < to)
+          .map((entry) => ({
+            ...entry,
+            start: Math.max(0, entry.start - from),
+            end: Math.min(to - from, entry.end - from),
+          })),
+      };
+      return object;
+    },
+  },
+  staticMethods: {
+    'valueOf(Ljava/lang/CharSequence;)Landroid/text/SpannableString;': (_self, [source], vm) => {
+      if (source === null || source === undefined) return null;
+      if (vm.registry.classNameOf(source) === 'Landroid/text/SpannableString;') return source;
+      const object = vm.allocateRawObject('Landroid/text/SpannableString;');
+      object.$peer = { text: jsString(source), spans: [] };
+      return object;
+    },
   },
 });
+
+/** NoCopySpan 标记判断（宿主按描述符识别，避免依赖具体 span 实现）。 */
+function spannableIsNoCopySpan(span) {
+  const descriptor = span?.$descriptor || span?.$peer?.descriptor || span?.$dexClass?.descriptor || '';
+  return typeof descriptor === 'string' && descriptor.includes('NoCopySpan');
+}
 
 JAVA_CORE_CLASSES['Landroid/text/style/ForegroundColorSpan;'] = nativeDef('Landroid/text/style/ForegroundColorSpan;', {
   super: 'Ljava/lang/Object;',
