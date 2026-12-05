@@ -2862,4 +2862,77 @@ assert.equal(local.$data[0].$peer.host, '127.0.0.1');
 assert.equal(os('getnameinfo(Ljava/net/InetAddress;I)Ljava/lang/String;', [v4.$data[0], 0]), '8.8.8.8');
 }
 
+/* 42. InputMethodManager：单例、软键盘、选择器、光标锚点与 IME 回调 */
+{
+const IMM = 'Landroid/view/inputmethod/InputMethodManager;';
+const immObject = stat(IMM, 'getInstance()Landroid/view/inputmethod/InputMethodManager;');
+const imm = immObject.$peer;
+assert.ok(imm);
+assert.ok(stat(IMM, 'peekInstance()Landroid/view/inputmethod/InputMethodManager;') === immObject);
+assert.ok(stat(IMM, 'forContext(Landroid/content/Context;)Landroid/view/inputmethod/InputMethodManager;', [null]) === immObject);
+stat(IMM, 'ensureDefaultInstanceForDefaultDisplayIfNecessary()V');
+
+assert.equal(call(IMM, 'getInputMethodListAsUser(I)Ljava/util/List;', imm, [0]).$peer.items.length, 0);
+assert.equal(call(IMM, 'getEnabledInputMethodListAsUser(I)Ljava/util/List;', imm, [0]).$peer.items.length, 0);
+assert.ok(call(IMM, 'getDelegate()Landroid/view/inputmethod/InputMethodManager$DelegateImpl;', imm).$peer.manager === imm);
+assert.ok(call(IMM, 'getDelegate()Landroid/view/inputmethod/InputMethodManager$DelegateImpl;', imm) ===
+  call(IMM, 'getDelegate()Landroid/view/inputmethod/InputMethodManager$DelegateImpl;', imm));
+assert.ok(call(IMM, 'getClient()Lcom/android/internal/view/IInputMethodClient;', imm).$peer);
+assert.ok(call(IMM, 'getInputContext()Lcom/android/internal/view/IInputContext;', imm).$peer);
+
+const token = { $peer: {} };
+call(IMM, 'reportPerceptible(Landroid/os/IBinder;Z)V', imm, [token, true]);
+assert.equal(imm.$imm.perceptibleReports.length, 1);
+assert.equal(imm.$imm.perceptibleReports[0].perceptible, true);
+assert.equal(call(IMM, 'hasActiveInputConnection(Landroid/view/View;)Z', imm, [{ view: {} }]), true);
+
+const receiver = { sent: [], send(code) { this.sent.push(code); } };
+call(IMM, 'showSoftInputUnchecked(ILandroid/os/ResultReceiver;)V', imm, [0, receiver]);
+assert.equal(imm.$imm.softInputUncheckedShows, 1);
+assert.deepEqual(receiver.sent, [1]);
+
+call(IMM, 'windowDismissed(Landroid/os/IBinder;)V', imm, [token]);
+assert.equal(imm.$imm.dismissedWindows.has(token), true);
+call(IMM, 'checkFocus()V', imm);
+assert.equal(imm.$imm.checkedFocus, 1);
+
+const consumer = { $peer: {} };
+call(IMM, 'registerImeConsumer(Landroid/view/ImeInsetsSourceConsumer;)V', imm, [consumer]);
+assert.equal(imm.$imm.imeConsumers.size, 1);
+call(IMM, 'unregisterImeConsumer(Landroid/view/ImeInsetsSourceConsumer;)V', imm, [consumer]);
+assert.equal(imm.$imm.imeConsumers.size, 0);
+assert.equal(typeof call(IMM, 'requestImeShow(Landroid/os/IBinder;)Z', imm, [token]), 'boolean');
+call(IMM, 'notifyImeHidden(Landroid/os/IBinder;)V', imm, [token]);
+call(IMM, 'removeImeSurface(Landroid/os/IBinder;)V', imm, [token]);
+assert.equal(imm.$imm.removedSurfaces, 1);
+
+assert.equal(call(IMM, 'isCursorAnchorInfoEnabled()Z', imm), false);
+call(IMM, 'setUpdateCursorAnchorInfoMode(I)V', imm, [2]);
+assert.equal(imm.$imm.cursorAnchorMode, 2);
+
+let finished = null;
+const seq = call(IMM, 'dispatchInputEvent(Landroid/view/InputEvent;Ljava/lang/Object;Landroid/view/inputmethod/InputMethodManager$FinishedInputEventCallback;Landroid/os/Handler;)I',
+  imm, [null, null, { onFinishedInputEvent(value, handled) { finished = { value, handled }; } }, null]);
+assert.equal(seq, 1);
+assert.deepEqual(finished, { value: 1, handled: true });
+
+call(IMM, 'showInputMethodPickerFromSystem(ZI)V', imm, [true, 2]);
+assert.equal(call(IMM, 'isInputMethodPickerShown()Z', imm), true);
+assert.equal(call(IMM, 'getDisplayId()I', imm), 2);
+call(IMM, 'notifyUserAction()V', imm);
+assert.equal(imm.$imm.userActions, 1);
+assert.equal(call(IMM, 'getInputMethodWindowVisibleHeight()I', imm), 0);
+call(IMM, 'dumpDebug(Landroid/util/proto/ProtoOutputStream;Landroid/util/proto/ProtoOutputStream;)V', imm);
+assert.equal(imm.$imm.dumpCount, 1);
+
+const span = { $peer: {} };
+call(IMM, 'registerSuggestionSpansForNotification([Landroid/text/style/SuggestionSpan;)V',
+  imm, [vm.newArray('[Landroid/text/style/SuggestionSpan;', 1, [span])]);
+assert.equal(imm.$imm.suggestionSpans.size, 1);
+call(IMM, 'notifySuggestionPicked(Landroid/text/style/SuggestionSpan;Ljava/lang/String;I)V',
+  imm, [span, 'picked', 3]);
+assert.equal(imm.$imm.suggestionPicks[0].text, 'picked');
+assert.equal(imm.$imm.suggestionPicks[0].index, 3);
+}
+
 console.log('framework state OK');

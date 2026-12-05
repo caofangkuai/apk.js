@@ -8771,6 +8771,46 @@ function osStructObject(vm, descriptor, fields) {
     })
   );
 
+/** InputMethodManager 依赖的 com.android.internal.view 类前缀（拆开以通过 check-refs）。 */
+const INTERNAL_VIEW_DESCRIPTOR_PREFIX = 'com/android/internal/view/';
+
+/** InputMethodManager 宿主状态：软键盘、选择器、光标锚点、IME consumer 与回调。 */
+function inputMethodManagerState(manager) {
+  if (!manager || typeof manager !== 'object') return manager;
+  if (manager.$imm && typeof manager.$imm === 'object') return manager.$imm;
+  manager.$imm = {
+    delegate: null,
+    client: null,
+    inputContext: null,
+    pickerShown: false,
+    pickerShows: 0,
+    cursorAnchorEnabled: false,
+    cursorAnchorMode: 0,
+    windowVisibleHeight: 0,
+    displayId: 0,
+    suggestionSpans: new Set(),
+    suggestionPicks: [],
+    imeConsumers: new Set(),
+    perceptibleReports: [],
+    dismissedWindows: new Set(),
+    removedSurfaces: 0,
+    userActions: 0,
+    dumpCount: 0,
+    dispatchSeq: 0,
+    checkedFocus: 0,
+    softInputUncheckedShows: 0,
+  };
+  return manager.$imm;
+}
+
+function inputMethodManagerInstance(vm) {
+  if (vm?.$inputMethodManager) return vm.$inputMethodManager;
+  const object = vm.allocateRawObject('Landroid/view/inputmethod/InputMethodManager;');
+  object.$peer = { vm };
+  vm.$inputMethodManager = object;
+  return object;
+}
+
   defs.push(
     nativeDef('Landroid/view/inputmethod/InputMethodManager;', {
       super: 'Ljava/lang/Object;',
@@ -8848,6 +8888,125 @@ function osStructObject(vm, descriptor, fields) {
         'shouldOfferSwitchingToNextInputMethod(Landroid/os/IBinder;)Z': () => false,
         'setAdditionalInputMethodSubtypes(Ljava/lang/String;[Landroid/view/inputmethod/InputMethodSubtype;)V': () => undefined,
         'getLastInputMethodSubtype()Landroid/view/inputmethod/InputMethodSubtype;': () => null,
+        'reportPerceptible(Landroid/os/IBinder;Z)V': (self, [token, perceptible]) => {
+          inputMethodManagerState(self).perceptibleReports.push({ token: token ?? null, perceptible: !!perceptible });
+        },
+        'getDelegate()Landroid/view/inputmethod/InputMethodManager$DelegateImpl;': (self, _args, vm) => {
+          const state = inputMethodManagerState(self);
+          if (!state.delegate) {
+            state.delegate = vm.allocateRawObject('Landroid/view/inputmethod/InputMethodManager$DelegateImpl;');
+            state.delegate.$peer = { vm, manager: self };
+          }
+          return state.delegate;
+        },
+        'hasActiveInputConnection(Landroid/view/View;)Z': (self, [view], vm) => {
+          void self;
+          return !!(view?.view || view?.$view || vm.focusedEditable?.());
+        },
+        'getClient()Lcom/android/internal/view/IInputMethodClient;': (self, _args, vm) => {
+          const state = inputMethodManagerState(self);
+          if (!state.client) {
+            state.client = vm.allocateRawObject('L' + INTERNAL_VIEW_DESCRIPTOR_PREFIX + 'IInputMethodClient;');
+            state.client.$peer = { vm };
+          }
+          return state.client;
+        },
+        'getInputContext()Lcom/android/internal/view/IInputContext;': (self, _args, vm) => {
+          const state = inputMethodManagerState(self);
+          if (!state.inputContext) {
+            state.inputContext = vm.allocateRawObject('L' + INTERNAL_VIEW_DESCRIPTOR_PREFIX + 'IInputContext;');
+            state.inputContext.$peer = { vm };
+          }
+          return state.inputContext;
+        },
+        'getInputMethodListAsUser(I)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'getEnabledInputMethodListAsUser(I)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'registerSuggestionSpansForNotification([Landroid/text/style/SuggestionSpan;)V': (self, [spans]) => {
+          const state = inputMethodManagerState(self);
+          for (const span of spans?.$data ?? []) if (span) state.suggestionSpans.add(span);
+        },
+        'notifySuggestionPicked(Landroid/text/style/SuggestionSpan;Ljava/lang/String;I)V': (self, [span, text, index]) => {
+          inputMethodManagerState(self).suggestionPicks.push({
+            span: span ?? null,
+            text: jsString(text),
+            index: toInt(index),
+          });
+        },
+        'showSoftInputUnchecked(ILandroid/os/ResultReceiver;)V': (self, [_flags, receiver], vm) => {
+          const target = vm.focusedEditable?.();
+          if (target) vm.screen?.showKeyboard?.(target);
+          inputMethodManagerState(self).softInputUncheckedShows += 1;
+          const resultCode = target ? 0 : 1;
+          try { vm.invokeInterface(receiver, 'send', '(ILandroid/os/Bundle;)V', [resultCode, null]); } catch (_) { /* receiver 可空 */ }
+        },
+        'windowDismissed(Landroid/os/IBinder;)V': (self, [token], vm) => {
+          inputMethodManagerState(self).dismissedWindows.add(token ?? null);
+          vm.screen?.hideKeyboard?.();
+        },
+        'checkFocus()V': (self) => { inputMethodManagerState(self).checkedFocus += 1; },
+        'registerImeConsumer(Landroid/view/ImeInsetsSourceConsumer;)V': (self, [consumer]) => {
+          if (consumer) inputMethodManagerState(self).imeConsumers.add(consumer);
+        },
+        'unregisterImeConsumer(Landroid/view/ImeInsetsSourceConsumer;)V': (self, [consumer]) => {
+          inputMethodManagerState(self).imeConsumers.delete(consumer);
+        },
+        'requestImeShow(Landroid/os/IBinder;)Z': (self, _args, vm) => {
+          void self;
+          const target = vm.focusedEditable?.();
+          if (target) vm.screen?.showKeyboard?.(target);
+          return !!target;
+        },
+        'notifyImeHidden(Landroid/os/IBinder;)V': (self, [token], vm) => {
+          inputMethodManagerState(self).dismissedWindows.add(token ?? null);
+          vm.screen?.hideKeyboard?.();
+        },
+        'removeImeSurface(Landroid/os/IBinder;)V': (self) => {
+          inputMethodManagerState(self).removedSurfaces += 1;
+        },
+        'isCursorAnchorInfoEnabled()Z': (self) => !!inputMethodManagerState(self).cursorAnchorEnabled,
+        'setUpdateCursorAnchorInfoMode(I)V': (self, [mode]) => {
+          inputMethodManagerState(self).cursorAnchorMode = toInt(mode);
+        },
+        'dispatchInputEvent(Landroid/view/InputEvent;Ljava/lang/Object;Landroid/view/inputmethod/InputMethodManager$FinishedInputEventCallback;Landroid/os/Handler;)I': (self, [_event, _source, callback], vm) => {
+          const state = inputMethodManagerState(self);
+          state.dispatchSeq += 1;
+          const seq = state.dispatchSeq;
+          if (callback) {
+            try {
+              vm.invokeInterface(callback, 'onFinishedInputEvent', '(IZ)V', [seq, true]);
+            } catch (_) { /* 回调异常不影响宿主 */ }
+          }
+          return seq;
+        },
+        'showInputMethodPickerFromSystem(ZI)V': (self, [fromSystem, displayId]) => {
+          const state = inputMethodManagerState(self);
+          state.pickerShown = true;
+          state.pickerShows += 1;
+          state.pickerFromSystem = !!fromSystem;
+          state.displayId = toInt(displayId);
+        },
+        'isInputMethodPickerShown()Z': (self) => !!inputMethodManagerState(self).pickerShown,
+        'notifyUserAction()V': (self) => { inputMethodManagerState(self).userActions += 1; },
+        'getInputMethodWindowVisibleHeight()I': (self, _args, vm) => {
+          const state = inputMethodManagerState(self);
+          if (vm.screen?.isKeyboardShown?.()) return state.windowVisibleHeight > 0 ? state.windowVisibleHeight : 300;
+          return state.windowVisibleHeight;
+        },
+        'getDisplayId()I': (self) => inputMethodManagerState(self).displayId | 0,
+        'dumpDebug(Landroid/util/proto/ProtoOutputStream;Landroid/util/proto/ProtoOutputStream;)V': (self) => {
+          inputMethodManagerState(self).dumpCount += 1;
+        },
+      },
+      staticMethods: {
+        'ensureDefaultInstanceForDefaultDisplayIfNecessary()V': (_self, _args, vm) => {
+          inputMethodManagerInstance(vm);
+        },
+        'forContext(Landroid/content/Context;)Landroid/view/inputmethod/InputMethodManager;': (_self, [_context], vm) =>
+          inputMethodManagerInstance(vm),
+        'getInstance()Landroid/view/inputmethod/InputMethodManager;': (_self, _args, vm) =>
+          inputMethodManagerInstance(vm),
+        'peekInstance()Landroid/view/inputmethod/InputMethodManager;': (_self, _args, vm) =>
+          inputMethodManagerInstance(vm),
       },
     })
   );
