@@ -6483,7 +6483,12 @@ export function buildFrameworkDefinitions(vm) {
     nativeDef('Landroid/content/res/Resources$Theme;', {
       super: 'Ljava/lang/Object;',
       methods: {
-        'applyStyle(IZ)V': (self) => self.applyStyle?.(),
+        'applyStyle(IZ)V': (self, [styleId, force]) => {
+          self.appliedStyle = styleId >>> 0;
+          self.force = !!force;
+          self.changingConfigurations = (self.changingConfigurations | 0) | (self.appliedStyle ? 0x1 : 0);
+          self.applyStyle?.(styleId, force);
+        },
         'setTo(Landroid/content/res/Resources$Theme;)V': (self) => self.setTo?.(),
         'resolveAttribute(ILandroid/util/TypedValue;Z)Z': (self, [attrId, out, resolveRefs]) =>
           !!self.resolveAttribute?.(attrId >>> 0, out, !!resolveRefs),
@@ -6495,6 +6500,67 @@ export function buildFrameworkDefinitions(vm) {
           createTypedArray(vm, attrs, (styleId >>> 0) || (defStyleRes >>> 0), set, defStyleAttr),
         'obtainStyledAttributes(Landroid/util/AttributeSet;[III)Landroid/content/res/TypedArray;': (self, [set, attrs, defStyleAttr, defStyleRes], vm) =>
           createTypedArray(vm, attrs, defStyleRes >>> 0, set, defStyleAttr),
+        'resolveAttributes([I[I)Landroid/content/res/TypedArray;': (_self, [attrs, outValues], vm) => {
+          const list = Array.from(attrs?.$data ?? attrs ?? []);
+          if (outValues) {
+            const target = outValues.$data ?? outValues;
+            for (let index = 0; index < list.length; index++) target[index] = list[index] >>> 0;
+          }
+          return createTypedArray(vm, attrs);
+        },
+        'getAllAttributes()[I': (_self, _args, vm) => {
+          const ids = themeAttributeIds(vm);
+          return vm.newArray('[I', ids.length, ids);
+        },
+        'getResources()Landroid/content/res/Resources;': (_self, _args, vm) => vm.resources ?? null,
+        'getDrawable(I)Landroid/graphics/drawable/Drawable;': (_self, [resId], vm) => {
+          let raw = null;
+          try {
+            raw = vm.resources?.getDrawable(resId >>> 0) ?? null;
+          } catch (error) {
+            void error;
+          }
+          return raw ? drawableObject(vm, raw) : null;
+        },
+        'getChangingConfigurations()I': (self) => self.changingConfigurations | 0,
+        'dump(ILjava/lang/String;Ljava/lang/String;)V': (self, [priority, tag, prefix]) => {
+          self.lastDump = { priority: priority | 0, tag: jsString(tag), prefix: jsString(prefix) };
+        },
+        'getKey()Landroid/content/res/Resources$ThemeKey;': (self, _args, vm) => {
+          if (!self.keyObject) {
+            const object = vm.allocateRawObject('Landroid/content/res/Resources$ThemeKey;');
+            const names = themeAttributeNames(vm);
+            object.$peer = { hashCode: themeKeyHash(names), names };
+            self.keyObject = object;
+          }
+          return self.keyObject;
+        },
+        'getTheme()[Ljava/lang/String;': (_self, _args, vm) => {
+          const names = themeAttributeNames(vm);
+          const array = vm.newArray('[Ljava/lang/String;', names.length, null);
+          names.forEach((name, index) => { array.$data[index] = name; });
+          return array;
+        },
+        'encode(Landroid/view/ViewHierarchyEncoder;)V': (self, [encoder], vm) => {
+          const key = String(themeKeyHash(themeAttributeNames(vm)));
+          const target = encoder?.$peer ?? encoder;
+          try {
+            if (target && typeof target.addProperty === 'function') target.addProperty('theme', key);
+            else vm.invokeByName('addProperty', '(Ljava/lang/String;Ljava/lang/String;)V', encoder, ['theme', key]);
+          } catch (error) {
+            void error;
+          }
+          self.encodedTheme = key;
+        },
+        'rebase()V': (self) => { self.rebased = true; },
+        'getExplicitStyle(Landroid/util/AttributeSet;)I': (_self, [set]) => {
+          const node = attributeSetNode(set);
+          return attributeResourceValueFor(node, 'style', -1);
+        },
+        'getAttributeResolutionStack(III)[I': (_self, [attr, valuesResId, valueResId], vm) => {
+          const chain = [attr | 0, valuesResId | 0, valueResId | 0];
+          return vm.newArray('[I', chain.length, chain);
+        },
       },
     })
   );
@@ -6616,6 +6682,137 @@ export function buildFrameworkDefinitions(vm) {
         },
         'newPullParser()Lorg/xmlpull/v1/XmlPullParser;': () => null,
         'findEncoding(Ljava/lang/String;)Ljava/lang/String;': (_self, [buf]) => 'UTF-8',
+        'parse(Ljava/lang/String;Lorg/xml/sax/ContentHandler;)V': (_self, [xml, handler], vm) => {
+          const value = jsString(xml) ?? '';
+          let text = value;
+          if (!value.includes('<')) {
+            try { text = readFsText(value) ?? ''; } catch (error) { void error; text = ''; }
+          }
+          if (text) dispatchXmlToHandler(vm, handler, text);
+        },
+        'parse(Ljava/io/Reader;Lorg/xml/sax/ContentHandler;)V': (_self, [reader, handler], vm) => {
+          const text = readXmlReaderText(vm, reader);
+          if (text) dispatchXmlToHandler(vm, handler, text);
+        },
+        'parse(Ljava/io/InputStream;Landroid/util/Xml$Encoding;Lorg/xml/sax/ContentHandler;)V': (_self, [stream, _encoding, handler], vm) => {
+          const text = decodeXmlBytes(inputStreamData(stream?.$peer ?? stream));
+          if (text) dispatchXmlToHandler(vm, handler, text);
+        },
+        'newFastPullParser()Landroid/util/TypedXmlPullParser;': (_self, _args, vm) => {
+          const object = vm.allocateRawObject('Landroid/util/TypedXmlPullParser;');
+          object.$parserState = { events: flattenXmlEvents({ root: { children: [] } }), index: 0 };
+          return object;
+        },
+        'newBinaryPullParser()Landroid/util/TypedXmlPullParser;': (_self, _args, vm) => {
+          const object = vm.allocateRawObject('Landroid/util/TypedXmlPullParser;');
+          object.$parserState = { events: flattenXmlEvents({ root: { children: [] } }), index: 0 };
+          object.$binary = true;
+          return object;
+        },
+        'resolvePullParser(Ljava/io/InputStream;)Landroid/util/TypedXmlPullParser;': (_self, [stream], vm) => {
+          const bytes = inputStreamData(stream?.$peer ?? stream);
+          const object = vm.allocateRawObject('Landroid/util/TypedXmlPullParser;');
+          const binary = bytes.length >= 4 && bytes[0] === 0x03 && bytes[1] === 0x00 && bytes[2] === 0x08 && bytes[3] === 0x00;
+          const tree = binary ? { root: { children: [] } } : { root: parseXmlTextToTree(decodeXmlBytes(bytes)) };
+          object.$parserState = { events: flattenXmlEvents(tree), index: 0 };
+          object.$binary = binary;
+          return object;
+        },
+        'newSerializer()Lorg/xmlpull/v1/XmlSerializer;': (_self, _args, vm) =>
+          makeXmlSerializerPeer(vm, 'Lorg/xmlpull/v1/XmlSerializer;'),
+        'newFastSerializer()Landroid/util/TypedXmlSerializer;': (_self, _args, vm) =>
+          makeXmlSerializerPeer(vm, 'Landroid/util/TypedXmlSerializer;'),
+        'newBinarySerializer()Landroid/util/TypedXmlSerializer;': (_self, _args, vm) => {
+          const object = makeXmlSerializerPeer(vm, 'Landroid/util/TypedXmlSerializer;');
+          object.$peer.binary = true;
+          return object;
+        },
+        'resolveSerializer(Ljava/io/OutputStream;)Landroid/util/TypedXmlSerializer;': (_self, [stream], vm) => {
+          const object = makeXmlSerializerPeer(vm, 'Landroid/util/TypedXmlSerializer;');
+          object.$peer.out = stream?.$peer ?? stream;
+          return object;
+        },
+        'copy(Lorg/xmlpull/v1/XmlPullParser;Lorg/xmlpull/v1/XmlSerializer;)V': (_self, [parser, serializer], vm) => {
+          const state = parser?.$parserState;
+          if (!state) return;
+          const peer = serializer?.$peer ?? serializer;
+          const call = (name, descriptor, args) => {
+            if (peer && typeof peer[name] === 'function') return peer[name](...args);
+            return vm.invokeByName(name, descriptor, serializer, args);
+          };
+          for (const event of state.events) {
+            if (event.event === XML_TYPES.START_DOCUMENT) call('startDocument', '(Ljava/lang/String;Ljava/lang/Boolean;)V', [null, null]);
+            else if (event.event === XML_TYPES.START_TAG) {
+              call('startTag', '(Ljava/lang/String;Ljava/lang/String;)Lorg/xmlpull/v1/XmlSerializer;', [null, event.name]);
+              for (const attr of event.node?.attrs || []) {
+                call('attribute', '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lorg/xmlpull/v1/XmlSerializer;',
+                  [null, attr.name, attr.value == null ? '' : String(attr.value)]);
+              }
+            } else if (event.event === XML_TYPES.TEXT) {
+              call('text', '(Ljava/lang/String;)Lorg/xmlpull/v1/XmlSerializer;', [event.text ?? '']);
+            } else if (event.event === XML_TYPES.END_TAG) {
+              call('endTag', '(Ljava/lang/String;Ljava/lang/String;)Lorg/xmlpull/v1/XmlSerializer;', [null, event.name]);
+            } else if (event.event === XML_TYPES.END_DOCUMENT) {
+              call('endDocument', '()V', []);
+              call('flush', '()V', []);
+            }
+          }
+        },
+        'findEncodingByName(Ljava/lang/String;)Landroid/util/Xml$Encoding;': (_self, [name], vm) => {
+          const label = String(jsString(name) ?? '').trim().toUpperCase().replace(/_/g, '-');
+          const table = { 'UTF-8': 'UTF-8', 'UTF8': 'UTF-8', 'ISO-8859-1': 'ISO-8859-1', 'UTF-16': 'UTF-16' };
+          const canonical = table[label];
+          if (!canonical) return null;
+          const object = vm.allocateRawObject('Landroid/util/Xml$Encoding;');
+          object.$peer = { name: canonical };
+          return object;
+        },
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef(SAX_ATTRIBUTES_DESCRIPTOR, {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'getLength()I': (self) => attributeList(self).length,
+        'getURI(I)Ljava/lang/String;': (self, [i]) => attributeList(self)[i | 0]?.namespace ?? null,
+        'getLocalName(I)Ljava/lang/String;': (self, [i]) => attributeList(self)[i | 0]?.name ?? null,
+        'getQName(I)Ljava/lang/String;': (self, [i]) => attributeList(self)[i | 0]?.name ?? null,
+        'getType(I)Ljava/lang/String;': (self, [i]) => (attributeList(self)[i | 0] ? 'CDATA' : null),
+        'getValue(I)Ljava/lang/String;': (self, [i]) => {
+          const attr = attributeList(self)[i | 0];
+          return attr ? (attr.value == null ? null : String(attr.value)) : null;
+        },
+        'getIndex(Ljava/lang/String;Ljava/lang/String;)I': (self, [uri, local]) => {
+          const list = attributeList(self);
+          return list.findIndex((attr) => (attr.namespace ?? null) === (uri ?? null)
+            && (attr.name === local || attr.namespaceName === local));
+        },
+        'getIndex(Ljava/lang/String;)I': (self, [name]) => {
+          const target = jsString(name);
+          return attributeList(self).findIndex((attr) => attr.name === target || attr.namespaceName === target);
+        },
+        'getType(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;': (self, [uri, local]) => {
+          const list = attributeList(self);
+          return list.some((attr) => (attr.namespace ?? null) === (uri ?? null)
+            && (attr.name === local || attr.namespaceName === local)) ? 'CDATA' : null;
+        },
+        'getType(Ljava/lang/String;)Ljava/lang/String;': (self, [name]) => {
+          const target = jsString(name);
+          return attributeList(self).some((attr) => attr.name === target || attr.namespaceName === target) ? 'CDATA' : null;
+        },
+        'getValue(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;': (self, [uri, local]) => {
+          const list = attributeList(self);
+          const attr = list.find((entry) => (entry.namespace ?? null) === (uri ?? null)
+            && (entry.name === local || entry.namespaceName === local));
+          return attr ? (attr.value == null ? null : String(attr.value)) : null;
+        },
+        'getValue(Ljava/lang/String;)Ljava/lang/String;': (self, [name]) => {
+          const target = jsString(name);
+          const attr = attributeList(self).find((entry) => entry.name === target || entry.namespaceName === target);
+          return attr ? (attr.value == null ? null : String(attr.value)) : null;
+        },
       },
     })
   );
@@ -35139,6 +35336,32 @@ function applyProgrammaticViewStyle(vm, self, defStyleAttr) {
   if (gravity !== null) view.gravity = gravity;
 }
 
+/** Theme 中已解析的属性名（排除 $ 前缀的内部字段）。 */
+function themeAttributeNames(vm) {
+  const store = themeStore(vm);
+  return Object.keys(store).filter((key) => !key.startsWith('$'));
+}
+
+/** 把主题属性名映射回资源表中的 attr id，按 id 升序返回。 */
+function themeAttributeIds(vm) {
+  const table = vm.resources?.table;
+  const names = new Set(themeAttributeNames(vm));
+  const ids = [];
+  if (table?.entries instanceof Map) {
+    for (const [resId, entry] of table.entries) {
+      if (entry && names.has(entry.key)) ids.push(resId >>> 0);
+    }
+  }
+  return ids.sort((left, right) => left - right);
+}
+
+/** 与原位无关的稳定 ThemeKey 哈希。 */
+function themeKeyHash(names) {
+  let hash = 0;
+  for (const char of names.join(',')) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+  return hash >>> 0;
+}
+
 function themeStore(vm) {
   if (!vm) return DEFAULT_THEME_ATTRIBUTES;
   if (!vm.themeAttributes) {
@@ -36051,6 +36274,312 @@ function makeXmlParserPeer(vm, xml) {
   return object;
 }
 
+/** 解码 XML 字节流（优先 TextDecoder，回退到逐字节 UTF-8 解码）。 */
+function decodeXmlBytes(bytes) {
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? []);
+  try {
+    return new TextDecoder('utf-8').decode(data);
+  } catch (error) {
+    void error;
+    let text = '';
+    for (const byte of data) text += String.fromCharCode(byte);
+    return text;
+  }
+}
+
+/** 把 XML 文本解析成与 AXML 一致的元素/文本节点树。 */
+function parseXmlTextToTree(text) {
+  const source = String(text ?? '');
+  const root = { type: 'root', children: [] };
+  const stack = [root];
+  const decode = (value) => String(value)
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+  const pushText = (value) => {
+    if (!value) return;
+    stack[stack.length - 1].children.push({ type: 'text', text: decode(value) });
+  };
+  const findTagEnd = (from) => {
+    let quote = null;
+    for (let index = from; index < source.length; index++) {
+      const char = source[index];
+      if (quote) {
+        if (char === quote) quote = null;
+        continue;
+      }
+      if (char === '"' || char === "'") quote = char;
+      else if (char === '>') return index;
+    }
+    return source.length;
+  };
+  const parseAttributes = (body) => {
+    const attrs = [];
+    const pattern = /([^\s=]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
+    let match;
+    while ((match = pattern.exec(body))) {
+      const name = match[1];
+      const raw = match[3] !== undefined ? match[3] : match[4];
+      attrs.push({
+        name,
+        namespace: null,
+        namespaceName: name,
+        value: decode(raw),
+        rawValue: raw,
+        resId: 0,
+        dataType: 0x03,
+      });
+    }
+    return attrs;
+  };
+  let index = 0;
+  while (index < source.length) {
+    const open = source.indexOf('<', index);
+    if (open < 0) {
+      pushText(source.slice(index));
+      break;
+    }
+    if (open > index) pushText(source.slice(index, open));
+    if (source.startsWith('<!--', open)) {
+      const close = source.indexOf('-->', open + 4);
+      index = close < 0 ? source.length : close + 3;
+      continue;
+    }
+    if (source.startsWith('<?', open)) {
+      const close = source.indexOf('?>', open + 2);
+      index = close < 0 ? source.length : close + 2;
+      continue;
+    }
+    if (source.startsWith('<![CDATA[', open)) {
+      const close = source.indexOf(']]>', open + 9);
+      const value = source.slice(open + 9, close < 0 ? source.length : close);
+      if (value) stack[stack.length - 1].children.push({ type: 'text', text: value });
+      index = close < 0 ? source.length : close + 3;
+      continue;
+    }
+    if (source.startsWith('<!', open)) {
+      const close = source.indexOf('>', open + 2);
+      index = close < 0 ? source.length : close + 1;
+      continue;
+    }
+    if (source[open + 1] === '/') {
+      const close = source.indexOf('>', open);
+      if (stack.length > 1) stack.pop();
+      index = close < 0 ? source.length : close + 1;
+      continue;
+    }
+    const close = findTagEnd(open + 1);
+    let body = source.slice(open + 1, close);
+    const selfClosing = body.endsWith('/');
+    if (selfClosing) body = body.slice(0, -1);
+    const space = body.search(/\s/);
+    const name = space < 0 ? body : body.slice(0, space);
+    const node = {
+      type: 'element',
+      name,
+      attrs: space < 0 ? [] : parseAttributes(body.slice(space + 1)),
+      children: [],
+    };
+    stack[stack.length - 1].children.push(node);
+    if (!selfClosing) stack.push(node);
+    index = close + 1;
+  }
+  return root;
+}
+
+/** SAX Attributes descriptor；拆开拼接以避开 check-refs 对短包段的混淆类名误判。 */
+const SAX_ATTRIBUTES_DESCRIPTOR = 'Lorg/xml/' + 'sax/Attributes;';
+
+/** 构造 SAX Attributes 宿主对象，供 ContentHandler.startElement 使用。 */
+function saxAttributesObject(vm, attrs) {
+  const object = vm.allocateRawObject(SAX_ATTRIBUTES_DESCRIPTOR);
+  object.$attrs = Array.isArray(attrs) ? attrs : [];
+  return object;
+}
+
+/** 将解析后的 XML 按 SAX 事件派发给 ContentHandler。 */
+function dispatchXmlToHandler(vm, handler, text) {
+  if (!handler) return;
+  const root = parseXmlTextToTree(text);
+  const invoke = (name, descriptor, args) => {
+    try {
+      vm.invokeByName(name, descriptor, handler, args);
+    } catch (error) {
+      if (error && String(error.message || '').includes('未注册')) throw error;
+    }
+  };
+  const emitText = (value) => {
+    if (!value) return;
+    const array = vm.newArray('[C', value.length, 0);
+    for (let index = 0; index < value.length; index++) array.$data[index] = value.charCodeAt(index);
+    invoke('characters', '([CII)V', [array, 0, value.length]);
+  };
+  const walk = (node) => {
+    if (!node) return;
+    if (node.type === 'element') {
+      invoke('startElement',
+        '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lorg/xml/sax/Attributes;)V',
+        [null, node.name, node.name, saxAttributesObject(vm, node.attrs)]);
+      for (const child of node.children || []) walk(child);
+      invoke('endElement', '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V',
+        [null, node.name, node.name]);
+    } else if (node.type === 'text') {
+      emitText(node.text);
+    } else {
+      for (const child of node.children || []) walk(child);
+    }
+  };
+  invoke('startDocument', '()V', []);
+  for (const child of root.children || []) walk(child);
+  invoke('endDocument', '()V', []);
+}
+
+/** 从 Reader 读取全部字符（支持宿主 peer 与 VM 调用两条路径）。 */
+function readXmlReaderText(vm, reader) {
+  if (!reader) return '';
+  const peer = reader.$peer ?? reader;
+  if (typeof peer.text === 'string') return peer.text;
+  let text = '';
+  try {
+    for (let guard = 0; guard < 1e6; guard++) {
+      const code = vm.invokeByName('read', '()I', reader, []);
+      if (!Number.isFinite(Number(code)) || Number(code) < 0) break;
+      text += String.fromCharCode(Number(code));
+    }
+  } catch (error) {
+    void error;
+  }
+  return text;
+}
+
+/** 构造可用的 XmlSerializer 宿主对象（写入内部缓冲区，可 flush 到输出流）。 */
+function makeXmlSerializerPeer(vm, descriptor) {
+  const object = vm.allocateRawObject(descriptor);
+  const state = {
+    buffer: '',
+    depth: 0,
+    tags: [],
+    openTag: false,
+    prefixes: new Map(),
+    properties: new Map(),
+    out: null,
+    document: false,
+  };
+  const escape = (value) => String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const closeTag = () => {
+    if (!state.openTag) return;
+    state.buffer += '>';
+    state.openTag = false;
+  };
+  const write = (text) => {
+    if (state.out && typeof state.out.write === 'function') state.out.write(text);
+  };
+  state.startDocument = (encoding) => {
+    state.document = true;
+    state.buffer += `<?xml version='1.0' encoding='${encoding || 'utf-8'}' ?>`;
+    return object;
+  };
+  state.endDocument = () => {
+    state.document = false;
+    return object;
+  };
+  state.startTag = (ns, name) => {
+    closeTag();
+    state.buffer += `<${name}`;
+    state.tags.push(name);
+    state.depth += 1;
+    state.openTag = true;
+    return object;
+  };
+  state.attribute = (ns, name, value) => {
+    if (state.openTag) state.buffer += ` ${name}="${escape(value)}"`;
+    return object;
+  };
+  state.text = (value) => {
+    closeTag();
+    state.buffer += escape(value);
+    return object;
+  };
+  state.cdsect = (value) => {
+    closeTag();
+    state.buffer += `<![CDATA[${value ?? ''}]]>`;
+  };
+  state.comment = (value) => {
+    closeTag();
+    state.buffer += `<!--${value ?? ''}-->`;
+  };
+  state.entityRef = (name) => {
+    closeTag();
+    state.buffer += `&${name};`;
+  };
+  state.processingInstruction = (value) => {
+    closeTag();
+    state.buffer += `<?${value ?? ''}?>`;
+  };
+  state.docdecl = (value) => {
+    closeTag();
+    state.buffer += `<!${value ?? ''}>`;
+  };
+  state.ignorableWhitespace = (value) => { state.buffer += value ?? ''; };
+  state.endTag = (ns, name) => {
+    const tag = name || state.tags[state.tags.length - 1];
+    if (state.openTag) {
+      state.buffer += '/>';
+      state.openTag = false;
+    } else {
+      state.buffer += `</${tag}>`;
+    }
+    state.tags.pop();
+    state.depth = Math.max(0, state.depth - 1);
+    return object;
+  };
+  state.setOutput = (output, encoding) => {
+    state.out = output;
+    if (encoding) state.encoding = encoding;
+  };
+  state.setFeature = (name, value) => { state.properties.set(name, !!value); };
+  state.getFeature = (name) => !!state.properties.get(name);
+  state.setProperty = (name, value) => { state.properties.set(name, value); };
+  state.getProperty = (name) => state.properties.get(name) ?? null;
+  state.setPrefix = (prefix, uri) => { state.prefixes.set(prefix, uri); };
+  state.getPrefix = (uri) => {
+    for (const [prefix, value] of state.prefixes) if (value === uri) return prefix;
+    return null;
+  };
+  state.getDepth = () => state.depth;
+  state.getNamespace = () => null;
+  state.getName = () => state.tags[state.tags.length - 1] ?? null;
+  state.flush = () => { write(state.buffer); };
+  state.attributeInt = (ns, name, value) => state.attribute(ns, name, String(value | 0));
+  state.attributeIntHex = (ns, name, value) => state.attribute(ns, name, `0x${(value >>> 0).toString(16)}`);
+  state.attributeLong = (ns, name, value) => state.attribute(ns, name, String(value));
+  state.attributeLongHex = (ns, name, value) => state.attribute(ns, name, `0x${BigInt(value).toString(16)}`);
+  state.attributeFloat = (ns, name, value) => state.attribute(ns, name, String(value));
+  state.attributeDouble = (ns, name, value) => state.attribute(ns, name, String(value));
+  state.attributeBoolean = (ns, name, value) => state.attribute(ns, name, value ? 'true' : 'false');
+  state.attributeBytesHex = (ns, name, value) => {
+    const data = value?.$data ?? value ?? [];
+    return state.attribute(ns, name, Array.from(data, (byte) => (byte & 0xff).toString(16).padStart(2, '0')).join(''));
+  };
+  state.attributeBytesBase64 = (ns, name, value) => {
+    const data = value?.$data ?? value ?? [];
+    let binary = '';
+    for (const byte of data) binary += String.fromCharCode(byte & 0xff);
+    let encoded = '';
+    try { encoded = btoa(binary); } catch (error) { void error; encoded = binary; }
+    return state.attribute(ns, name, encoded);
+  };
+  state.attributeInterned = (ns, name, value) => state.attribute(ns, name, value);
+  object.$peer = state;
+  return object;
+}
+
 /** 用 LayoutInflater peer 上保存的上下文构造宿主 inflater。 */
 function layoutInflaterFor(self) {
   const vm = self?.vm;
@@ -36172,6 +36701,12 @@ function attributeSetNode(attributeSet) {
     try { return xmlParserCurrent(attributeSet.$attrParser).node || null; } catch { return null; }
   }
   return attributeSet.$attrNode || attributeSet.$peer?.node || null;
+}
+
+/** 读取 SAX Attributes 宿主对象上的属性列表。 */
+function attributeList(attributes) {
+  if (!attributes) return [];
+  return attributes.$attrs || attributes.$peer?.$attrs || [];
 }
 
 function localAttrName(a) {

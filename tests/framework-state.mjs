@@ -4954,4 +4954,150 @@ assert.equal(cfg.locales, null);
   assert.equal(sc('getFinalX()I'), 100);
 }
 
+/* 65. Resources$Theme 与 Xml：主题属性、SAX 派发与序列化 */
+{
+  const THEME = 'Landroid/content/res/Resources$Theme;';
+  const theme = {};
+  const tc = (key, args = []) => call(THEME, key, theme, args);
+  const themeNames = tc('getTheme()[Ljava/lang/String;');
+  assert.ok(themeNames.$data.includes('windowActionBar'));
+  const attrs = intArray([0x01010001, 0x01010002]);
+  const outAttrs = intArray([0, 0]);
+  const resolved = tc('resolveAttributes([I[I)Landroid/content/res/TypedArray;', [attrs, outAttrs]);
+  assert.ok(resolved);
+  assert.deepEqual(Array.from(outAttrs.$data), [0x01010001, 0x01010002]);
+
+  const previousResources = vm.resources;
+  vm.resources = {
+    table: {
+      entries: new Map([
+        [0x01010001, { key: 'windowActionBar' }],
+        [0x01010002, { key: 'windowNoTitle' }],
+        [0x01010003, { key: 'notInTheme' }],
+      ]),
+    },
+    getDrawable: () => null,
+  };
+  assert.deepEqual(Array.from(tc('getAllAttributes()[I').$data), [0x01010001, 0x01010002]);
+  assert.equal(tc('getResources()Landroid/content/res/Resources;'), vm.resources);
+  assert.equal(tc('getDrawable(I)Landroid/graphics/drawable/Drawable;', [0x7f020001]), null);
+  const key1 = tc('getKey()Landroid/content/res/Resources$ThemeKey;');
+  const key2 = tc('getKey()Landroid/content/res/Resources$ThemeKey;');
+  assert.equal(key1, key2);
+  assert.ok(key1.$peer.hashCode > 0);
+  vm.resources = previousResources;
+
+  theme.changingConfigurations = 4;
+  assert.equal(tc('getChangingConfigurations()I'), 4);
+  tc('applyStyle(IZ)V', [0x7f010001, true]);
+  assert.equal(theme.appliedStyle, 0x7f010001);
+  assert.equal(tc('getChangingConfigurations()I'), 5);
+  tc('dump(ILjava/lang/String;Ljava/lang/String;)V', [3, 'Theme', '  ']);
+  assert.deepEqual(theme.lastDump, { priority: 3, tag: 'Theme', prefix: '  ' });
+  tc('rebase()V');
+  assert.equal(theme.rebased, true);
+  const encoded = [];
+  tc('encode(Landroid/view/ViewHierarchyEncoder;)V', [{ addProperty: (name, value) => encoded.push([name, value]) }]);
+  assert.equal(encoded.length, 1);
+  assert.equal(encoded[0][0], 'theme');
+  assert.equal(theme.encodedTheme, encoded[0][1]);
+  const explicit = tc('getExplicitStyle(Landroid/util/AttributeSet;)I', [{
+    $attrNode: { attrs: [{ name: 'style', dataType: 0x01, data: 0x7f0b0001, value: '@style/AppTheme' }] },
+  }]);
+  assert.equal(explicit, 0x7f0b0001);
+  assert.deepEqual(Array.from(tc('getAttributeResolutionStack(III)[I', [0x01010001, 0x7f0b0001, 0x7f0b0002]).$data),
+    [0x01010001, 0x7f0b0001, 0x7f0b0002]);
+
+  // Xml：SAX 派发与序列化
+  const XML = 'Landroid/util/Xml;';
+  const xmlStat = (key, args = []) => stat(XML, key, args);
+  const events = [];
+  vm.registry.registerNative(new NativeClassDef('Ltest/SaxHandler;', {
+    super: 'Ljava/lang/Object;',
+    methods: {
+      'startDocument()V': () => { events.push('startDocument'); },
+      'endDocument()V': () => { events.push('endDocument'); },
+      'startElement(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lorg/xml/sax/Attributes;)V': (_self, [uri, local, qname, attributes]) => {
+        events.push(['start', local, qname, attributes.$attrs.length]);
+      },
+      'endElement(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V': (_self, [uri, local]) => {
+        events.push(['end', local]);
+      },
+      'characters([CII)V': (_self, [chars, start, length]) => {
+        let text = '';
+        for (let index = 0; index < length; index++) text += String.fromCharCode(chars.$data[start + index]);
+        events.push(['text', text]);
+      },
+    },
+  }));
+  const handler = vm.allocateRawObject('Ltest/SaxHandler;');
+  xmlStat('parse(Ljava/lang/String;Lorg/xml/sax/ContentHandler;)V',
+    ['<root a="1"><child>hi</child></root>', handler]);
+  assert.deepEqual(events, [
+    'startDocument',
+    ['start', 'root', 'root', 1],
+    ['start', 'child', 'child', 0],
+    ['text', 'hi'],
+    ['end', 'child'],
+    ['end', 'root'],
+    'endDocument',
+  ]);
+
+  const serializer = xmlStat('newSerializer()Lorg/xmlpull/v1/XmlSerializer;');
+  serializer.$peer.startDocument('UTF-8');
+  serializer.$peer.startTag(null, 'root');
+  serializer.$peer.attribute(null, 'n', '1');
+  serializer.$peer.text('hi');
+  serializer.$peer.endTag(null, 'root');
+  serializer.$peer.endDocument();
+  assert.equal(serializer.$peer.buffer, "<?xml version='1.0' encoding='UTF-8' ?><root n=\"1\">hi</root>");
+  const typed = xmlStat('newFastSerializer()Landroid/util/TypedXmlSerializer;');
+  typed.$peer.startDocument('utf-8');
+  typed.$peer.startTag(null, 'node');
+  typed.$peer.attributeInt(null, 'count', 7);
+  typed.$peer.attributeBoolean(null, 'on', true);
+  typed.$peer.endTag(null, 'node');
+  assert.equal(typed.$peer.buffer, "<?xml version='1.0' encoding='utf-8' ?><node count=\"7\" on=\"true\"/>");
+  assert.equal(xmlStat('newBinarySerializer()Landroid/util/TypedXmlSerializer;').$peer.binary, true);
+  const chunks = [];
+  const streamSerializer = xmlStat('resolveSerializer(Ljava/io/OutputStream;)Landroid/util/TypedXmlSerializer;',
+    [{ $peer: { write: (text) => chunks.push(text) } }]);
+  streamSerializer.$peer.startDocument('utf-8');
+  streamSerializer.$peer.startTag(null, 'a');
+  streamSerializer.$peer.endTag(null, 'a');
+  streamSerializer.$peer.flush();
+  assert.equal(chunks.join(''), streamSerializer.$peer.buffer);
+
+  const emptyParser = xmlStat('newFastPullParser()Landroid/util/TypedXmlPullParser;');
+  assert.equal(call('Lorg/xmlpull/v1/XmlPullParser;', 'getEventType()I', emptyParser), 0);
+  assert.equal(call('Lorg/xmlpull/v1/XmlPullParser;', 'next()I', emptyParser), 1);
+  assert.equal(xmlStat('newBinaryPullParser()Landroid/util/TypedXmlPullParser;').$binary, true);
+  const textStream = { $peer: { $streamData: new TextEncoder().encode('<a x="2"/>') } };
+  const resolvedParser = xmlStat('resolvePullParser(Ljava/io/InputStream;)Landroid/util/TypedXmlPullParser;', [textStream]);
+  assert.equal(resolvedParser.$binary, false);
+  call('Lorg/xmlpull/v1/XmlPullParser;', 'next()I', resolvedParser);
+  assert.equal(call('Lorg/xmlpull/v1/XmlPullParser;', 'getName()Ljava/lang/String;', resolvedParser), 'a');
+  const binaryStream = { $peer: { $streamData: new Uint8Array([3, 0, 8, 0, 1, 2]) } };
+  assert.equal(xmlStat('resolvePullParser(Ljava/io/InputStream;)Landroid/util/TypedXmlPullParser;', [binaryStream]).$binary, true);
+  assert.equal(xmlStat('findEncodingByName(Ljava/lang/String;)Landroid/util/Xml$Encoding;', ['utf_8']).$peer.name, 'UTF-8');
+  assert.equal(xmlStat('findEncodingByName(Ljava/lang/String;)Landroid/util/Xml$Encoding;', ['gbk']), null);
+
+  const copyParser = xmlStat('resolvePullParser(Ljava/io/InputStream;)Landroid/util/TypedXmlPullParser;', [textStream]);
+  const copySerializer = xmlStat('newSerializer()Lorg/xmlpull/v1/XmlSerializer;');
+  xmlStat('copy(Lorg/xmlpull/v1/XmlPullParser;Lorg/xmlpull/v1/XmlSerializer;)V', [copyParser, copySerializer]);
+  assert.ok(copySerializer.$peer.buffer.includes('<a x="2"/>'));
+
+  const readerEvents = [];
+  const readerHandler = vm.allocateRawObject('Ltest/SaxHandler;');
+  events.length = 0;
+  xmlStat('parse(Ljava/io/Reader;Lorg/xml/sax/ContentHandler;)V',
+    [{ $peer: { text: '<r>t</r>' } }, readerHandler]);
+  readerEvents.push(...events);
+  assert.deepEqual(readerEvents, ['startDocument', ['start', 'r', 'r', 0], ['text', 't'], ['end', 'r'], 'endDocument']);
+  events.length = 0;
+  xmlStat('parse(Ljava/io/InputStream;Landroid/util/Xml$Encoding;Lorg/xml/sax/ContentHandler;)V',
+    [{ $peer: { $streamData: new TextEncoder().encode('<r>t</r>') } }, null, readerHandler]);
+  assert.deepEqual(events, ['startDocument', ['start', 'r', 'r', 0], ['text', 't'], ['end', 'r'], 'endDocument']);
+}
+
 console.log('framework state OK');
