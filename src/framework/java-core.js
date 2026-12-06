@@ -1,5 +1,4 @@
 import { NativeClassDef } from '../runtime/class-registry.js';
-import { DBG } from '../runtime/debug.js';
 import {
   defaultValueFor,
   floatBitsToNumber,
@@ -18881,7 +18880,6 @@ function sqliteExecuteStatement(db, sql, bindings, vm) {
       db.totalChanges = (Number(db.totalChanges) || 0) + 1;
     }
     db.changes = result.changes;
-    if (DBG.exc) console.error('SQL-INSERT', text.slice(0, 120), 'changes=' + result.changes, 'rowid=' + result.lastInsertRowId);
     return result;
   }
   const update = /^\s*update\s+[`"'\[]?([A-Za-z0-9_$]+)[`"'\]]?\s+set\s+([\s\S]+?)(?:\s+where\s+([\s\S]+))?$/i.exec(text);
@@ -18998,7 +18996,6 @@ function sqliteQueryCursor(vm, db, sql, bindings = [null]) {
     const state = { index: 0 };
     const matches = sqliteWhereMatcher(whereMatch?.[1] || '', bindings, state);
     const rows = (table.rows || []).filter(matches);
-    if (DBG.exc) console.error('SQL-SELECT', tableName, 'projection=' + projection, 'where=' + (whereMatch?.[1] || ''), 'rows=' + rows.length, 'bind=' + JSON.stringify((bindings || []).slice(1)), 'ids=' + JSON.stringify((table.rows || []).map((row) => row.id)));
     if (/count\s*\(/i.test(projection)) {
       return sqliteCursorWithRows(vm, ['count(*)'], [[rows.length]]);
     }
