@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：501
-- 方法/构造函数键（静态统计）：13349
+- 注册的 native 类：502
+- 方法/构造函数键（静态统计）：13357
 
 ## Native 类清单
 
@@ -410,6 +410,7 @@
 | `Ljava/lang/Throwable;` | java-core.js |
 | `Ljava/lang/UnsupportedOperationException;` | java-core.js |
 | `Ljava/math/BigDecimal;` | java-core.js |
+| `Ljava/math/MathContext;` | java-core.js |
 | `Ljava/net/ConnectException;` | java-core.js |
 | `Ljava/net/FileNameMap;` | java-core.js |
 | `Ljava/net/HttpURLConnection;` | java-core.js |
