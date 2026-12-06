@@ -116,8 +116,46 @@ function makeMethodObject(vm, classDescriptor, method) {
     proto: method.proto,
     $target: method,
     isNative: !!method.nativeFn,
+    annotations: method.annotations || [],
     accessible: false,
   };
+  return object;
+}
+
+/** 把注解项转成运行时对象：accessor 由注解类的 decl 方法签名动态生成。 */
+export function annotationObject(vm, annotation) {
+  const descriptor = annotation.type;
+  const rc = vm.registry.resolve(descriptor);
+  if (!rc?.nativeDef) {
+    const methods = {
+      'annotationType()Ljava/lang/Class;': (_self, _args, innerVm) => innerVm.getClassObject(descriptor),
+      'toString()Ljava/lang/String;': () => `${descriptorToName(descriptor)}(${JSON.stringify(annotation.values)})`,
+      'hashCode()I': () => 0,
+      'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+        const peer = other?.$peer ?? other;
+        return peer?.annotationType === descriptor ? 1 : 0;
+      },
+    };
+    const declared = [...(rc?.dexClass?.directMethods || []), ...(rc?.dexClass?.virtualMethods || [])];
+    for (const method of declared) {
+      if (!method.proto || method.name.startsWith('<')) continue;
+      const key = `${method.name}${method.proto.descriptor}`;
+      if (methods[key]) continue;
+      methods[key] = (_self, _args, innerVm) => {
+        const value = annotation.values?.[method.name];
+        if (typeof value === 'string') {
+          const match = /^(L[^;]+;)->([^:]+):(.+)$/.exec(value);
+          if (match) {
+            return innerVm.getStaticField({ classDesc: match[1], name: match[2], type: match[3] });
+          }
+        }
+        return value === undefined ? defaultValueFor(method.proto.returnType) : value;
+      };
+    }
+    vm.registry.registerNative(nativeDef(descriptor, { super: 'Ljava/lang/Object;', methods }));
+  }
+  const object = vm.allocateRawObject(descriptor);
+  object.$peer = { annotationType: descriptor, values: annotation.values || {} };
   return object;
 }
 
@@ -639,6 +677,31 @@ export const JAVA_CORE_CLASSES = {
         const target = (self.$peer || self)?.$target;
         if (target?.accessFlags !== undefined) return target.accessFlags | 0;
         return 1;
+      },
+      'isBridge()Z': (self) => {
+        const target = (self.$peer || self)?.$target;
+        return ((target?.accessFlags || 0) & 0x40) !== 0 ? 1 : 0;
+      },
+      'getDeclaringClass()Ljava/lang/Class;': (self, _args, vm) =>
+        vm.getClassObject((self.$peer || self)?.classDesc || 'Ljava/lang/Object;'),
+      'getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;': (self, [type], vm) => {
+        const descriptor = type?.$descriptor || type?.$peer?.descriptor;
+        const found = ((self.$peer || self)?.annotations || []).find((entry) => entry.type === descriptor);
+        return found ? annotationObject(vm, found) : null;
+      },
+      'getAnnotations()[Ljava/lang/annotation/Annotation;': (self, _args, vm) => {
+        const annotations = (self.$peer || self)?.annotations || [];
+        return reflectArray(vm, 'Ljava/lang/annotation/Annotation;', '[Ljava/lang/annotation/Annotation;',
+          annotations.map((entry) => annotationObject(vm, entry)));
+      },
+      'getDeclaredAnnotations()[Ljava/lang/annotation/Annotation;': (self, _args, vm) => {
+        const annotations = (self.$peer || self)?.annotations || [];
+        return reflectArray(vm, 'Ljava/lang/annotation/Annotation;', '[Ljava/lang/annotation/Annotation;',
+          annotations.map((entry) => annotationObject(vm, entry)));
+      },
+      'isAnnotationPresent(Ljava/lang/Class;)Z': (self, [type]) => {
+        const descriptor = type?.$descriptor || type?.$peer?.descriptor;
+        return ((self.$peer || self)?.annotations || []).some((entry) => entry.type === descriptor) ? 1 : 0;
       },
       'equals(Ljava/lang/Object;)Z': (self, [other]) => {
         const a = self.$peer || self;
@@ -5297,8 +5360,318 @@ JAVA_CORE_CLASSES['Ljava/util/TimeZone;'] = nativeDef('Ljava/util/TimeZone;', {
   },
 });
 
-JAVA_CORE_CLASSES['Ljava/sql/Timestamp;'] = nativeDef('Ljava/sql/Timestamp;', {
-  super: 'Ljava/util/Date;',
+const CALENDAR_FIELDS = {
+  ERA: 0, YEAR: 1, MONTH: 2, WEEK_OF_YEAR: 3, WEEK_OF_MONTH: 4, DATE: 5, DAY_OF_MONTH: 5,
+  DAY_OF_YEAR: 6, DAY_OF_WEEK: 7, DAY_OF_WEEK_IN_MONTH: 8, AM_PM: 9, HOUR: 10,
+  HOUR_OF_DAY: 11, MINUTE: 12, SECOND: 13, MILLISECOND: 14, ZONE_OFFSET: 15, DST_OFFSET: 16,
+};
+
+function calendarPeer(self) {
+  return self?.$peer ?? self ?? {};
+}
+function calendarDate(self) {
+  return new Date(Number(calendarPeer(self).millis) || 0);
+}
+function calendarSetDate(self, date) {
+  const peer = calendarPeer(self);
+  peer.millis = Number(date.getTime()) || 0;
+}
+function makeCalendar(vm, millis) {
+  const object = vm.allocateRawObject('Ljava/util/Calendar;');
+  object.$peer = {
+    vm,
+    millis: millis === undefined ? Date.now() : Number(millis) || 0,
+    firstDayOfWeek: 1,
+    minimalDays: 4,
+    lenient: true,
+    timeZone: null,
+  };
+  return object;
+}
+function calendarDayOfYear(date) {
+  const start = new Date(date.getFullYear(), 0, 1);
+  return Math.floor((date.getTime() - start.getTime()) / 86400000) + 1;
+}
+function calendarWeekOfYear(self, date) {
+  const peer = calendarPeer(self);
+  const firstDay = Math.min(7, Math.max(1, Number(peer.firstDayOfWeek) || 1));
+  const minimal = Math.max(1, Number(peer.minimalDays) || 1);
+  const day = date.getDay() + 1;
+  const diff = (day - firstDay + 7) % 7;
+  const dayOfYear = calendarDayOfYear(date);
+  const week = Math.floor((dayOfYear - 1 - diff) / 7) + 1;
+  if (week === 0) {
+    const previous = new Date(date.getFullYear() - 1, 11, 31);
+    return calendarWeekOfYear(self, previous);
+  }
+  if (week > 52) {
+    const nextYearStart = new Date(date.getFullYear() + 1, 0, 1);
+    const nextDiff = ((nextYearStart.getDay() + 1) - firstDay + 7) % 7;
+    if (calendarDayOfYear(nextYearStart) - nextDiff >= (minimal - 1)) return 1;
+  }
+  return week;
+}
+
+JAVA_CORE_CLASSES['Ljava/util/Calendar;'] = nativeDef('Ljava/util/Calendar;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function (vm) {
+    this.vm = vm;
+    this.millis = Date.now();
+    this.firstDayOfWeek = 1;
+    this.minimalDays = 4;
+    this.lenient = true;
+    this.timeZone = null;
+  }, { vm: null, millis: 0, firstDayOfWeek: 1, minimalDays: 4, lenient: true, timeZone: null }),
+  methods: {
+    'getTimeInMillis()J': (self) => BigInt(Math.trunc(Number(calendarPeer(self).millis) || 0)),
+    'setTimeInMillis(J)V': (self, [millis]) => {
+      calendarPeer(self).millis = Number(toLong(millis)) || 0;
+    },
+    'getTime()Ljava/util/Date;': (self, _args, vm) =>
+      vm.instantiate('Ljava/util/Date;', [BigInt(Math.trunc(Number(calendarPeer(self).millis) || 0))]),
+    'setTime(Ljava/util/Date;)V': (self, [date]) => {
+      const peer = date?.$peer ?? date;
+      calendarPeer(self).millis = Number(peer?.time ?? peer?.millis ?? 0) || 0;
+    },
+    'get(I)I': (self, [field]) => {
+      const key = toInt(field);
+      const date = calendarDate(self);
+      switch (key) {
+        case CALENDAR_FIELDS.ERA: return date.getFullYear() > 0 ? 1 : 0;
+        case CALENDAR_FIELDS.YEAR: return date.getFullYear();
+        case CALENDAR_FIELDS.MONTH: return date.getMonth();
+        case CALENDAR_FIELDS.WEEK_OF_YEAR: return calendarWeekOfYear(self, date);
+        case CALENDAR_FIELDS.WEEK_OF_MONTH: return Math.floor((date.getDate() - 1 + new Date(date.getFullYear(), date.getMonth(), 1).getDay()) / 7) + 1;
+        case CALENDAR_FIELDS.DATE: return date.getDate();
+        case CALENDAR_FIELDS.DAY_OF_YEAR: return calendarDayOfYear(date);
+        case CALENDAR_FIELDS.DAY_OF_WEEK: return date.getDay() + 1;
+        case CALENDAR_FIELDS.DAY_OF_WEEK_IN_MONTH: return Math.floor((date.getDate() - 1) / 7) + 1;
+        case CALENDAR_FIELDS.AM_PM: return date.getHours() < 12 ? 0 : 1;
+        case CALENDAR_FIELDS.HOUR: return date.getHours() % 12;
+        case CALENDAR_FIELDS.HOUR_OF_DAY: return date.getHours();
+        case CALENDAR_FIELDS.MINUTE: return date.getMinutes();
+        case CALENDAR_FIELDS.SECOND: return date.getSeconds();
+        case CALENDAR_FIELDS.MILLISECOND: return date.getMilliseconds();
+        case CALENDAR_FIELDS.ZONE_OFFSET: return -date.getTimezoneOffset() * 60000;
+        case CALENDAR_FIELDS.DST_OFFSET: return 0;
+        default: return 0;
+      }
+    },
+    'set(II)V': (self, [field, value]) => {
+      const key = toInt(field);
+      const date = calendarDate(self);
+      const number = toInt(value);
+      switch (key) {
+        case CALENDAR_FIELDS.YEAR: date.setFullYear(number); break;
+        case CALENDAR_FIELDS.MONTH: date.setMonth(number); break;
+        case CALENDAR_FIELDS.DATE: date.setDate(number); break;
+        case CALENDAR_FIELDS.HOUR_OF_DAY: date.setHours(number); break;
+        case CALENDAR_FIELDS.HOUR: date.setHours((date.getHours() >= 12 ? 12 : 0) + number); break;
+        case CALENDAR_FIELDS.AM_PM: {
+          const hour = date.getHours() % 12;
+          date.setHours(number === 1 ? hour + 12 : hour);
+          break;
+        }
+        case CALENDAR_FIELDS.MINUTE: date.setMinutes(number); break;
+        case CALENDAR_FIELDS.SECOND: date.setSeconds(number); break;
+        case CALENDAR_FIELDS.MILLISECOND: date.setMilliseconds(number); break;
+        case CALENDAR_FIELDS.DAY_OF_WEEK: {
+          const current = date.getDay() + 1;
+          date.setDate(date.getDate() + ((number - current + 7) % 7));
+          break;
+        }
+        case CALENDAR_FIELDS.DAY_OF_YEAR: {
+          const first = new Date(date.getFullYear(), 0, 1);
+          const time = first.getTime() + (number - 1) * 86400000;
+          date.setTime(time);
+          break;
+        }
+        case CALENDAR_FIELDS.ZONE_OFFSET:
+        case CALENDAR_FIELDS.DST_OFFSET:
+          return;
+        default: return;
+      }
+      calendarSetDate(self, date);
+    },
+    'set(III)V': (self, [year, month, day]) => {
+      const date = calendarDate(self);
+      date.setFullYear(toInt(year), toInt(month), toInt(day));
+      calendarSetDate(self, date);
+    },
+    'set(IIIII)V': (self, [year, month, day, hour, minute]) => {
+      const date = calendarDate(self);
+      date.setFullYear(toInt(year), toInt(month), toInt(day));
+      date.setHours(toInt(hour), toInt(minute), 0, 0);
+      calendarSetDate(self, date);
+    },
+    'set(IIIIII)V': (self, [year, month, day, hour, minute, second]) => {
+      const date = calendarDate(self);
+      date.setFullYear(toInt(year), toInt(month), toInt(day));
+      date.setHours(toInt(hour), toInt(minute), toInt(second), 0);
+      calendarSetDate(self, date);
+    },
+    'add(II)V': (self, [field, amount]) => {
+      const key = toInt(field);
+      const date = calendarDate(self);
+      const delta = toInt(amount);
+      switch (key) {
+        case CALENDAR_FIELDS.YEAR: date.setFullYear(date.getFullYear() + delta); break;
+        case CALENDAR_FIELDS.MONTH: date.setMonth(date.getMonth() + delta); break;
+        case CALENDAR_FIELDS.DATE:
+        case CALENDAR_FIELDS.DAY_OF_MONTH:
+        case CALENDAR_FIELDS.DAY_OF_YEAR: date.setDate(date.getDate() + delta); break;
+        case CALENDAR_FIELDS.DAY_OF_WEEK: date.setDate(date.getDate() + delta); break;
+        case CALENDAR_FIELDS.WEEK_OF_YEAR:
+        case CALENDAR_FIELDS.WEEK_OF_MONTH: date.setDate(date.getDate() + delta * 7); break;
+        case CALENDAR_FIELDS.HOUR:
+        case CALENDAR_FIELDS.HOUR_OF_DAY: date.setHours(date.getHours() + delta); break;
+        case CALENDAR_FIELDS.MINUTE: date.setMinutes(date.getMinutes() + delta); break;
+        case CALENDAR_FIELDS.SECOND: date.setSeconds(date.getSeconds() + delta); break;
+        case CALENDAR_FIELDS.MILLISECOND: date.setMilliseconds(date.getMilliseconds() + delta); break;
+        case CALENDAR_FIELDS.AM_PM: date.setHours(date.getHours() + delta * 12); break;
+        default: return;
+      }
+      calendarSetDate(self, date);
+    },
+    'roll(II)V': (self, [field, amount]) => {
+      const peer = calendarPeer(self);
+      const key = toInt(field);
+      const max = defOfCalendarMethods.get('getActualMaximum(I)I')(self, [key], peer.vm);
+      const current = defOfCalendarMethods.get('get(I)I')(self, [key]);
+      let next = current + toInt(amount);
+      if (next > max) next = ((next - 1) % max) + 1;
+      defOfCalendarMethods.get('set(II)V')(self, [key, next]);
+    },
+    'clear()V': (self) => {
+      const peer = calendarPeer(self);
+      peer.millis = 0;
+    },
+    'clear(I)V': (self, [field]) => {
+      defOfCalendarMethods.get('set(II)V')(self, [toInt(field), 0]);
+    },
+    'getTimeZone()Ljava/util/TimeZone;': (self, _args, vm) => {
+      const peer = calendarPeer(self);
+      if (!peer.timeZone) peer.timeZone = vm.instantiate('Ljava/util/TimeZone;', []);
+      return peer.timeZone;
+    },
+    'setTimeZone(Ljava/util/TimeZone;)V': (self, [zone]) => {
+      calendarPeer(self).timeZone = zone ?? null;
+    },
+    'getFirstDayOfWeek()I': (self) => Math.min(7, Math.max(1, Number(calendarPeer(self).firstDayOfWeek) || 1)),
+    'setFirstDayOfWeek(I)V': (self, [day]) => {
+      calendarPeer(self).firstDayOfWeek = Math.min(7, Math.max(1, toInt(day)));
+    },
+    'getMinimalDaysInFirstWeek()I': (self) => Math.max(1, Number(calendarPeer(self).minimalDays) || 1),
+    'setMinimalDaysInFirstWeek(I)V': (self, [days]) => {
+      calendarPeer(self).minimalDays = Math.max(1, toInt(days));
+    },
+    'getActualMaximum(I)I': (self, [field]) => {
+      const key = toInt(field);
+      const date = calendarDate(self);
+      if (key === CALENDAR_FIELDS.DATE) return new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+      if (key === CALENDAR_FIELDS.MONTH) return 11;
+      if (key === CALENDAR_FIELDS.DAY_OF_YEAR) {
+        return (date.getFullYear() % 4 === 0 && (date.getFullYear() % 100 !== 0 || date.getFullYear() % 400 === 0)) ? 366 : 365;
+      }
+      if (key === CALENDAR_FIELDS.WEEK_OF_YEAR) return 53;
+      if (key === CALENDAR_FIELDS.WEEK_OF_MONTH) return 6;
+      if (key === CALENDAR_FIELDS.DAY_OF_WEEK) return 7;
+      if (key === CALENDAR_FIELDS.DAY_OF_WEEK_IN_MONTH) return 5;
+      if (key === CALENDAR_FIELDS.HOUR || key === CALENDAR_FIELDS.HOUR_OF_DAY) return 23;
+      if (key === CALENDAR_FIELDS.MINUTE || key === CALENDAR_FIELDS.SECOND) return 59;
+      if (key === CALENDAR_FIELDS.MILLISECOND) return 999;
+      if (key === CALENDAR_FIELDS.AM_PM) return 1;
+      return 0;
+    },
+    'getActualMinimum(I)I': (self, [field]) => {
+      const key = toInt(field);
+      if (key === CALENDAR_FIELDS.MONTH || key === CALENDAR_FIELDS.HOUR || key === CALENDAR_FIELDS.MINUTE
+        || key === CALENDAR_FIELDS.SECOND || key === CALENDAR_FIELDS.MILLISECOND || key === CALENDAR_FIELDS.AM_PM
+        || key === CALENDAR_FIELDS.ERA || key === CALENDAR_FIELDS.DAY_OF_WEEK) return 0;
+      return 1;
+    },
+    'isLenient()Z': (self) => (calendarPeer(self).lenient === false ? 0 : 1),
+    'setLenient(Z)V': (self, [value]) => { calendarPeer(self).lenient = !!value; },
+    'before(Ljava/lang/Object;)Z': (self, [other]) =>
+      (Number(calendarPeer(self).millis) || 0) < (Number(calendarPeer(other).millis) || 0) ? 1 : 0,
+    'after(Ljava/lang/Object;)Z': (self, [other]) =>
+      (Number(calendarPeer(self).millis) || 0) > (Number(calendarPeer(other).millis) || 0) ? 1 : 0,
+    'compareTo(Ljava/util/Calendar;)I': (self, [other]) => {
+      const left = Number(calendarPeer(self).millis) || 0;
+      const right = Number(calendarPeer(other).millis) || 0;
+      return left === right ? 0 : (left < right ? -1 : 1);
+    },
+    'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+      const peer = other?.$peer ?? other;
+      return peer && (Number(peer.millis) || 0) === (Number(calendarPeer(self).millis) || 0) ? 1 : 0;
+    },
+    'hashCode()I': (self) => Number(calendarPeer(self).millis) | 0,
+    'toString()Ljava/lang/String;': (self) => calendarDate(self).toString(),
+    'clone()Ljava/lang/Object;': (self, _args, vm) => {
+      const copy = makeCalendar(vm, calendarPeer(self).millis);
+      const peer = calendarPeer(self);
+      copy.$peer.firstDayOfWeek = peer.firstDayOfWeek;
+      copy.$peer.minimalDays = peer.minimalDays;
+      copy.$peer.lenient = peer.lenient;
+      copy.$peer.timeZone = peer.timeZone;
+      return copy;
+    },
+  },
+  staticMethods: {
+    'getInstance()Ljava/util/Calendar;': (_self, _args, vm) => makeCalendar(vm),
+    'getInstance(Ljava/util/TimeZone;)Ljava/util/Calendar;': (_self, [zone], vm) => {
+      const calendar = makeCalendar(vm);
+      calendar.$peer.timeZone = zone ?? null;
+      return calendar;
+    },
+    'getInstance(Ljava/util/Locale;)Ljava/util/Calendar;': (_self, _args, vm) => makeCalendar(vm),
+    'getInstance(Ljava/util/TimeZone;Ljava/util/Locale;)Ljava/util/Calendar;': (_self, [zone], vm) => {
+      const calendar = makeCalendar(vm);
+      calendar.$peer.timeZone = zone ?? null;
+      return calendar;
+    },
+  },
+  staticFields: new Map(Object.entries(CALENDAR_FIELDS).map(([name, value]) => [`${name}:I`, value])
+    .concat([['SUNDAY:I', 1], ['MONDAY:I', 2], ['TUESDAY:I', 3], ['WEDNESDAY:I', 4], ['THURSDAY:I', 5], ['FRIDAY:I', 6], ['SATURDAY:I', 7]])
+    .concat(['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER']
+      .map((name, index) => [`${name}:I`, index]))
+    .concat([['AM:I', 0], ['PM:I', 1]])),
+});
+
+const defOfCalendarMethods = JAVA_CORE_CLASSES['Ljava/util/Calendar;'].methods;
+
+JAVA_CORE_CLASSES['Ljava/util/GregorianCalendar;'] = nativeDef('Ljava/util/GregorianCalendar;', {
+  super: 'Ljava/util/Calendar;',
+  ctor: peerClass(function (vm) {
+    this.vm = vm;
+    this.millis = Date.now();
+    this.firstDayOfWeek = 1;
+    this.minimalDays = 4;
+    this.lenient = true;
+    this.timeZone = null;
+  }, { vm: null, millis: 0, firstDayOfWeek: 1, minimalDays: 4, lenient: true, timeZone: null }),
+  methods: {
+    '<init>()V': (self) => { self.millis = Date.now(); },
+    '<init>(Ljava/util/TimeZone;)V': (self, [zone]) => { self.millis = Date.now(); self.timeZone = zone ?? null; },
+    '<init>(Ljava/util/Locale;)V': (self) => { self.millis = Date.now(); },
+    '<init>(Ljava/util/TimeZone;Ljava/util/Locale;)V': (self, [zone]) => { self.millis = Date.now(); self.timeZone = zone ?? null; },
+    '<init>(III)V': (self, [year, month, day]) => {
+      self.millis = new Date(toInt(year), toInt(month), toInt(day)).getTime();
+    },
+    '<init>(IIIII)V': (self, [year, month, day, hour, minute]) => {
+      self.millis = new Date(toInt(year), toInt(month), toInt(day), toInt(hour), toInt(minute)).getTime();
+    },
+    '<init>(IIIIII)V': (self, [year, month, day, hour, minute, second]) => {
+      self.millis = new Date(toInt(year), toInt(month), toInt(day), toInt(hour), toInt(minute), toInt(second)).getTime();
+    },
+    'isLeapYear(I)Z': (_self, [year]) => {
+      const y = toInt(year);
+      return (y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0)) ? 1 : 0;
+    },
+  },
+});
+
+JAVA_CORE_CLASSES['Ljava/sql/Timestamp;'] = nativeDef('Ljava/sql/Timestamp;', {  super: 'Ljava/util/Date;',
   ctor: peerClass(function () {
     this.time = 0;
     this.nanos = 0;
@@ -16126,8 +16499,101 @@ function makeValueRange(vm, minimum, maximum, largestMinimum, smallestMaximum) {
   return object;
 }
 
-const INSTANT_METHODS = JAVA_CORE_CLASSES['Ljava/time/Instant;'].methods;
-const INSTANT_STATIC = JAVA_CORE_CLASSES['Ljava/time/Instant;'].staticMethods;
+const DAY_OF_WEEK_NAMES = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+
+function makeDayOfWeek(vm, value) {
+  const index = Math.min(7, Math.max(1, Number(value) || 1));
+  const object = vm.allocateRawObject('Ljava/time/DayOfWeek;');
+  object.$peer = { value: index, name: DAY_OF_WEEK_NAMES[index - 1] };
+  return object;
+}
+
+function dayOfWeekValue(self) {
+  const peer = self?.$peer ?? self;
+  return Math.min(7, Math.max(1, Number(peer?.value) || 1));
+}
+
+JAVA_CORE_CLASSES['Ljava/time/DayOfWeek;'] = nativeDef('Ljava/time/DayOfWeek;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Ljava/time/temporal/TemporalAccessor;', 'Ljava/time/temporal/TemporalAdjuster;'],
+  methods: {
+    'getValue()I': (self) => dayOfWeekValue(self),
+    'getLong(Ljava/time/temporal/TemporalField;)J': (self) => BigInt(dayOfWeekValue(self)),
+    'plus(J)Ljava/time/DayOfWeek;': (self, [days], vm) =>
+      makeDayOfWeek(vm, ((dayOfWeekValue(self) - 1 + Number(toLong(days))) % 7 + 7) % 7 + 1),
+    'minus(J)Ljava/time/DayOfWeek;': (self, [days], vm) =>
+      makeDayOfWeek(vm, ((dayOfWeekValue(self) - 1 - Number(toLong(days))) % 7 + 7) % 7 + 1),
+    'name()Ljava/lang/String;': (self) => DAY_OF_WEEK_NAMES[dayOfWeekValue(self) - 1],
+    'ordinal()I': (self) => dayOfWeekValue(self) - 1,
+    'toString()Ljava/lang/String;': (self) => DAY_OF_WEEK_NAMES[dayOfWeekValue(self) - 1],
+    'getDisplayName(Ljava/time/format/TextStyle;Ljava/util/Locale;)Ljava/lang/String;': (self) =>
+      DAY_OF_WEEK_NAMES[dayOfWeekValue(self) - 1],
+    'compareTo(Ljava/time/DayOfWeek;)I': (self, [other]) => dayOfWeekValue(self) - dayOfWeekValue(other),
+    'compareTo(Ljava/lang/Object;)I': (self, [other]) => dayOfWeekValue(self) - dayOfWeekValue(other),
+    'equals(Ljava/lang/Object;)Z': (self, [other]) => (dayOfWeekValue(self) === dayOfWeekValue(other) ? 1 : 0),
+    'hashCode()I': (self) => dayOfWeekValue(self),
+  },
+  staticMethods: {
+    'of(I)Ljava/time/DayOfWeek;': (_self, [value], vm) => makeDayOfWeek(vm, value),
+    'valueOf(Ljava/lang/String;)Ljava/time/DayOfWeek;': (_self, [name], vm) => {
+      const index = DAY_OF_WEEK_NAMES.indexOf(String(jsString(name)).toUpperCase());
+      if (index < 0) vm.throwException('Ljava/lang/IllegalArgumentException;', `No enum constant DayOfWeek.${jsString(name)}`);
+      return makeDayOfWeek(vm, index + 1);
+    },
+    'values()[Ljava/time/DayOfWeek;': (_self, _args, vm) => {
+      const array = vm.newArray('[Ljava/time/DayOfWeek;', 7, null);
+      for (let i = 0; i < 7; i += 1) array.$data[i] = makeDayOfWeek(vm, i + 1);
+      return array;
+    },
+  },
+  staticFields: new Map(DAY_OF_WEEK_NAMES.map((name, index) => [
+    `${name}:Ljava/time/DayOfWeek;`,
+    { lazy: (vm) => makeDayOfWeek(vm, index + 1) },
+  ])),
+});
+
+function weekFieldsFirstDay(locale) {
+  const peer = locale?.$peer ?? locale;
+  const country = String(peer?.country || '').toUpperCase();
+  const sundayStart = new Set(['US', 'CA', 'JP', 'IL', 'KR', 'BR', 'MX', 'PH', 'ZA', 'CO', 'PE', 'TW', 'HK', 'SG']);
+  return sundayStart.has(country) ? 7 : 1;
+}
+
+function makeWeekFields(vm, firstDay, minimalDays, locale = null) {
+  const object = vm.allocateRawObject('Ljava/time/temporal/WeekFields;');
+  object.$peer = { vm, firstDay, minimalDays, locale };
+  return object;
+}
+
+JAVA_CORE_CLASSES['Ljava/time/temporal/WeekFields;'] = nativeDef('Ljava/time/temporal/WeekFields;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'getFirstDayOfWeek()Ljava/time/DayOfWeek;': (self) => self.firstDay ?? makeDayOfWeek(self.vm, 1),
+    'getMinimalDaysInFirstWeek()I': (self) => Math.max(1, Number(self.minimalDays) || 1),
+    'toString()Ljava/lang/String;': (self) =>
+      `WeekFields[${DAY_OF_WEEK_NAMES[dayOfWeekValue(self.firstDay) - 1]},${Number(self.minimalDays) || 1}]`,
+    'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+      const peer = other?.$peer ?? other;
+      return peer && dayOfWeekValue(peer.firstDay) === dayOfWeekValue(self.firstDay)
+        && (Number(peer.minimalDays) || 1) === (Number(self.minimalDays) || 1) ? 1 : 0;
+    },
+    'hashCode()I': (self) => dayOfWeekValue(self.firstDay) * 31 + (Number(self.minimalDays) || 1),
+  },
+  staticMethods: {
+    'of(Ljava/util/Locale;)Ljava/time/temporal/WeekFields;': (_self, [locale], vm) => {
+      const first = weekFieldsFirstDay(locale);
+      return makeWeekFields(vm, makeDayOfWeek(vm, first), first === 7 ? 1 : 4, locale);
+    },
+    'of(Ljava/time/DayOfWeek;I)Ljava/time/temporal/WeekFields;': (_self, [day, minimalDays], vm) =>
+      makeWeekFields(vm, makeDayOfWeek(vm, dayOfWeekValue(day)), Math.max(1, toInt(minimalDays))),
+  },
+  staticFields: new Map([
+    ['ISO:Ljava/time/temporal/WeekFields;', { lazy: (vm) => makeWeekFields(vm, makeDayOfWeek(vm, 1), 4) }],
+    ['SUNDAY_START:Ljava/time/temporal/WeekFields;', { lazy: (vm) => makeWeekFields(vm, makeDayOfWeek(vm, 7), 1) }],
+  ]),
+});
+
+const INSTANT_METHODS = JAVA_CORE_CLASSES['Ljava/time/Instant;'].methods;const INSTANT_STATIC = JAVA_CORE_CLASSES['Ljava/time/Instant;'].staticMethods;
 
 function instantSecondsNanos(self) {
   if (self.epochSecond !== undefined && self.nano !== undefined) {
@@ -18181,6 +18647,9 @@ function sqliteDatabaseObject(vm, path, version) {
     statements: [],
     tables: {},
     tableSql: {},
+    changes: 0,
+    totalChanges: 0,
+    lastInsertRowId: 0,
   };
   return db;
 }
@@ -18282,6 +18751,16 @@ function sqliteProjectionColumns(vm, db, expression, tableName) {
 
 function sqliteQueryCursor(vm, db, sql) {
   const text = String(sql ?? '');
+  const scalar = /^\s*select\s+(changes|total_changes|last_insert_rowid)\s*\(\s*\)/i.exec(text);
+  if (scalar) {
+    const name = scalar[1].toLowerCase();
+    const value = name === 'changes'
+      ? (db.changes | 0)
+      : name === 'total_changes'
+        ? (db.totalChanges | 0)
+        : Number(db.lastInsertRowId ?? 0);
+    return sqliteCursorWithRows(vm, [`${name}()`], [[value]]);
+  }
   const pragma = /pragma\s+([A-Za-z_]+)\s*(?:\(\s*[`"'\[]?([A-Za-z0-9_$]+)[`"'\]]?\s*\))?/i.exec(text);
   if (pragma) {
     const name = pragma[1].toLowerCase();

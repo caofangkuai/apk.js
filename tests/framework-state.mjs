@@ -8477,6 +8477,59 @@ assert.equal(cfg.locales, null);
   assert.equal(call(CUR, 'getColumnIndexOrThrow(Ljava/lang/String;)I', pragma.$peer, ['name'], vm), 1);
   assert.equal(call(CUR, 'getColumnIndexOrThrow(Ljava/lang/String;)I', cursor.$peer, ['result'], vm), 2);
   assert.equal(call(CUR, 'getCount()I', pragma.$peer), 4);
+
+  // 第 93 轮：注解/Java 时间/Calendar 的真实语义。
+  const DOW = 'Ljava/time/DayOfWeek;';
+  const thursday = vm.getStaticField({ classDesc: DOW, name: 'THURSDAY', type: DOW });
+  assert.equal(call(DOW, 'getValue()I', thursday.$peer), 4);
+  assert.equal(call(DOW, 'plus(J)Ljava/time/DayOfWeek;', thursday.$peer, [4n]).$peer.value, 1);
+  assert.equal(stat(DOW, 'of(I)Ljava/time/DayOfWeek;', [7]).$peer.value, 7);
+
+  const WF = 'Ljava/time/temporal/WeekFields;';
+  const isoWeeks = vm.getStaticField({ classDesc: WF, name: 'ISO', type: WF });
+  assert.equal(isoWeeks.$peer.firstDay.$peer.value, 1);
+  assert.equal(call(WF, 'getMinimalDaysInFirstWeek()I', isoWeeks.$peer), 4);
+  const usLocale = vm.instantiate('Ljava/util/Locale;', ['en', 'US']);
+  const usWeeks = stat(WF, 'of(Ljava/util/Locale;)Ljava/time/temporal/WeekFields;', [usLocale]);
+  assert.equal(usWeeks.$peer.firstDay.$peer.value, 7);
+  assert.equal(call(WF, 'getFirstDayOfWeek()Ljava/time/DayOfWeek;', usWeeks.$peer).$peer.value, 7);
+
+  const CAL = 'Ljava/util/Calendar;';
+  const calendar = stat(CAL, 'getInstance()Ljava/util/Calendar;');
+  assert.ok(calendar && calendar.$peer);
+  call(CAL, 'set(IIIIII)V', calendar.$peer, [2024, 0, 15, 10, 30, 45]);
+  assert.equal(call(CAL, 'get(I)I', calendar.$peer, [1]), 2024);
+  assert.equal(call(CAL, 'get(I)I', calendar.$peer, [2]), 0);
+  assert.equal(call(CAL, 'get(I)I', calendar.$peer, [5]), 15);
+  assert.equal(call(CAL, 'get(I)I', calendar.$peer, [11]), 10);
+  assert.equal(call(CAL, 'get(I)I', calendar.$peer, [7]), 2);
+  assert.equal(call(CAL, 'getActualMaximum(I)I', calendar.$peer, [5]), 31);
+  call(CAL, 'add(II)V', calendar.$peer, [5, 20]);
+  assert.equal(call(CAL, 'get(I)I', calendar.$peer, [2]), 1);
+  assert.equal(call(CAL, 'get(I)I', calendar.$peer, [5]), 4);
+  assert.ok(call(CAL, 'getTimeZone()Ljava/util/TimeZone;', calendar.$peer, [], vm));
+  assert.equal(call(CAL, 'getFirstDayOfWeek()I', calendar.$peer), 1);
+
+  // 第 94 轮：TextView 文本色状态 / SQLite 标量查询 / 按类获取 ShortcutManager。
+  const CSL = 'Landroid/content/res/ColorStateList;';
+  const textColors = call('Landroid/widget/TextView;', 'getTextColors()Landroid/content/res/ColorStateList;', { view: { textColor: 0xff336699 } }, [], vm);
+  assert.ok(textColors && textColors.$peer);
+  assert.equal(call(CSL, 'getDefaultColor()I', textColors.$peer), 0xff336699 | 0);
+  const defaultColors = call('Landroid/widget/TextView;', 'getTextColors()Landroid/content/res/ColorStateList;', { view: {} }, [], vm);
+  assert.equal(call(CSL, 'getDefaultColor()I', defaultColors.$peer), 0xff000000 | 0);
+
+  const scalarDb = { statements: [], tables: {}, tableSql: {}, version: 0, changes: 3, totalChanges: 9, lastInsertRowId: 42 };
+  const changes = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', scalarDb, ['SELECT changes()', null], vm);
+  assert.deepEqual(changes.$peer.columns, ['changes()']);
+  assert.equal(changes.$peer.rows[0][0], 3);
+  const rowid = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', scalarDb, ['SELECT last_insert_rowid()', null], vm);
+  assert.equal(rowid.$peer.rows[0][0], 42);
+  const totalChanges = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', scalarDb, ['SELECT total_changes()', null], vm);
+  assert.equal(totalChanges.$peer.rows[0][0], 9);
+
+  const shortcutByClass = vm.getSystemServiceByClass({ $descriptor: 'Landroid/content/pm/ShortcutManager;' });
+  assert.ok(shortcutByClass);
+  assert.equal(shortcutByClass.$nativeClass, 'Landroid/content/pm/ShortcutManager;');
   }
 }
 

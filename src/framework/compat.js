@@ -547,7 +547,20 @@ const TEXT_VIEW_METHODS = {
     const color = view?.textColor;
     return typeof color === 'number' ? color >>> 0 : 0xff000000;
   },
-  'getTextColors()Landroid/content/ColorStateList;': () => null,
+  'getTextColors()Landroid/content/res/ColorStateList;': (self, _args, vm) => {
+    const view = viewOf(self);
+    if (view?.$textColorStateList) return view.$textColorStateList;
+    const color = typeof view?.textColor === 'number' ? view.textColor >>> 0 : 0xff000000;
+    if (!vm?.allocateRawObject) return { $descriptor: 'Landroid/content/res/ColorStateList;', color, states: [[]], colors: [color] };
+    const object = vm.allocateRawObject('Landroid/content/res/ColorStateList;');
+    const peer = vm.registry.getPeer(object, 'Landroid/content/res/ColorStateList;');
+    if (peer) {
+      peer.states = [[]];
+      peer.colors = [color];
+    }
+    object.color = color;
+    return object;
+  },
   'setTextAppearance(Landroid/content/Context;I)V': (self, [_context, resId]) => {
     const view = viewOf(self);
     if (view && typeof view.applyTextAppearance === 'function') view.applyTextAppearance(resId | 0);

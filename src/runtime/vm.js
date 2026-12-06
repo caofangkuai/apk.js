@@ -153,6 +153,7 @@ export class JavaVM {
       'Landroid/bluetooth/BluetoothManager;': 'bluetooth',
       'Landroid/os/storage/StorageManager;': 'storage',
       'Landroid/os/UserManager;': 'user',
+      'Landroid/content/pm/ShortcutManager;': 'shortcut',
     };
     const name = map[descriptor];
     return name ? this.getSystemService(name) : null;
@@ -190,6 +191,7 @@ export class JavaVM {
       'battery': 'Landroid/os/BatteryManager;',
       'batterymanager': 'Landroid/os/BatteryManager;',
       'usb': 'Landroid/hardware/usb/UsbManager;',
+      'shortcut': 'Landroid/content/pm/ShortcutManager;',
     };
     const descriptor = descriptorByService[key];
     if (!descriptor) {

@@ -2,7 +2,7 @@ import { JavaVM, descriptorOfValue, parseParameterDescriptors } from '../runtime
 import { floatBitsToNumber, numberToFloatBits, toInt } from '../runtime/values.js';
 import { applyCompatMethods } from './compat.js';
 import { NativeClassDef } from '../runtime/class-registry.js';
-import { JAVA_CORE_CLASSES, deviceCapabilities, hardwareIdentity, jsString, nativeDef, VIRTUAL_FS, readFsText, inputStreamData, inputStreamCursor, readInputStreamInto, sharedPreferencesFor, reloadSharedPreferencesFor } from './java-core.js';
+import { JAVA_CORE_CLASSES, deviceCapabilities, hardwareIdentity, jsString, nativeDef, VIRTUAL_FS, readFsText, inputStreamData, inputStreamCursor, readInputStreamInto, sharedPreferencesFor, reloadSharedPreferencesFor, annotationObject } from './java-core.js';
 import {
   LayoutInflater,
   buildLayoutParamsViaDex,
@@ -13560,12 +13560,36 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         return self.$target?.code ? 1 : 0;
       },
       'getDefaultValue()Ljava/lang/Object;': () => null,
-      'getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;': () => null,
-      'getDeclaredAnnotations()[Ljava/lang/annotation/Annotation;': (_self, _args, vm) =>
-        vm.newArray('[Ljava/lang/annotation/Annotation;', 0, []),
+      'getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;': (self, [type], vm) => {
+        const peer = self.$peer || self;
+        const descriptor = type?.$descriptor || type?.$peer?.descriptor;
+        const found = (peer.annotations || []).find((entry) => entry.type === descriptor);
+        return found ? annotationObject(vm, found) : null;
+      },
+      'getAnnotations()[Ljava/lang/annotation/Annotation;': (self, _args, vm) => {
+        const peer = self.$peer || self;
+        const array = vm.newArray('[Ljava/lang/annotation/Annotation;', 0, []);
+        const list = (peer.annotations || []).map((entry) => annotationObject(vm, entry));
+        array.$data.push(...list);
+        return array;
+      },
+      'getDeclaredAnnotations()[Ljava/lang/annotation/Annotation;': (self, _args, vm) => {
+        const peer = self.$peer || self;
+        const array = vm.newArray('[Ljava/lang/annotation/Annotation;', 0, []);
+        array.$data.push(...(peer.annotations || []).map((entry) => annotationObject(vm, entry)));
+        return array;
+      },
+      'isAnnotationPresent(Ljava/lang/Class;)Z': (self, [type]) => {
+        const peer = self.$peer || self;
+        const descriptor = type?.$descriptor || type?.$peer?.descriptor;
+        return (peer.annotations || []).some((entry) => entry.type === descriptor) ? 1 : 0;
+      },
       'getParameterAnnotations()[[Ljava/lang/annotation/Annotation;': (_self, _args, vm) =>
         emptyParameterAnnotations(vm),
-      'isBridge()Z': () => false,
+      'isBridge()Z': (self) => {
+        const peer = self.$peer || self;
+        return ((peer.$target?.accessFlags || 0) & 0x40) !== 0 ? 1 : 0;
+      },
       'isSynthetic()Z': () => false,
       'equals(Ljava/lang/Object;)Z': (self, [other]) =>
         !!other && other.name === self.name && other.classDesc === self.classDesc
@@ -13804,7 +13828,18 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         'getTextSize()F': (self) => self.view?.getTextSize() ?? 0,
         'getCurrentTextColor()I': (self) => self.view?.textColor ?? 0,
         'getTypeface()Landroid/graphics/Typeface;': (self) => ({ $descriptor: 'Landroid/graphics/Typeface;', family: self.view?.typeface || null, style: self.view?.textStyle | 0 }),
-        'getTextColors()Landroid/content/res/ColorStateList;': (self) => self.view?.$textColorStateList ?? null,
+        'getTextColors()Landroid/content/res/ColorStateList;': (self, _args, vm) => {
+          if (self.view?.$textColorStateList) return self.view.$textColorStateList;
+          const color = typeof self.view?.textColor === 'number' ? self.view.textColor >>> 0 : 0xff000000;
+          const object = vm.allocateRawObject('Landroid/content/res/ColorStateList;');
+          const peer = vm.registry.getPeer(object, 'Landroid/content/res/ColorStateList;');
+          if (peer) {
+            peer.states = [[]];
+            peer.colors = [color];
+          }
+          object.color = color;
+          return object;
+        },
         'getPaint()Landroid/text/TextPaint;': (self, _args, vm) => {
           if (!self.textPaint) {
             self.textPaint = vm.allocateRawObject('Landroid/text/TextPaint;');
@@ -26960,6 +26995,226 @@ function configReduceScreenLayout(longSize, widthDp, heightDp) {
   const size = width < 320 ? 1 : (width < 480 ? 2 : (width < 720 ? 3 : 4));
   return ((size | (isLong ? 0x20 : 0x10)) & 0x3f);
 }
+
+function makeIconObject(vm, fields) {
+  const object = vm.allocateRawObject('Landroid/graphics/drawable/Icon;');
+  object.$peer = { vm, type: 0, ...fields };
+  return object;
+}
+
+function makeShortcutInfoObject(vm, peer) {
+  const object = vm.allocateRawObject('Landroid/content/pm/ShortcutInfo;');
+  object.$peer = { vm, ...peer };
+  return object;
+}
+
+function shortcutState(vm) {
+  if (!vm.$shortcuts) vm.$shortcuts = { dynamic: [], pinned: [], manifest: [] };
+  return vm.$shortcuts;
+}
+
+function shortcutInfoList(vm, list) {
+  return vm.newArray('[Landroid/content/pm/ShortcutInfo;', list.length, list.slice());
+}
+
+  defs.push(
+    nativeDef('Landroid/graphics/drawable/Icon;', {
+      super: 'Ljava/lang/Object;',
+      ctor: function (vm) { this.vm = vm; },
+      methods: {
+        'getType()I': (self) => toInt(self.type),
+        'getResId()I': (self) => toInt(self.resId),
+        'getResPackage()Ljava/lang/String;': (self) => self.resPackage ?? null,
+        'getUriString()Ljava/lang/String;': (self) => self.uri ?? null,
+        'getBitmap()Landroid/graphics/Bitmap;': (self) => self.bitmap ?? null,
+        'getData()[B': (self) => self.data ?? null,
+        'getDataLength()I': (self) => (self.data?.$data?.length ?? 0),
+        'getDataOffset()I': () => 0,
+        'toString()Ljava/lang/String;': (self) =>
+          self.uri ? `Icon(uri=${self.uri})` : `Icon(type=${self.type}, resId=${self.resId ?? 0})`,
+        'hashCode()I': (self) => hashCode(`${self.type}:${self.resId ?? 0}:${self.uri ?? ''}`),
+        'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+          const peer = other?.$peer ?? other;
+          return peer && peer.type === self.type && peer.resId === self.resId && peer.uri === self.uri ? 1 : 0;
+        },
+      },
+      staticMethods: {
+        'createWithResource(Landroid/content/Context;I)Landroid/graphics/drawable/Icon;': (_self, [context, resId], vm) => {
+          const ctx = context?.$peer ?? context;
+          return makeIconObject(vm, { type: 2, resId: toInt(resId), resPackage: ctx?.packageName ?? vm.packageName });
+        },
+        'createWithResource(Ljava/lang/String;I)Landroid/graphics/drawable/Icon;': (_self, [pkg, resId], vm) =>
+          makeIconObject(vm, { type: 2, resId: toInt(resId), resPackage: jsString(pkg) }),
+        'createWithBitmap(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;': (_self, [bitmap], vm) =>
+          makeIconObject(vm, { type: 1, bitmap }),
+        'createWithData([BII)Landroid/graphics/drawable/Icon;': (_self, [data], vm) =>
+          makeIconObject(vm, { type: 3, data }),
+        'createWithContentUri(Ljava/lang/String;)Landroid/graphics/drawable/Icon;': (_self, [uri], vm) =>
+          makeIconObject(vm, { type: 4, uri: jsString(uri) }),
+        'createWithContentUri(Landroid/net/Uri;)Landroid/graphics/drawable/Icon;': (_self, [uri], vm) =>
+          makeIconObject(vm, { type: 4, uri: uri ? jsString(uri.toString?.() ?? uri) : null }),
+        'createWithAdaptiveBitmap(Landroid/graphics/Bitmap;)Landroid/graphics/drawable/Icon;': (_self, [bitmap], vm) =>
+          makeIconObject(vm, { type: 5, bitmap }),
+      },
+    }),
+    nativeDef('Landroid/content/pm/ShortcutInfo$Builder;', {
+      super: 'Ljava/lang/Object;',
+      ctor: function (vm) {
+        this.vm = vm;
+        this.intents = [];
+        this.categories = new Set();
+        this.rank = 0;
+      },
+      methods: {
+        '<init>(Landroid/content/Context;Ljava/lang/String;)V': (self, [context, id]) => {
+          self.context = context;
+          self.id = String(jsString(id));
+          self.intents = [];
+          self.categories = new Set();
+          self.rank = 0;
+        },
+        'setId(Ljava/lang/String;)Landroid/content/pm/ShortcutInfo$Builder;': (self, [id]) => { self.id = String(jsString(id)); return self; },
+        'setShortLabel(Ljava/lang/CharSequence;)Landroid/content/pm/ShortcutInfo$Builder;': (self, [label]) => { self.shortLabel = jsString(label); return self; },
+        'setLongLabel(Ljava/lang/CharSequence;)Landroid/content/pm/ShortcutInfo$Builder;': (self, [label]) => { self.longLabel = jsString(label); return self; },
+        'setDisabledMessage(Ljava/lang/CharSequence;)Landroid/content/pm/ShortcutInfo$Builder;': (self, [message]) => { self.disabledMessage = jsString(message); return self; },
+        'setIcon(Landroid/graphics/drawable/Icon;)Landroid/content/pm/ShortcutInfo$Builder;': (self, [icon]) => { self.icon = icon ?? null; return self; },
+        'setIntent(Landroid/content/Intent;)Landroid/content/pm/ShortcutInfo$Builder;': (self, [intent]) => { self.intents = intent ? [intent] : []; return self; },
+        'setIntents([Landroid/content/Intent;)Landroid/content/pm/ShortcutInfo$Builder;': (self, [intents]) => { self.intents = Array.from(intents?.$data || []); return self; },
+        'setCategories(Ljava/util/Set;)Landroid/content/pm/ShortcutInfo$Builder;': (self, [categories]) => {
+          self.categories = new Set(Array.from(categories?.$peer?.items || categories?.$data || categories || []));
+          return self;
+        },
+        'setRank(I)Landroid/content/pm/ShortcutInfo$Builder;': (self, [rank]) => { self.rank = toInt(rank); return self; },
+        'setExtras(Landroid/os/PersistableBundle;)Landroid/content/pm/ShortcutInfo$Builder;': (self, [extras]) => { self.extras = extras ?? null; return self; },
+        'setActivity(Landroid/content/ComponentName;)Landroid/content/pm/ShortcutInfo$Builder;': (self, [activity]) => { self.activity = activity ?? null; return self; },
+        'setLongLived(Z)Landroid/content/pm/ShortcutInfo$Builder;': (self, [value]) => { self.longLived = !!value; return self; },
+        'setIsConversation()Landroid/content/pm/ShortcutInfo$Builder;': (self) => { self.conversation = true; return self; },
+        'setStartingTheme(I)Landroid/content/pm/ShortcutInfo$Builder;': (self, [theme]) => { self.startingTheme = toInt(theme); return self; },
+        'build()Landroid/content/pm/ShortcutInfo;': (self, _args, vm) => {
+          if (!self.id) vm.throwException('Ljava/lang/IllegalArgumentException;', 'Shortcut id must be provided');
+          return makeShortcutInfoObject(vm, {
+            id: self.id,
+            packageName: (self.context?.$peer ?? self.context)?.packageName ?? vm.packageName,
+            shortLabel: self.shortLabel ?? self.id,
+            longLabel: self.longLabel ?? null,
+            disabledMessage: self.disabledMessage ?? null,
+            icon: self.icon ?? null,
+            intents: Array.from(self.intents || []),
+            categories: new Set(self.categories || []),
+            rank: toInt(self.rank),
+            extras: self.extras ?? null,
+            activity: self.activity ?? null,
+            longLived: !!self.longLived,
+            conversation: !!self.conversation,
+            startingTheme: self.startingTheme ?? 0,
+            enabled: true,
+            dynamic: false,
+            pinned: false,
+          });
+        },
+      },
+    }),
+    nativeDef('Landroid/content/pm/ShortcutInfo;', {
+      super: 'Ljava/lang/Object;',
+      ctor: function (vm) { this.vm = vm; this.intents = []; this.categories = new Set(); },
+      methods: {
+        'getId()Ljava/lang/String;': (self) => self.id ?? '',
+        'getPackage()Ljava/lang/String;': (self) => self.packageName ?? '',
+        'getShortLabel()Ljava/lang/CharSequence;': (self) => self.shortLabel ?? '',
+        'getLongLabel()Ljava/lang/CharSequence;': (self) => self.longLabel ?? null,
+        'getDisabledMessage()Ljava/lang/CharSequence;': (self) => self.disabledMessage ?? null,
+        'getIcon()Landroid/graphics/drawable/Icon;': (self) => self.icon ?? null,
+        'getIntent()Landroid/content/Intent;': (self) => self.intents?.[0] ?? null,
+        'getIntents()[Landroid/content/Intent;': (self, _args, vm) =>
+          vm.newArray('[Landroid/content/Intent;', self.intents?.length || 0, Array.from(self.intents || [])),
+        'getCategories()Ljava/util/Set;': (self) => self.categories ?? null,
+        'getRank()I': (self) => toInt(self.rank),
+        'getExtras()Landroid/os/PersistableBundle;': (self) => self.extras ?? null,
+        'getActivity()Landroid/content/ComponentName;': (self) => self.activity ?? null,
+        'isEnabled()Z': (self) => (self.enabled === false ? 0 : 1),
+        'isDynamic()Z': (self) => (self.dynamic ? 1 : 0),
+        'isPinned()Z': (self) => (self.pinned ? 1 : 0),
+        'isDeclaredInManifest()Z': (self) => (self.manifest ? 1 : 0),
+        'isImmutable()Z': (self) => (self.immutable ? 1 : 0),
+        'isLongLived()Z': (self) => (self.longLived ? 1 : 0),
+        'isConversation()Z': (self) => (self.conversation ? 1 : 0),
+        'getStartingTheme()I': (self) => toInt(self.startingTheme),
+        'getLastChangedTimestamp()J': (self) => BigInt(self.lastChanged ?? 0),
+        'toString()Ljava/lang/String;': (self) => `ShortcutInfo(${self.id || ''})`,
+        'hashCode()I': (self) => hashCode(String(self.id || '')),
+        'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+          const peer = other?.$peer ?? other;
+          return peer && peer.id === self.id && peer.packageName === self.packageName ? 1 : 0;
+        },
+      },
+    }),
+    nativeDef('Landroid/content/pm/ShortcutManager;', {
+      super: 'Ljava/lang/Object;',
+      ctor: function (vm) { this.vm = vm; },
+      methods: {
+        'getDynamicShortcuts()Ljava/util/List;': (self, _args, vm) =>
+          vm.newArray('[Ljava/lang/Object;', shortcutState(vm).dynamic.length, shortcutState(vm).dynamic.slice()),
+        'getManifestShortcuts()Ljava/util/List;': (self, _args, vm) =>
+          vm.newArray('[Ljava/lang/Object;', shortcutState(vm).manifest.length, shortcutState(vm).manifest.slice()),
+        'getPinnedShortcuts()Ljava/util/List;': (self, _args, vm) =>
+          vm.newArray('[Ljava/lang/Object;', shortcutState(vm).pinned.length, shortcutState(vm).pinned.slice()),
+        'getShortcuts(I)Ljava/util/List;': (self, [flags], vm) => {
+          const state = shortcutState(vm);
+          return shortcutInfoList(vm, [...state.dynamic, ...state.pinned]);
+        },
+        'setDynamicShortcuts(Ljava/util/List;)Z': (self, [list], vm) => {
+          shortcutState(vm).dynamic = Array.from(list?.$data || []);
+          return true;
+        },
+        'addDynamicShortcuts(Ljava/util/List;)Z': (self, [list], vm) => {
+          shortcutState(vm).dynamic.push(...Array.from(list?.$data || []));
+          return true;
+        },
+        'updateShortcuts(Ljava/util/List;)Z': (self, [list], vm) => {
+          const state = shortcutState(vm);
+          for (const shortcut of Array.from(list?.$data || [])) {
+            const peer = shortcut?.$peer ?? shortcut;
+            const index = state.dynamic.findIndex((item) => (item?.$peer ?? item)?.id === peer?.id);
+            if (index >= 0) state.dynamic[index] = shortcut;
+            else state.dynamic.push(shortcut);
+          }
+          return true;
+        },
+        'pushDynamicShortcut(Landroid/content/pm/ShortcutInfo;)V': (self, [shortcut], vm) => {
+          const state = shortcutState(vm);
+          const peer = shortcut?.$peer ?? shortcut;
+          const index = state.dynamic.findIndex((item) => (item?.$peer ?? item)?.id === peer?.id);
+          if (index >= 0) state.dynamic[index] = shortcut;
+          else state.dynamic.push(shortcut);
+        },
+        'removeDynamicShortcuts(Ljava/util/List;)V': (self, [ids], vm) => {
+          const set = new Set(Array.from(ids?.$data || []).map((id) => String(jsString(id))));
+          shortcutState(vm).dynamic = shortcutState(vm).dynamic.filter((item) => !set.has(String((item?.$peer ?? item)?.id ?? '')));
+        },
+        'removeLongLivedShortcuts(Ljava/util/List;)V': (self, [ids], vm) => {
+          const set = new Set(Array.from(ids?.$data || []).map((id) => String(jsString(id))));
+          shortcutState(vm).dynamic = shortcutState(vm).dynamic.filter((item) => !set.has(String((item?.$peer ?? item)?.id ?? '')));
+        },
+        'removeAllDynamicShortcuts()V': (_self, _args, vm) => { shortcutState(vm).dynamic = []; },
+        'getMaxShortcutCountPerActivity()I': () => 5,
+        'isRateLimitingActive()Z': () => 0,
+        'getRemainingCallCount()I': () => 5,
+        'getRateLimitResetTime()J': () => BigInt(Date.now() + 3600000),
+        'getIconMaxWidth()I': () => 96,
+        'getIconMaxHeight()I': () => 96,
+        'reportShortcutUsed(Ljava/lang/String;)V': () => undefined,
+        'enableShortcuts(Ljava/util/List;)V': () => undefined,
+        'disableShortcuts(Ljava/util/List;)V': () => undefined,
+        'disableShortcuts(Ljava/util/List;Ljava/lang/CharSequence;)V': () => undefined,
+        'requestPinShortcut(Landroid/content/pm/ShortcutInfo;Landroid/content/IntentSender;)Z': (self, [shortcut], vm) => {
+          shortcutState(vm).pinned.push(shortcut);
+          return true;
+        },
+        'createShortcutResultIntent(Landroid/content/pm/ShortcutInfo;)Landroid/content/Intent;': (self, _args, vm) =>
+          vm.instantiate('Landroid/content/Intent;', []),
+      },
+    }),
+  );
 
 function configResetScreenLayout(screenLayout) {
   const value = toInt(screenLayout);

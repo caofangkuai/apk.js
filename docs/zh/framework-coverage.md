@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：502
-- 方法/构造函数键（静态统计）：13357
+- 注册的 native 类：510
+- 方法/构造函数键（静态统计）：13514
 
 ## Native 类清单
 
@@ -61,6 +61,9 @@
 | `Landroid/content/pm/PackageItemInfo;` | registry.js |
 | `Landroid/content/pm/PackageManager;` | registry.js |
 | `Landroid/content/pm/ResolveInfo;` | registry.js |
+| `Landroid/content/pm/ShortcutInfo;` | registry.js |
+| `Landroid/content/pm/ShortcutInfo$Builder;` | registry.js |
+| `Landroid/content/pm/ShortcutManager;` | registry.js |
 | `Landroid/content/res/AssetManager;` | registry.js |
 | `Landroid/content/res/ColorStateList;` | java-core.js |
 | `Landroid/content/res/Configuration;` | registry.js |
@@ -87,6 +90,7 @@
 | `Landroid/graphics/drawable/Drawable;` | java-core.js |
 | `Landroid/graphics/drawable/Drawable$ConstantState;` | drawables.js |
 | `Landroid/graphics/drawable/GradientDrawable;` | java-core.js |
+| `Landroid/graphics/drawable/Icon;` | registry.js |
 | `Landroid/graphics/drawable/InsetDrawable;` | drawables.js |
 | `Landroid/graphics/drawable/LayerDrawable;` | drawables.js |
 | `Landroid/graphics/drawable/NinePatchDrawable;` | drawables.js |
@@ -436,14 +440,17 @@
 | `Ljava/text/DecimalFormatSymbols;` | java-core.js |
 | `Ljava/text/FieldPosition;` | java-core.js |
 | `Ljava/text/ParsePosition;` | java-core.js |
+| `Ljava/time/DayOfWeek;` | java-core.js |
 | `Ljava/time/Instant;` | java-core.js |
 | `Ljava/time/temporal/ValueRange;` | java-core.js |
+| `Ljava/time/temporal/WeekFields;` | java-core.js |
 | `Ljava/time/ZoneId;` | java-core.js |
 | `Ljava/util/AbstractList;` | java-core.js |
 | `Ljava/util/ArrayDeque;` | java-core.js |
 | `Ljava/util/ArrayList;` | java-core.js |
 | `Ljava/util/Arrays;` | java-core.js |
 | `Ljava/util/BitSet;` | registry.js |
+| `Ljava/util/Calendar;` | java-core.js |
 | `Ljava/util/Collection;` | java-core.js |
 | `Ljava/util/Collections;` | java-core.js |
 | `Ljava/util/Comparator;` | java-core.js |
@@ -475,6 +482,7 @@
 | `Ljava/util/concurrent/TimeUnit;` | java-core.js |
 | `Ljava/util/Date;` | java-core.js |
 | `Ljava/util/Enumeration;` | java-core.js |
+| `Ljava/util/GregorianCalendar;` | java-core.js |
 | `Ljava/util/HashMap;` | java-core.js |
 | `Ljava/util/HashSet;` | java-core.js |
 | `Ljava/util/Iterator;` | java-core.js |

@@ -37,6 +37,7 @@ export class DexMethod {
     this.code = code;
     this.dex = dex;
     this.key = `${name}${proto.descriptor}`;
+    this.annotations = [];
   }
 
   get isStatic() {
@@ -68,6 +69,8 @@ export class DexClass {
     this.directMethods = [];
     this.virtualMethods = [];
     this.staticValues = [];
+    this.annotations = [];
+    this.annotationsOff = 0;
     this.methodsByName = new Map();
     this.initialized = false;
     this.initializing = false;
@@ -190,7 +193,7 @@ export class DexFile {
       const superclassIdx = reader.u32();
       const interfacesOff = reader.u32();
       const sourceFileIdx = reader.u32();
-      reader.u32();
+      const annotationsOff = reader.u32();
       const classDataOff = reader.u32();
       const staticValuesOff = reader.u32();
 
@@ -207,6 +210,10 @@ export class DexFile {
       }
 
       if (classDataOff) this.parseClassData(reader, dexClass, classDataOff);
+      if (annotationsOff) {
+        dexClass.annotationsOff = annotationsOff;
+        this.parseAnnotationsDirectory(dexClass, annotationsOff);
+      }
       if (staticValuesOff) {
         dexClass.staticValues = this.parseEncodedArray(reader, staticValuesOff);
         const count = Math.min(dexClass.staticValues.length, dexClass.staticFields.length);
@@ -333,6 +340,51 @@ export class DexFile {
     };
   }
 
+  parseAnnotationsDirectory(dexClass, offset) {
+    const reader = new BinaryReader(this.bytes, offset);
+    const classAnnotationsOff = reader.u32();
+    const fieldsSize = reader.u32();
+    const methodsSize = reader.u32();
+    const paramsSize = reader.u32();
+    if (classAnnotationsOff) dexClass.annotations = this.readAnnotationSet(classAnnotationsOff);
+    for (let i = 0; i < fieldsSize; i += 1) {
+      reader.u32();
+      reader.u32();
+    }
+    for (let i = 0; i < methodsSize; i += 1) {
+      const methodIdx = reader.u32();
+      const annotationsOff = reader.u32();
+      const ref = this.methods[methodIdx];
+      const method = ref && dexClass.findDeclaredMethod(ref.name, ref.proto.descriptor);
+      if (method) method.annotations = this.readAnnotationSet(annotationsOff);
+    }
+    for (let i = 0; i < paramsSize; i += 1) {
+      reader.u32();
+      reader.u32();
+    }
+  }
+
+  readAnnotationSet(offset) {
+    const reader = new BinaryReader(this.bytes, offset);
+    const size = reader.u32();
+    const result = [];
+    for (let i = 0; i < size; i += 1) result.push(this.readAnnotationItem(reader.u32()));
+    return result;
+  }
+
+  readAnnotationItem(offset) {
+    const reader = new BinaryReader(this.bytes, offset);
+    const visibility = reader.u8();
+    const typeIdx = reader.uleb128();
+    const size = reader.uleb128();
+    const values = {};
+    for (let i = 0; i < size; i += 1) {
+      const name = this.strings[reader.uleb128()];
+      values[name] = readEncodedValue(reader, this);
+    }
+    return { type: this.types[typeIdx], visibility, values };
+  }
+
   parseEncodedArray(reader, offset) {
     reader.offset = offset;
     const size = reader.uleb128();
@@ -404,10 +456,13 @@ function readEncodedValue(reader, dex) {
       const field = dex.fields[readUnsigned()];
       return field ? `${field.classDesc}->${field.name}:${field.type}` : null;
     }
-    case 0x1a:
-    case 0x1b: {
+    case 0x1a: {
       const method = dex.methods[readUnsigned()];
       return method ? `${method.classDesc}->${method.name}${method.proto.descriptor}` : null;
+    }
+    case 0x1b: {
+      const field = dex.fields[readUnsigned()];
+      return field ? `${field.classDesc}->${field.name}:${field.type}` : null;
     }
     case 0x1c: {
       const values = [];
