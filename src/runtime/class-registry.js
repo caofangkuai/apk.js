@@ -207,6 +207,7 @@ export class ClassRegistry {
           const candidate = this.nativeDefs.get(cursor);
           if (candidate && candidate.ctor) {
             receiver.$peer = new candidate.ctor(this.vm, receiver);
+            receiver.$peer.$object = receiver;
             return true;
           }
           const rc = this.resolve(cursor);
@@ -232,6 +233,7 @@ export class ClassRegistry {
       receiver.$nativeClass = receiver.$runtimeClass.descriptor;
     }
     receiver.$peer = new def.ctor(this.vm, receiver);
+    receiver.$peer.$object = receiver;
     return receiver.$peer;
   }
 

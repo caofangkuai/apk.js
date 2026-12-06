@@ -48,6 +48,10 @@ function decodeUtf8Bytes(value, charset) {
 export function jsString(value) {
   if (value === null || value === undefined) return 'null';
   if (typeof value === 'string') return value;
+  if (typeof value === 'object' && typeof value.$string === 'string') return value.$string;
+  if (typeof value === 'object' && value.$nativeClass === 'Ljava/lang/Class;' && typeof value.$descriptor === 'string') {
+    return `class ${value.$name || descriptorToName(value.$descriptor)}`;
+  }
   if (isJavaObject(value)) {
     if (value.$string !== undefined) return value.$string;
     if (Array.isArray(value.$peer?.parts)) return value.$peer.parts.join('');
@@ -476,8 +480,9 @@ function mapKey(value, vm) {
   if (typeof value === 'boolean') return 'bool:' + value;
   if (isJavaObject(value)) {
     const peer = value.$peer;
-    if (peer && peer.value !== undefined && typeof peer.value !== 'object') return 'num:' + peer.value;
     if (value.$string !== undefined) return 'str:' + value.$string;
+    if (peer && peer.$string !== undefined) return 'str:' + peer.$string;
+    if (peer && peer.value !== undefined && typeof peer.value !== 'object') return 'num:' + peer.value;
     // 覆写了 hashCode 的类需要按 Java 值语义比较（equals），不能靠身份键，
     // 也不能靠 toString（很多等值类并不覆写 toString，默认实现带身份哈希）。
     // mapKey 只给出身份槽位，真正的等值查找由 findValueSlot 用 equals 完成。
@@ -546,18 +551,17 @@ function findSetIndex(self, value, vm) {
 
 
 /**
- * Class.forName：缺失的应用/库类必须抛 ClassNotFoundException，
- * 否则依赖「反射探测可选类」的库（如 RxJava/AutoDispose 的反射适配器）
- * 会把不存在的类当成空壳类继续用，随后在调用处 NPE。
- * 未建模的 android/java/javax/org 类仍按框架类返回空壳。
+ * Class.forName：不存在的类必须抛 ClassNotFoundException。否则依赖「反射探测可选类」的库
+ * （如 androidx.lifecycle 的 `<Observer>_LifecycleAdapter`、RxJava/AutoDispose 的反射适配器）
+ * 会把不存在的类当成空壳类，随后在 getDeclaredConstructor 处拿到 NoSuchMethodException，
+ * 被库包装成 RuntimeException 抛出。数组类型直接按描述符返回。
  */
 function forNameClass(vm, name) {
   const text = typeof name === 'string' ? name : name?.$value ?? String(name ?? '');
   const descriptor = text.startsWith('L') || text.startsWith('[') ? text : `L${text.replace(/\./g, '/')};`;
+  if (descriptor.startsWith('[')) return vm.getClassObject(descriptor);
   const known = vm.registry.findDexClass(descriptor) || vm.registry.nativeDefs.get(descriptor);
-  if (!known && !/^L(android|java|javax|org|dalvik|sun|libcore)\//.test(descriptor)) {
-    vm.throwException('Ljava/lang/ClassNotFoundException;', descriptorToName(descriptor));
-  }
+  if (!known) vm.throwException('Ljava/lang/ClassNotFoundException;', descriptorToName(descriptor));
   return vm.getClassObject(descriptor);
 }
 
@@ -579,7 +583,7 @@ export const JAVA_CORE_CLASSES = {
         return r;
       },
       'hashCode()I': (self) => hashCode(self),
-      'getClass()Ljava/lang/Class;': (self, _args, vm) => vm.getClassObject(vm.registry.classNameOf(self)),
+      'getClass()Ljava/lang/Class;': (self, _args, vm) => vm.getClassObject(vm.registry.classNameOf(self.$object || self)),
       'clone()Ljava/lang/Object;': (self, _args, vm) => {
         if (isJavaArray(self)) {
           return vm.newArray(self.$type, self.$data.length, [...self.$data]);
@@ -1048,15 +1052,26 @@ export const JAVA_CORE_CLASSES = {
     methods: {
       '<init>()V': (self) => {
         self.value = '';
+        self.$string = '';
+        if (self.$object) self.$object.$string = '';
       },
       '<init>(Ljava/lang/String;)V': (self, [value]) => {
-        self.value = jsString(value);
+        const text = jsString(value);
+        self.value = text;
+        self.$string = text;
+        if (self.$object) self.$object.$string = text;
       },
       '<init>([B)V': (self, [bytes]) => {
-        self.value = decodeUtf8Bytes(bytes);
+        const text = decodeUtf8Bytes(bytes);
+        self.value = text;
+        self.$string = text;
+        if (self.$object) self.$object.$string = text;
       },
       '<init>([BLjava/lang/String;)V': (self, [bytes, charset]) => {
-        self.value = decodeUtf8Bytes(bytes, charset);
+        const text = decodeUtf8Bytes(bytes, charset);
+        self.value = text;
+        self.$string = text;
+        if (self.$object) self.$object.$string = text;
       },
       'length()I': (self) => jsString(self).length,
       'charAt(I)C': (self, [index]) => jsString(self).charCodeAt(toInt(index)),
@@ -9091,41 +9106,51 @@ function parseIntegerText(vm, text, radix, unsigned, bits) {
 // ---- java.lang.String 扩展 ----
 const STRING_METHODS = JAVA_CORE_CLASSES['Ljava/lang/String;'].methods;
 const STRING_STATIC = JAVA_CORE_CLASSES['Ljava/lang/String;'].staticMethods;
+/**
+ * 写入 java.lang.String 实例内容。宿主里字符串通常用 JS 原始字符串表示，但 `new String(...)`
+ * 会创建 JavaObject；同时写入 $string，保证 jsString、HashMap 等按字符串语义处理。
+ */
+function storeJavaString(self, text) {
+  const value = text === null || text === undefined ? '' : String(text);
+  self.value = value;
+  self.$string = value;
+  if (self.$object) self.$object.$string = value;
+}
 STRING_METHODS.set('<init>([C)V', (self, [chars]) => {
-  self.value = charArrayText(chars, 0, charArrayLength(chars));
+  storeJavaString(self, charArrayText(chars, 0, charArrayLength(chars)));
 });
 STRING_METHODS.set('<init>([CII)V', (self, [chars, offset, count]) => {
   const start = toInt(offset);
-  self.value = charArrayText(chars, start, start + toInt(count));
+  storeJavaString(self, charArrayText(chars, start, start + toInt(count)));
 });
 STRING_METHODS.set('<init>([III)V', (self, [points, offset, count]) => {
   const data = Array.isArray(points?.$data) ? points.$data : [];
   const start = toInt(offset);
-  self.value = data.slice(start, start + toInt(count)).map((code) => String.fromCodePoint(toInt(code))).join('');
+  storeJavaString(self, data.slice(start, start + toInt(count)).map((code) => String.fromCodePoint(toInt(code))).join(''));
 });
 STRING_METHODS.set('<init>([BII)V', (self, [bytes, offset, length]) => {
-  self.value = decodeUtf8Bytes({ $data: sliceBytes(bytes, toInt(offset), toInt(length)) });
+  storeJavaString(self, decodeUtf8Bytes({ $data: sliceBytes(bytes, toInt(offset), toInt(length)) }));
 });
 STRING_METHODS.set('<init>([BIII)V', (self, [bytes, high, offset, length]) => {
-  self.value = decodeUtf8Bytes({ $data: sliceBytes(bytes, toInt(offset), toInt(length)) });
+  storeJavaString(self, decodeUtf8Bytes({ $data: sliceBytes(bytes, toInt(offset), toInt(length)) }));
 });
 STRING_METHODS.set('<init>([BI)V', (self, [bytes, high]) => {
-  self.value = decodeUtf8Bytes({ $data: sliceBytes(bytes, 0, toInt(high)) });
+  storeJavaString(self, decodeUtf8Bytes({ $data: sliceBytes(bytes, 0, toInt(high)) }));
 });
 STRING_METHODS.set('<init>([BIILjava/lang/String;)V', (self, [bytes, offset, length, charset]) => {
-  self.value = decodeUtf8Bytes({ $data: sliceBytes(bytes, toInt(offset), toInt(length)) }, charset);
+  storeJavaString(self, decodeUtf8Bytes({ $data: sliceBytes(bytes, toInt(offset), toInt(length)) }, charset));
 });
 STRING_METHODS.set('<init>([BLjava/nio/charset/Charset;)V', (self, [bytes, charset]) => {
-  self.value = decodeUtf8Bytes(bytes, charset);
+  storeJavaString(self, decodeUtf8Bytes(bytes, charset));
 });
 STRING_METHODS.set('<init>([BIILjava/nio/charset/Charset;)V', (self, [bytes, offset, length, charset]) => {
-  self.value = decodeUtf8Bytes({ $data: sliceBytes(bytes, toInt(offset), toInt(length)) }, charset);
+  storeJavaString(self, decodeUtf8Bytes({ $data: sliceBytes(bytes, toInt(offset), toInt(length)) }, charset));
 });
 STRING_METHODS.set('<init>(Ljava/lang/StringBuffer;)V', (self, [buffer]) => {
-  self.value = jsString(buffer);
+  storeJavaString(self, jsString(buffer));
 });
 STRING_METHODS.set('<init>(Ljava/lang/StringBuilder;)V', (self, [builder]) => {
-  self.value = jsString(builder);
+  storeJavaString(self, jsString(builder));
 });
 STRING_METHODS.set('codePointAt(I)I', (self, [index]) => codePointAtText(jsString(self), toInt(index)));
 STRING_METHODS.set('codePointBefore(I)I', (self, [index]) => codePointBeforeText(jsString(self), toInt(index)));
@@ -19282,6 +19307,29 @@ JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteQuery;'] = nativeDef('Landroid
   methods: {
     'bindAllArgsAsStrings([Ljava/lang/String;)V': (self, [args]) => {
       self.bindings = [null, ...sqliteArgsArray(args)];
+    },
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteCursor;'] = nativeDef('Landroid/database/sqlite/SQLiteCursor;', {
+  super: 'Landroid/database/Cursor;',
+  ctor: peerClass(function (vm) {
+    this.vm = vm;
+    this.columns = [];
+    this.rows = [];
+    this.position = -1;
+    this.closed = false;
+    this.extras = null;
+  }, {}),
+  methods: {
+    '<init>(Landroid/database/sqlite/SQLiteCursorDriver;Ljava/lang/String;Landroid/database/sqlite/SQLiteQuery;)V': (self, [_driver, _editTable, query], vm) => {
+      const source = query?.$peer || query;
+      const db = source?.db || null;
+      const cursor = sqliteQueryCursor(vm, db, source?.sql ?? '', source?.bindings ?? []);
+      const peer = cursor?.$peer || cursor;
+      self.columns = peer?.columns || [];
+      self.rows = peer?.rows || [];
+      self.position = -1;
     },
   },
 });
