@@ -115,16 +115,29 @@ export function resolveStateListColor(list, stateSet = []) {
   return typeof color === 'number' ? color >>> 0 : undefined;
 }
 
+/** 未显式 setTextColor 的 TextView 应继承主题的文字颜色，否则深色主题下会是黑底黑字。 */
+function themeDefaultTextColor(vm) {
+  const attrs = vm?.themeAttributes;
+  const candidates = [attrs?.textColorPrimary, attrs?.colorOnSurface, attrs?.colorOnBackground];
+  for (const value of candidates) {
+    if (typeof value === 'number' && (value >>> 24) >= 0x80) return value >>> 0;
+  }
+  return 0xff000000;
+}
+
 export class TextView extends View {
   constructor(context = null) {
     super(context);
     this.text = '';
     this.textPaint = new Paint();
-    this.textPaint.color = 0xff000000;
+    const themeTextColor = themeDefaultTextColor(this.vm);
+    this.textPaint.color = themeTextColor;
     const defaultTextSize = 14 * this.getDensity();
     this.textPaint.textSize = defaultTextSize;
     this.textSize = defaultTextSize;
-    this.textColor = 0xff000000;
+    this.textColor = themeTextColor;
+    // 主题可能在 View 创建之后才解析完成；未显式设置颜色时在绘制阶段再取一次主题色。
+    this.$explicitTextColor = false;
     // ColorStateList 由 setTextColor(ColorStateList) 写入；显式置空表示"没有状态列表"。
     this.$textColorStateList = null;
     this.hintText = null;
@@ -200,6 +213,7 @@ export class TextView extends View {
 
   setTextColor(color) {
     // 显式设置单色时清掉 ColorStateList，否则旧的状态列表会盖住新颜色。
+    this.$explicitTextColor = true;
     this.$textColorStateList = null;
     this.textColor = color >>> 0;
     this.textPaint.color = this.textColor;
@@ -484,6 +498,13 @@ export class TextView extends View {
       paint.shadow = this.textShadow;
     } else {
       paint.shadow = null;
+    }
+    if (!this.$explicitTextColor && !this.$textColorStateList && this.vm?.themeAttributes) {
+      const themed = themeDefaultTextColor(this.vm);
+      if (themed !== this.textColor) {
+        this.textColor = themed;
+        this.textPaint.color = themed;
+      }
     }
     if (!display && this.hintText) {
       paint.color = this.hintColor;

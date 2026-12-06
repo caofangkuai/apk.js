@@ -895,13 +895,17 @@ const TEXT_VIEW_METHODS = {
   'getKeyListener()Landroid/text/method/KeyListener;': () => null,
   'setKeyListener(Landroid/text/method/KeyListener;)V': () => {},
   'setTransformationMethod(Landroid/text/method/TransformationMethod;)V': () => {},
-  'getCompoundDrawables()[Landroid/graphics/drawable/Drawable;': (self) => {
+  'getCompoundDrawables()[Landroid/graphics/drawable/Drawable;': (self, _args, vm) => {
     const view = viewOf(self);
-    return view?.compoundDrawables ? view.compoundDrawables.slice() : null;
+    const items = Array.isArray(view?.compoundDrawables) ? view.compoundDrawables.slice(0, 4) : [];
+    while (items.length < 4) items.push(null);
+    return vm.newArray('[Landroid/graphics/drawable/Drawable;', 4, items);
   },
-  'getCompoundDrawablesRelative()[Landroid/graphics/drawable/Drawable;': (self) => {
+  'getCompoundDrawablesRelative()[Landroid/graphics/drawable/Drawable;': (self, _args, vm) => {
     const view = viewOf(self);
-    return view?.compoundDrawables ? view.compoundDrawables.slice() : null;
+    const items = Array.isArray(view?.compoundDrawables) ? view.compoundDrawables.slice(0, 4) : [];
+    while (items.length < 4) items.push(null);
+    return vm.newArray('[Landroid/graphics/drawable/Drawable;', 4, items);
   },
   'setCompoundDrawablesRelativeWithIntrinsicBounds(Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V':
     (self, [left, top, right, bottom]) => viewOf(self)?.setCompoundDrawables?.(left, top, right, bottom),

@@ -722,7 +722,10 @@ export class JavaVM {
       this._invokeStats.set(statKey, (this._invokeStats.get(statKey) || 0) + 1);
     }
     if (this.invocationCount > 8_000_000) {
-      throw new Error('执行指令超限，疑似死循环: ' + (this.methodStack || []).slice(-10).join(' <- '));
+      const top = this._invokeStats
+        ? [...this._invokeStats.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k}=${v}`).join(', ')
+        : '';
+      throw new Error(`执行指令超限，疑似死循环: ${ref.classDesc}.${ref.name} | stack=${(this.methodStack || []).slice(-12).join(' <- ')} | top=${top}`);
     }
     let resolution = null;
     switch (mode) {
@@ -962,6 +965,7 @@ export class JavaVM {
   }
 
   runRunnable(runnable) {
+    this.parkTicks = 0;
     if (runnable === null || runnable === undefined) return;
     if (typeof runnable === 'function') {
       runnable();

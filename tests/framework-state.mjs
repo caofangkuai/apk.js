@@ -14,6 +14,8 @@ import { LinearLayout, RadioGroup } from '../src/framework/layouts.js';
 import { RadioButton } from '../src/framework/widgets.js';
 import { MessageQueue } from '../src/framework/os.js';
 import { floatBitsToNumber, numberToFloatBits } from '../src/runtime/values.js';
+import { ANDROID_FRAMEWORK_COLORS } from '../src/framework/framework-colors.js';
+import { ResourceTable } from '../src/res/arsc.js';
 
 const vm = new JavaVM({});
 registerFrameworkNativeClasses(vm);
@@ -8608,6 +8610,66 @@ assert.equal(cfg.locales, null);
   assert.equal(new RadioGroup().$descriptor, 'Landroid/widget/RadioGroup;');
   assert.equal(new RadioButton().$descriptor, 'Landroid/widget/RadioButton;');
   assert.ok(new RadioGroup() instanceof LinearLayout);
+
+  // AOSP 中 Bundle extends BaseBundle，APK 会以 BaseBundle 作为声明类读写 extras。
+  // 两者必须共享同一份 map，且 getLong(String, long) 缺失时返回 fallback。
+  const extrasPeer = { map: new Map() };
+  call('Landroid/os/Bundle;', 'putLong(Ljava/lang/String;J)V', extrasPeer, ['note_id', 7n]);
+  assert.equal(call('Landroid/os/BaseBundle;', 'getLong(Ljava/lang/String;J)J', extrasPeer, ['note_id', 0n]), 7n);
+  assert.equal(call('Landroid/os/BaseBundle;', 'getLong(Ljava/lang/String;J)J', extrasPeer, ['missing', -1n]), -1n);
+  assert.equal(call('Landroid/os/Bundle;', 'getLong(Ljava/lang/String;J)J', extrasPeer, ['note_id', 0n]), 7n);
+  assert.equal(call('Landroid/os/Bundle;', 'getLong(Ljava/lang/String;)J', extrasPeer, ['note_id']), 7n);
+
+  // StateSet：AppCompat 先 trim 再逐项 aget，必须返回真正的 Java int[]。
+  const stateSpec = intArray([0x01010000, 0x01010001]);
+  const trimmedSpec = stat('Landroid/util/StateSet;', 'trimStateSet([II)[I', [stateSpec, 1]);
+  assert.equal(trimmedSpec.$data.length, 1);
+  const addedSpec = stat('Landroid/util/StateSet;', 'addState([II)[I', [trimmedSpec, 2]);
+  assert.deepEqual([...addedSpec.$data], [0x01010000, 2]);
+  assert.equal(stat('Landroid/util/StateSet;', 'stateSetMatches([I[I)Z', [intArray([0x01010000]), addedSpec]), true);
+  assert.equal(stat('Landroid/util/StateSet;', 'stateSetMatches([I[I)Z', [intArray([3]), addedSpec]), false);
+
+  // LockSupport.parkNanos 用虚拟时钟兑现等待语义，防止 Future.get(timeout) 无限自旋。
+  const clockBefore = vm.clockOffset || 0;
+  stat('Ljava/util/concurrent/locks/LockSupport;', 'parkNanos(J)V', [100_000_000n]);
+  assert.equal(vm.clockOffset, clockBefore + 100);
+
+  // ReentrantLock 的加锁/解锁是可重入计数，不是空实现。
+  const lockPeer = {};
+  call('Ljava/util/concurrent/locks/ReentrantLock;', 'lock()V', lockPeer);
+  call('Ljava/util/concurrent/locks/ReentrantLock;', 'lock()V', lockPeer);
+  assert.equal(call('Ljava/util/concurrent/locks/ReentrantLock;', 'getHoldCount()I', lockPeer), 2);
+  call('Ljava/util/concurrent/locks/ReentrantLock;', 'unlock()V', lockPeer);
+  assert.equal(call('Ljava/util/concurrent/locks/ReentrantLock;', 'getHoldCount()I', lockPeer), 1);
+
+  // AOSP 的 ContextThemeWrapper 在 android.view 包下，必须可解析。
+  assert.ok(defOf('Landroid/view/ContextThemeWrapper;'));
+
+  // String.format 必须支持 flags/width/precision；Material 计时器依赖 %01d/%02d。
+  const FORMAT = 'Ljava/lang/String;';
+  const FORMAT_ARGS = '[Ljava/lang/Object;';
+  const fmt = (pattern, values) => stat(FORMAT, 'format(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;',
+    [pattern, vm.newArray(FORMAT_ARGS, values.length, values)]);
+  assert.equal(fmt('%01d:%02d', [5, 7]), '5:07');
+  assert.equal(fmt('%05d', [-42]), '-0042');
+  assert.equal(fmt('%.2f', [3.14159]), '3.14');
+  assert.equal(fmt('%x', [255]), 'ff');
+  assert.equal(fmt('%3d|', [7]), '  7|');
+  assert.equal(fmt('%s', [null]), 'null');
+
+  // android.R.color 的框架颜色必须按真实资源值解析，否则动态主题会退化成黑色。
+  assert.equal(ANDROID_FRAMEWORK_COLORS.get(0x0106001e), 0xfffcfcff);
+  assert.equal(ANDROID_FRAMEWORK_COLORS.get(0x01060028), 0xff191c1e);
+  assert.equal(ANDROID_FRAMEWORK_COLORS.get(0x0106000c), 0xff000000);
+
+  // values / values-night 变体必须按 uiMode 选择，不能永远取第一个。
+  const variants = [
+    { config: { language: '', country: '', density: 0, orientation: 0, sdkVersion: 31, uiMode: 0x11 } },
+    { config: { language: '', country: '', density: 0, orientation: 0, sdkVersion: 31, uiMode: 0x21 } },
+  ];
+  const pick = (night) => ResourceTable.prototype.pickVariant.call({ locale: 'zh-CN', density: 2, night }, variants, 1);
+  assert.equal(pick(false).config.uiMode, 0x11);
+  assert.equal(pick(true).config.uiMode, 0x21);
   }
 }
 

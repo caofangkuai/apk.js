@@ -533,7 +533,10 @@ export class LayoutInflater {
       if (!desc || visited.has(desc)) return null;
       visited.add(desc);
       if (nativeBaseBySuper[desc]) return nativeBaseBySuper[desc];
-      const superDesc = vm.registry.findDexClass?.(desc)?.superclass || null;
+      // dex 类查 dex 父类；框架类（如 TextClock）走宿主 nativeDef 的 superDescriptor。
+      const superDesc = vm.registry.findDexClass?.(desc)?.superclass
+        || vm.registry.resolve?.(desc)?.superDescriptor
+        || null;
       if (!superDesc) return null;
       desc = superDesc;
     }
@@ -665,6 +668,9 @@ export class LayoutInflater {
       ['layout_alignParentBottom', 'alignParentBottom', 'bool'],
       ['layout_alignParentLeft', 'alignParentLeft', 'bool'],
       ['layout_alignParentRight', 'alignParentRight', 'bool'],
+      // LTR 环境下 start/end 与 left/right 等价。
+      ['layout_alignParentStart', 'alignParentLeft', 'bool'],
+      ['layout_alignParentEnd', 'alignParentRight', 'bool'],
       ['layout_centerInParent', 'centerInParent', 'bool'],
       ['layout_centerHorizontal', 'centerHorizontal', 'bool'],
       ['layout_centerVertical', 'centerVertical', 'bool'],
@@ -672,10 +678,14 @@ export class LayoutInflater {
       ['layout_above', 'above', 'id'],
       ['layout_toLeftOf', 'toLeftOf', 'id'],
       ['layout_toRightOf', 'toRightOf', 'id'],
+      ['layout_toStartOf', 'toLeftOf', 'id'],
+      ['layout_toEndOf', 'toRightOf', 'id'],
       ['layout_alignTop', 'alignTop', 'id'],
       ['layout_alignBottom', 'alignBottom', 'id'],
       ['layout_alignLeft', 'alignLeft', 'id'],
       ['layout_alignRight', 'alignRight', 'id'],
+      ['layout_alignStart', 'alignLeft', 'id'],
+      ['layout_alignEnd', 'alignRight', 'id'],
     ];
     for (const [attrName, ruleName, kind] of relativeRuleAttrs) {
       const attr = get(ATTR_IDS[attrName]);
@@ -767,7 +777,15 @@ export class LayoutInflater {
       const textColorAttr = get(ATTR_IDS.textColor);
       if (textColorAttr) {
         const resolved = resolveAttrValue(textColorAttr, resources);
-        if (typeof resolved === 'number') view.setTextColor(resolved >>> 0);
+        if (typeof resolved === 'number') {
+          let color = resolved >>> 0;
+          // 布局里的 textColor 常常是资源引用（0x7f... / 0x01...），直接当 ARGB 会变成黑色。
+          if ((color >>> 24) < 0x80 && typeof resources?.resolveColorValue === 'function') {
+            const mapped = resources.resolveColorValue(color);
+            if (typeof mapped === 'number') color = mapped >>> 0;
+          }
+          if ((color >>> 24) >= 0x80) view.setTextColor(color);
+        }
       }
       const textStyleAttr = get(ATTR_IDS.textStyle);
       if (textStyleAttr) view.setTextStyle(Number(textStyleAttr.value) | 0);

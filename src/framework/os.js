@@ -101,6 +101,11 @@ export class MessageQueue {
       if (state) state.polling = true;
       try {
         this.vm.runRunnable(task.runnable);
+      } catch (error) {
+        if (!(error && error.message === 'vm-thread-exit')) {
+          this.vm.uncaughtThreadError = this.vm.uncaughtThreadError || error;
+          this.vm.log?.('error', 'thread', `消息任务未捕获异常: ${error?.message || error}`);
+        }
       } finally {
         if (state) state.polling = false;
       }

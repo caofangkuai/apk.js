@@ -159,13 +159,16 @@ export function annotationObject(vm, annotation) {
   return object;
 }
 
-function makeFieldObject(vm, field, classDescriptor, isStatic) {
+function makeFieldObject(vm, field, classDescriptor, isStatic, accessFlags) {
   const object = vm.allocateRawObject('Ljava/lang/reflect/Field;');
+  const flags = typeof accessFlags === 'number' ? accessFlags : field.accessFlags;
   object.$peer = {
     name: field.name,
     classDesc: field.classDesc || classDescriptor,
     type: field.type,
     isStatic: !!isStatic,
+    // 反射库（kotlinx.serialization 等）依赖 Modifier 判断 static/transient/synthetic。
+    modifiers: typeof flags === 'number' ? flags : (0x1 | (isStatic ? 0x8 : 0)),
     accessible: false,
   };
   return object;
@@ -216,14 +219,14 @@ function collectFields(vm, classDescriptor, { declaredOnly }) {
         const key = `${field.name}:${field.type}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        result.push(makeFieldObject(vm, field, descriptor, true));
+        result.push(makeFieldObject(vm, field, descriptor, true, entry.accessFlags));
       }
       for (const entry of rc.dexClass.instanceFields || []) {
         const field = entry.field || entry;
         const key = `${field.name}:${field.type}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        result.push(makeFieldObject(vm, field, descriptor, false));
+        result.push(makeFieldObject(vm, field, descriptor, false, entry.accessFlags));
       }
     }
     if (rc.nativeDef) {
@@ -748,6 +751,8 @@ export const JAVA_CORE_CLASSES = {
   }),
   'Ljava/lang/Class;': nativeDef('Ljava/lang/Class;', {
     super: 'Ljava/lang/Object;',
+    // java.lang.Class 实现了 Type/GenericDeclaration/AnnotatedElement，反射代码依赖这些接口。
+    interfaces: ['Ljava/lang/reflect/Type;', 'Ljava/lang/reflect/GenericDeclaration;', 'Ljava/lang/reflect/AnnotatedElement;'],
     staticMethods: {
       'forName(Ljava/lang/String;)Ljava/lang/Class;': (self, [name], vm) => forNameClass(vm, name),
       'forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;': (self, [name], vm) => forNameClass(vm, name),
@@ -1177,6 +1182,18 @@ export const JAVA_CORE_CLASSES = {
         self.parts.push(String.fromCharCode(toInt(value)));
         return self.object || self;
       },
+      'append(C)Ljava/lang/Appendable;': (self, [value]) => {
+        self.parts.push(String.fromCharCode(toInt(value)));
+        return self.object || self;
+      },
+      'append(Ljava/lang/CharSequence;)Ljava/lang/Appendable;': (self, [value]) => {
+        self.parts.push(jsString(value) ?? '');
+        return self.object || self;
+      },
+      'append(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;': (self, [value, start, end]) => {
+        self.parts.push((jsString(value) ?? '').slice(toInt(start), toInt(end)));
+        return self.object || self;
+      },
       'append(I)Ljava/lang/StringBuilder;': (self, [value]) => {
         self.parts.push(String(toInt(value)));
         return self.object || self;
@@ -1571,8 +1588,14 @@ export const JAVA_CORE_CLASSES = {
   'Ljava/lang/System;': nativeDef('Ljava/lang/System;', {
     super: 'Ljava/lang/Object;',
     staticMethods: {
-      'currentTimeMillis()J': () => BigInt(Date.now()),
-      'nanoTime()J': () => BigInt(Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) * 1e6)),
+      'currentTimeMillis()J': (_self, _args, vm) => BigInt(Date.now() + Math.round(vm?.clockOffset || 0)),
+      // 虚拟时间：每次读取推进 1ms，使 Future.get(timeout) 这类纯自旋等待能按截止时间退出，
+      // 而不是在协作式 VM 里把整个 JS 线程卡到指令上限。
+      'nanoTime()J': (_self, _args, vm) => {
+        if (vm) vm.nanoTick = (vm.nanoTick || 0) + 1;
+        const virtualMs = (vm?.clockOffset || 0) + (vm?.nanoTick || 0);
+        return BigInt(Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) + virtualMs) * 1e6));
+      },
       'lineSeparator()Ljava/lang/String;': () => '\n',
       'exit(I)V': (_self, [code], vm) => vm.log('warn', 'System', `exit(${code}) 被忽略`),
       'gc()V': () => undefined,
@@ -2863,6 +2886,13 @@ JAVA_CORE_CLASSES['Ljava/util/concurrent/Future;'] = nativeDef('Ljava/util/concu
   },
 });
 
+/** 把时间值从 Unit 换算到目标单位（整数除法，与 java.util.concurrent.TimeUnit 一致）。 */
+function convertTimeUnit(value, fromName, toName) {
+  const nanos = { NANOSECONDS: 1n, MICROSECONDS: 1000n, MILLISECONDS: 1000000n, SECONDS: 1000000000n, MINUTES: 60000000000n, HOURS: 3600000000000n, DAYS: 86400000000000n };
+  const amount = toLong(value) * (nanos[fromName] ?? 1n);
+  return amount / (nanos[toName] ?? 1n);
+}
+
 JAVA_CORE_CLASSES['Ljava/util/concurrent/TimeUnit;'] = nativeDef('Ljava/util/concurrent/TimeUnit;', {
   super: 'Ljava/lang/Enum;',
   ctor: peerClass(function (vm, object, name, ordinal) {
@@ -2878,6 +2908,10 @@ JAVA_CORE_CLASSES['Ljava/util/concurrent/TimeUnit;'] = nativeDef('Ljava/util/con
       const scale = { NANOSECONDS: 0n, MICROSECONDS: 0n, MILLISECONDS: 1n, SECONDS: 1000n, MINUTES: 60000n, HOURS: 3600000n, DAYS: 86400000n };
       return toLong(value) * (scale[self.name] ?? 1n);
     },
+    'toHours(J)J': (self, [value]) => convertTimeUnit(value, self.name, 'HOURS'),
+    'toMinutes(J)J': (self, [value]) => convertTimeUnit(value, self.name, 'MINUTES'),
+    'toDays(J)J': (self, [value]) => convertTimeUnit(value, self.name, 'DAYS'),
+    'toMicros(J)J': (self, [value]) => convertTimeUnit(value, self.name, 'MICROSECONDS'),
     'toSeconds(J)J': (self, [value]) => toLong(value),
     'name()Ljava/lang/String;': (self) => self.name || '',
   },
@@ -8831,18 +8865,72 @@ function unboxJavaValue(value) {
   return value;
 }
 
+/** 按 Java Formatter 语法处理 %[index$][flags][width][.precision]conversion。 */
 function formatJavaString(format, args, vm) {
   const values = Array.isArray(args) ? args : (isJavaArray(args) ? args.$data : []);
   let index = 0;
-  return jsString(format).replace(/%([0-9]+\$)?(?:\.(\d+))?([sdifxX%])/g, (match, positional, precision, type) => {
+  let previous = -1;
+  const text = jsString(format);
+  return text.replace(/%(\d+\$)?([-#+ 0,(<]*)(\d+)?(?:\.(\d+))?([a-zA-Z%])/g, (match, positional, flags, widthText, precisionText, type) => {
     if (type === '%') return '%';
-    const at = positional ? parseInt(positional, 10) - 1 : index++;
+    if (type === 'n') return '\n';
+    const flag = flags || '';
+    const at = flag.includes('<') ? (previous >= 0 ? previous : 0) : (positional ? parseInt(positional, 10) - 1 : index++);
+    previous = at;
     const value = unboxJavaValue(values[at]);
-    if (type === 'd' || type === 'i') return String(Number(value) || 0);
-    if (type === 'f') return (Number(value) || 0).toFixed(precision === undefined ? 2 : Math.min(20, Number(precision) || 0));
-    if (type === 'x') return (Number(value) || 0).toString(16);
-    if (type === 'X') return (Number(value) || 0).toString(16).toUpperCase();
-    return javaValueToString(value, vm);
+    const width = widthText ? parseInt(widthText, 10) : 0;
+    const precision = precisionText === undefined ? undefined : Math.min(100, parseInt(precisionText, 10));
+    const raw = value === null || value === undefined ? null : value;
+    let body;
+    let negative = false;
+    if (type === 'd' || type === 'i') {
+      let digits = typeof raw === 'bigint' ? raw.toString() : String(Math.trunc(Number(raw) || 0));
+      negative = digits.startsWith('-');
+      if (negative) digits = digits.slice(1);
+      if (precision !== undefined) digits = digits.padStart(precision, '0');
+      if (flag.includes(',')) digits = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      body = (negative ? '-' : (flag.includes('+') ? '+' : (flag.includes(' ') ? ' ' : ''))) + digits;
+    } else if (type === 'f' || type === 'F') {
+      const number = Number(raw) || 0;
+      negative = number < 0;
+      body = Math.abs(number).toFixed(precision === undefined ? 6 : precision);
+      if (flag.includes(',')) {
+        const [intPart, frac] = body.split('.');
+        body = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (frac ? '.' + frac : '');
+      }
+      body = (negative ? '-' : (flag.includes('+') ? '+' : (flag.includes(' ') ? ' ' : ''))) + body;
+    } else if (type === 'e' || type === 'E') {
+      const number = Number(raw) || 0;
+      negative = number < 0;
+      body = Math.abs(number).toExponential(precision === undefined ? 6 : precision);
+      if (type === 'E') body = body.toUpperCase();
+      body = (negative ? '-' : (flag.includes('+') ? '+' : (flag.includes(' ') ? ' ' : ''))) + body;
+    } else if (type === 'x' || type === 'X' || type === 'o') {
+      const digits = typeof raw === 'bigint' ? raw.toString(16) : (Number(raw) || 0).toString(16);
+      body = digits;
+      if (type === 'X') body = body.toUpperCase();
+      if (precision !== undefined) body = body.padStart(precision, '0');
+      if (flag.includes('#')) body = (type === 'o' ? '0' : (type === 'X' ? '0X' : '0x')) + body;
+    } else if (type === 'b' || type === 'B') {
+      const bool = raw === null ? 'false' : (typeof raw === 'boolean' ? String(raw) : 'true');
+      body = type === 'B' ? bool.toUpperCase() : bool;
+    } else if (type === 'c' || type === 'C') {
+      body = typeof raw === 'number' ? String.fromCharCode(raw) : String(jsString(raw) ?? '').charAt(0);
+      if (type === 'C') body = body.toUpperCase();
+    } else if (type === 'h' || type === 'H') {
+      body = (typeof raw === 'bigint' ? raw.toString(16) : (Number(raw) || 0).toString(16));
+      if (type === 'H') body = body.toUpperCase();
+    } else {
+      body = javaValueToString(raw, vm);
+      if (precision !== undefined) body = body.slice(0, precision);
+      if (type === 'S') body = body.toUpperCase();
+    }
+    if (width <= body.length) return body;
+    const pad = width - body.length;
+    if (flag.includes('-')) return body + ' '.repeat(pad);
+    if (flag.includes('0') && !negative) return body.slice(0, 1) === '-' ? '-' + '0'.repeat(pad) + body.slice(1) : body.padStart(width, '0');
+    if (flag.includes('0') && negative) return '-' + '0'.repeat(pad) + body.slice(1);
+    return ' '.repeat(pad) + body;
   });
 }
 
@@ -11373,6 +11461,7 @@ CLASS_METHODS.set('toGenericString()Ljava/lang/String;', (self) => {
   const keyword = CLASS_METHODS.get('isInterface()Z')(self, [], null) ? 'interface' : 'class';
   return `public ${keyword} ${self.$name || descriptorToName(self.$descriptor || '')}`.replace(/^public(?= )/, modifiers ? 'public' : '');
 });
+CLASS_METHODS.set('isRecord()Z', () => 0);
 CLASS_METHODS.set('isSynthetic()Z', (self, _args, vm) => {
   const rc = vm?.registry?.resolve(self.$descriptor);
   return rc?.dexClass && (rc.dexClass.accessFlags & 0x1000) ? 1 : 0;
@@ -19320,5 +19409,141 @@ JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteOpenHelper;'] = nativeDef('Lan
     'onUpgrade(Landroid/database/sqlite/SQLiteDatabase;II)V': () => undefined,
     'onDowngrade(Landroid/database/sqlite/SQLiteDatabase;II)V': () => undefined,
     'onOpen(Landroid/database/sqlite/SQLiteDatabase;)V': () => undefined,
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/util/StateSet;'] = nativeDef('Landroid/util/StateSet;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () {}, {}),
+  staticMethods: {
+    'trimStateSet([II)[I': (_self, [stateSet, newSize], vm) => {
+      const source = Array.isArray(stateSet?.$data) ? stateSet.$data : [];
+      const size = Math.max(0, Math.min(toInt(newSize), source.length));
+      const result = vm.newArray('[I', size, null);
+      for (let index = 0; index < size; index += 1) result.$data[index] = toInt(source[index]);
+      return result;
+    },
+    'addState([II)[I': (_self, [stateSet, state], vm) => {
+      if (!isJavaArray(stateSet)) return null;
+      const source = stateSet.$data;
+      const result = vm.newArray('[I', source.length + 1, null);
+      for (let index = 0; index < source.length; index += 1) result.$data[index] = toInt(source[index]);
+      result.$data[source.length] = toInt(state);
+      return result;
+    },
+    'addState([I[I)[I': (_self, [stateSet, otherStateSet], vm) => {
+      if (!isJavaArray(stateSet)) return null;
+      if (!isJavaArray(otherStateSet) || !otherStateSet.$data.length) return stateSet;
+      const combined = [...stateSet.$data, ...otherStateSet.$data];
+      const result = vm.newArray('[I', combined.length, null);
+      for (let index = 0; index < combined.length; index += 1) result.$data[index] = toInt(combined[index]);
+      return result;
+    },
+    'stateSetMatches([I[I)Z': (_self, [stateSpec, stateSet]) => {
+      const spec = Array.isArray(stateSpec?.$data) ? stateSpec.$data : null;
+      if (spec === null) return true;
+      const states = Array.isArray(stateSet?.$data) ? stateSet.$data : [];
+      for (const state of spec) {
+        const wildcard = state === 0;
+        if (wildcard) continue;
+        if (!states.includes(state)) return false;
+      }
+      return true;
+    },
+    'stateSetMatches([II)Z': (_self, [stateSpec, state]) => {
+      const spec = Array.isArray(stateSpec?.$data) ? stateSpec.$data : null;
+      if (spec === null) return true;
+      for (const expected of spec) {
+        if (expected === 0) continue;
+        if (expected !== toInt(state)) return false;
+      }
+      return true;
+    },
+    'isWildcard(I)Z': (_self, [state]) => toInt(state) === 0,
+    'dump([I)Ljava/lang/String;': (_self, [stateSet]) => {
+      const values = Array.isArray(stateSet?.$data) ? stateSet.$data : [];
+      return `{${values.map((value) => toInt(value)).join(' ')}}`;
+    },
+  },
+});
+
+JAVA_CORE_CLASSES['Ljava/util/concurrent/ConcurrentHashMap;'] = nativeDef('Ljava/util/concurrent/ConcurrentHashMap;', {
+  super: 'Ljava/util/HashMap;',
+  interfaces: ['Ljava/util/concurrent/ConcurrentMap;'],
+  ctor: peerClass(function () {
+    this.map = new Map();
+  }, { map: new Map() }),
+  methods: mapMethods(),
+});
+
+JAVA_CORE_CLASSES['Ljava/util/concurrent/locks/ReentrantLock;'] = nativeDef('Ljava/util/concurrent/locks/ReentrantLock;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Ljava/util/concurrent/locks/Lock;'],
+  ctor: peerClass(function () {
+    this.owner = null;
+    this.holdCount = 0;
+  }, { owner: null, holdCount: 0 }),
+  methods: {
+    '<init>()V': () => undefined,
+    '<init>(Z)V': () => undefined,
+    'lock()V': (self) => {
+      self.holdCount = (self.holdCount ?? 0) + 1;
+    },
+    'lockInterruptibly()V': (self) => {
+      self.holdCount = (self.holdCount ?? 0) + 1;
+    },
+    'tryLock()Z': (self) => {
+      self.holdCount = (self.holdCount ?? 0) + 1;
+      return true;
+    },
+    'tryLock(JLjava/util/concurrent/TimeUnit;)Z': (self) => {
+      self.holdCount = (self.holdCount ?? 0) + 1;
+      return true;
+    },
+    'unlock()V': (self) => {
+      if ((self.holdCount ?? 0) > 0) self.holdCount -= 1;
+      if (!self.holdCount) self.owner = null;
+    },
+    'isLocked()Z': (self) => (self.holdCount ?? 0) > 0,
+    'isHeldByCurrentThread()Z': (self) => (self.holdCount ?? 0) > 0,
+    'getHoldCount()I': (self) => self.holdCount ?? 0,
+    'hasQueuedThreads()Z': () => false,
+    'getQueueLength()I': () => 0,
+    'isFair()Z': () => false,
+    'newCondition()Ljava/util/concurrent/locks/Condition;': () => null,
+  },
+});
+
+/**
+ * 协作式 VM 里的阻塞原语：不能真正挂起 JS 主线程，否则定时器和 UI 线程都会停摆。
+ * 用虚拟时钟推进来兑现 park 的等待语义，让 Future.get(timeout) 之类的轮询能按截止时间退出。
+ */
+function advanceVirtualClock(vm, milliseconds) {
+  if (!vm) return;
+  const delta = Math.max(0, Math.min(Number(milliseconds) || 0, 250));
+  vm.clockOffset = (vm.clockOffset || 0) + delta;
+  vm.parkTicks = (vm.parkTicks || 0) + 1;
+  // 协作式 VM 无法真正挂起 JS 线程：空闲 worker 会 park 后立刻被唤醒并无限自旋。
+  // 达到预算后结束该线程任务，避免一个后台线程吃满指令上限、阻塞整个 UI。
+  if (vm.parkTicks > 4000) {
+    vm.parkTicks = 0;
+    throw new Error('vm-thread-exit');
+  }
+}
+
+JAVA_CORE_CLASSES['Ljava/util/concurrent/locks/LockSupport;'] = nativeDef('Ljava/util/concurrent/locks/LockSupport;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () {}, {}),
+  staticMethods: {
+    'park()V': (_self, _args, vm) => { advanceVirtualClock(vm, 1); },
+    'park(Ljava/lang/Object;)V': (_self, _args, vm) => { advanceVirtualClock(vm, 1); },
+    'parkNanos(J)V': (_self, [nanos], vm) => { advanceVirtualClock(vm, Number(toLong(nanos)) / 1e6); },
+    'parkNanos(Ljava/lang/Object;J)V': (_self, [_blocker, nanos], vm) => { advanceVirtualClock(vm, Number(toLong(nanos)) / 1e6); },
+    'parkUntil(J)V': (_self, [deadline], vm) => {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      advanceVirtualClock(vm, Number(toLong(deadline)) - now);
+    },
+    'unpark(Ljava/lang/Thread;)V': () => undefined,
+    'getBlocker(Ljava/lang/Thread;)Ljava/lang/Object;': () => null,
   },
 });

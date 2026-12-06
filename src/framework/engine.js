@@ -161,6 +161,13 @@ export class EmulatorEngine {
     const styleId = pick(activityNode) ?? pick(application);
     if (styleId && loadThemeFromStyleId(vm, styleId)) {
       vm.themeStyleId = styleId;
+      if (vm.nightMode === null || vm.nightMode === undefined) {
+        const dark = themeStyleIsDark(vm.resources?.table, styleId);
+        if (dark !== null) {
+          vm.nightMode = dark;
+          vm.resources?.setNightMode?.(dark);
+        }
+      }
       this.onLog({ level: 'info', tag: 'engine', message: `应用主题 0x${styleId.toString(16)}` });
     }
   }
@@ -200,6 +207,21 @@ export class EmulatorEngine {
     const context = contextFacade(vm);
     vm.contextObject = context;
     if (!DBG.noThemeApply) this.applyManifestTheme(vm, apk);
+    // 应用主题可能是深色（例如 Theme.Material3.Dark）；让资源变体与主题明暗保持一致。
+    if (vm.nightMode === null || vm.nightMode === undefined) {
+      let dark = themeStyleIsDark(resources.table, vm.themeStyleId);
+      if (dark === null) {
+        const surface = vm.themeAttributes?.colorSurface ?? vm.themeAttributes?.colorBackground;
+        if (typeof surface === 'number' && (surface >>> 24) >= 0x80) {
+          const luminance = (0.299 * ((surface >> 16) & 0xff) + 0.587 * ((surface >> 8) & 0xff) + 0.114 * (surface & 0xff)) / 255;
+          dark = luminance < 0.5;
+        }
+      }
+      if (dark) {
+        vm.nightMode = true;
+        resources.setNightMode(true);
+      }
+    }
     vm.resourcesObject = vm.wrapPeer({
       resources,
       constructor: { $descriptor: 'Landroid/content/res/Resources;' },
@@ -277,6 +299,9 @@ export class EmulatorEngine {
     if (this.screen?.decorView) {
       const peer = vm.registry.getPeer(activity, descriptor);
       peer?.relayout?.();
+      const background = vm.themeAttributes?.windowBackground;
+      const resolved = resolveWindowBackgroundColor(vm, background);
+      if (resolved !== null) this.screen.windowBackgroundColor = resolved;
       this.screen.invalidate?.();
     }
 
@@ -292,4 +317,40 @@ export class EmulatorEngine {
   wrapView(view) {
     return viewObject(this.vm, view);
   }
+}
+
+/**
+ * 沿主题 style 的 parent 链判断是否为深色主题（Theme.*.Dark / *.Night）。
+ * 无法判断时返回 null。
+ */
+function themeStyleIsDark(table, styleId) {
+  if (!table || !styleId) return null;
+  let id = styleId >>> 0;
+  const seen = new Set();
+  let found = null;
+  for (let depth = 0; depth < 32 && id && !seen.has(id); depth++) {
+    seen.add(id);
+    const entry = table.getEntry?.(id);
+    const key = String(entry?.key || '');
+    if (/(^|[.\s])Dark([.\s]|$)|Night/i.test(key)) { found = true; break; }
+    if (/(^|[.\s])Light([.\s]|$)/i.test(key)) { found = false; break; }
+    id = entry?.bag?.parent >>> 0;
+  }
+  return found;
+}
+
+/**
+ * 主题里的 windowBackground 往往是资源引用（如 0x01010031），不是 ARGB 颜色。
+ * 只有真正带 alpha 的颜色才直接使用；否则尝试解析资源，失败时返回 null 保留默认浅色窗口底。
+ */
+function resolveWindowBackgroundColor(vm, value) {
+  if (typeof value !== 'number') return null;
+  // 资源 id 形如 0x01xxxxxx，高字节为 1；真正的颜色高字节至少是 0x80。
+  if ((value >>> 24) >= 0x80) return value >>> 0;
+  const resolved = vm?.resources?.resolve?.(value >>> 0);
+  if (typeof resolved === 'number' && (resolved >>> 24) >= 0x80) return resolved >>> 0;
+  if (resolved && typeof resolved === 'object' && typeof resolved.color === 'number' && (resolved.color >>> 24) >= 0x80) {
+    return resolved.color >>> 0;
+  }
+  return null;
 }

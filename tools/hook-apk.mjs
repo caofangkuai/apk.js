@@ -73,7 +73,7 @@ const engine = new EmulatorEngine({
   width,
   height,
   density,
-  nightMode: process.env.RENDER_NIGHT === '1',
+  nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
   xposed,
 });
 engine.attachCanvas(canvas);

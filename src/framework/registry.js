@@ -1,5 +1,5 @@
 import { JavaVM, descriptorOfValue, parseParameterDescriptors } from '../runtime/vm.js';
-import { floatBitsToNumber, numberToFloatBits, toInt } from '../runtime/values.js';
+import { floatBitsToNumber, numberToFloatBits, toInt, toLong } from '../runtime/values.js';
 import { applyCompatMethods } from './compat.js';
 import { NativeClassDef } from '../runtime/class-registry.js';
 import { JAVA_CORE_CLASSES, deviceCapabilities, hardwareIdentity, jsString, nativeDef, VIRTUAL_FS, readFsText, inputStreamData, inputStreamCursor, readInputStreamInto, sharedPreferencesFor, reloadSharedPreferencesFor, annotationObject } from './java-core.js';
@@ -6605,6 +6605,99 @@ export function buildFrameworkDefinitions(vm) {
     })
   );
 
+  defs.push(nativeDef('Landroid/content/ContentValues;', {
+    super: 'Ljava/lang/Object;',
+    ctor: class ContentValuesPeer {
+      constructor() {
+        this.values = new Map();
+      }
+    },
+    methods: {
+      '<init>()V': (self) => {
+        self.values = new Map();
+      },
+      'put(Ljava/lang/String;Ljava/lang/String;)V': (self, [key, value]) => {
+        self.values.set(jsString(key), value === null || value === undefined ? null : jsString(value));
+      },
+      'put(Ljava/lang/String;Ljava/lang/Integer;)V': (self, [key, value]) => {
+        self.values.set(jsString(key), value === null ? null : toInt(value));
+      },
+      'put(Ljava/lang/String;Ljava/lang/Long;)V': (self, [key, value]) => {
+        self.values.set(jsString(key), value === null ? null : toLong(value));
+      },
+      'put(Ljava/lang/String;Ljava/lang/Boolean;)V': (self, [key, value]) => {
+        self.values.set(jsString(key), value === null ? null : (value ? 1 : 0));
+      },
+      'put(Ljava/lang/String;Ljava/lang/Double;)V': (self, [key, value]) => {
+        self.values.set(jsString(key), value === null ? null : Number(value) || 0);
+      },
+      'put(Ljava/lang/String;Ljava/lang/Float;)V': (self, [key, value]) => {
+        self.values.set(jsString(key), value === null ? null : Math.fround(Number(value) || 0));
+      },
+      'put(Ljava/lang/String;Ljava/lang/Byte;)V': (self, [key, value]) => {
+        self.values.set(jsString(key), value === null ? null : toInt(value));
+      },
+      'put(Ljava/lang/String;[B)V': (self, [key, value]) => {
+        self.values.set(jsString(key), value ?? null);
+      },
+      'putNull(Ljava/lang/String;)V': (self, [key]) => {
+        self.values.set(jsString(key), null);
+      },
+      'get(Ljava/lang/String;)Ljava/lang/Object;': (self, [key]) => self.values.get(jsString(key)) ?? null,
+      'getAsString(Ljava/lang/String;)Ljava/lang/String;': (self, [key]) => {
+        const value = self.values.get(jsString(key));
+        return value === undefined || value === null ? null : String(value);
+      },
+      'getAsInteger(Ljava/lang/String;)Ljava/lang/Integer;': (self, [key]) => {
+        const value = self.values.get(jsString(key));
+        return value === undefined || value === null ? null : toInt(value);
+      },
+      'getAsLong(Ljava/lang/String;)Ljava/lang/Long;': (self, [key]) => {
+        const value = self.values.get(jsString(key));
+        return value === undefined || value === null ? null : toLong(value);
+      },
+      'getAsBoolean(Ljava/lang/String;)Ljava/lang/Boolean;': (self, [key]) => {
+        const value = self.values.get(jsString(key));
+        if (value === undefined || value === null) return null;
+        return value === true || (typeof value === 'number' && value !== 0) || value === 'true' ? 1 : 0;
+      },
+      'getAsDouble(Ljava/lang/String;)Ljava/lang/Double;': (self, [key]) => {
+        const value = self.values.get(jsString(key));
+        return value === undefined || value === null ? null : Number(value) || 0;
+      },
+      'getAsFloat(Ljava/lang/String;)Ljava/lang/Float;': (self, [key]) => {
+        const value = self.values.get(jsString(key));
+        return value === undefined || value === null ? null : Math.fround(Number(value) || 0);
+      },
+      'containsKey(Ljava/lang/String;)Z': (self, [key]) => self.values.has(jsString(key)) ? 1 : 0,
+      'remove(Ljava/lang/String;)V': (self, [key]) => {
+        self.values.delete(jsString(key));
+      },
+      'size()I': (self) => self.values.size,
+      'clear()V': (self) => {
+        self.values.clear();
+      },
+      'putAll(Landroid/content/ContentValues;)V': (self, [other]) => {
+        const values = (other?.$peer ?? other)?.values;
+        if (values instanceof Map) for (const [key, value] of values) self.values.set(key, value);
+      },
+      'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+        const values = (other?.$peer ?? other)?.values;
+        if (!(values instanceof Map) || values.size !== self.values.size) return 0;
+        for (const [key, value] of self.values) {
+          if (!values.has(key) || values.get(key) !== value) return 0;
+        }
+        return 1;
+      },
+      'hashCode()I': (self) => self.values.size,
+      'toString()Ljava/lang/String;': (self) => {
+        const parts = [];
+        for (const [key, value] of self.values) parts.push(`${key}=${value}`);
+        return parts.join(' ');
+      },
+    },
+  }));
+
   defs.push(nativeDef('Landroid/content/ContextWrapper;', {
     super: 'Landroid/content/Context;',
     ctor: class ContextWrapperPeer {
@@ -6828,22 +6921,32 @@ export function buildFrameworkDefinitions(vm) {
       'isConfigurationContext()Z': (self, _args, vm) => (contextState(vm, self).isConfigurationContext ? 1 : 0),
     },
   }));
+  const contextThemeWrapperPeer = class ContextThemeWrapperPeer {
+    constructor(vm, context) { this.vm = vm; this.base = context ?? null; this.theme = null; }
+  };
+  const contextThemeWrapperMethods = {
+    '<init>(Landroid/content/Context;)V': (self, [context]) => { self.base = context ?? null; },
+    '<init>(Landroid/content/Context;I)V': (self, [context, styleId], vm) => {
+      self.base = context ?? null;
+      if (typeof styleId === 'number' && styleId) loadThemeFromStyleId(vm, styleId >>> 0);
+    },
+    '<init>(Landroid/content/Context;Landroid/content/res/Resources$Theme;)V': (self, [context, theme]) => { self.base = context ?? null; self.theme = theme ?? null; },
+    'getTheme()Landroid/content/res/Resources$Theme;': (self, _args, vm) => {
+      if (!self.theme) self.theme = getThemeObject(vm);
+      return self.theme;
+    },
+    'setTheme(I)V': () => undefined,
+  };
   defs.push(nativeDef('Landroid/content/ContextThemeWrapper;', {
     super: 'Landroid/content/ContextWrapper;',
-    ctor: class ContextThemeWrapperPeer { constructor(vm, context) { this.vm = vm; this.base = context ?? null; this.theme = null; } },
-    methods: {
-      '<init>(Landroid/content/Context;)V': (self, [context]) => { self.base = context ?? null; },
-      '<init>(Landroid/content/Context;I)V': (self, [context, styleId], vm) => {
-        self.base = context ?? null;
-        if (typeof styleId === 'number' && styleId) loadThemeFromStyleId(vm, styleId >>> 0);
-      },
-      '<init>(Landroid/content/Context;Landroid/content/res/Resources$Theme;)V': (self, [context, theme]) => { self.base = context ?? null; self.theme = theme ?? null; },
-      'getTheme()Landroid/content/res/Resources$Theme;': (self, _args, vm) => {
-        if (!self.theme) self.theme = getThemeObject(vm);
-        return self.theme;
-      },
-      'setTheme(I)V': () => undefined,
-    },
+    ctor: contextThemeWrapperPeer,
+    methods: contextThemeWrapperMethods,
+  }));
+  // AOSP 的公开类位于 android.view 包，AppCompat 与各应用都以它为声明类构造主题上下文。
+  defs.push(nativeDef('Landroid/view/ContextThemeWrapper;', {
+    super: 'Landroid/content/ContextWrapper;',
+    ctor: contextThemeWrapperPeer,
+    methods: contextThemeWrapperMethods,
   }));
 
   defs.push(
@@ -7489,9 +7592,8 @@ export function buildFrameworkDefinitions(vm) {
     })
   );
 
-  defs.push(
-    nativeDef('Landroid/os/Bundle;', {
-      super: 'Ljava/lang/Object;',
+  const bundleDef = nativeDef('Landroid/os/Bundle;', {
+      super: 'Landroid/os/BaseBundle;',
       ctor: class BundlePeer {
         constructor() {
           this.map = new Map();
@@ -7526,6 +7628,10 @@ export function buildFrameworkDefinitions(vm) {
           self.map.set(jsString(key), value);
         },
         'getLong(Ljava/lang/String;)J': (self, [key]) => BigInt(self.map.get(jsString(key)) ?? 0),
+        'getLong(Ljava/lang/String;J)J': (self, [key, fallback]) => {
+          const name = jsString(key);
+          return self.map.has(name) ? BigInt(self.map.get(name) ?? 0) : BigInt(fallback ?? 0);
+        },
         'putDouble(Ljava/lang/String;D)V': (self, [key, value]) => {
           self.map.set(jsString(key), value);
         },
@@ -7712,6 +7818,16 @@ export function buildFrameworkDefinitions(vm) {
           return bundle ?? null;
         },
       },
+  });
+  // AOSP 中 Bundle extends BaseBundle；APK 会以 BaseBundle 为声明类调用 getLong/putLong 等，
+  // 仅注册 Bundle 会让这些 invoke 解析失败并退化为默认值（例如 Fragment 参数 note_id 变成 0）。
+  defs.push(bundleDef);
+  defs.push(
+    nativeDef('Landroid/os/BaseBundle;', {
+      super: 'Ljava/lang/Object;',
+      ctor: bundleDef.ctor,
+      methods: bundleDef.methods,
+      staticMethods: bundleDef.staticMethods,
     })
   );
 
@@ -11325,7 +11441,8 @@ function inputMethodManagerInstance(vm) {
             const existing = child.$layoutParamsObject;
             if (existing && existing.$fields) {
               child.layoutParams = coerceLayoutParams(existing);
-            } else {
+            } else if (!child.layoutParams) {
+              // 与 AOSP 一致：已有 LayoutParams 时保留，只有缺失才生成默认值。
               const lp = adoptLayoutParams(self.vm, self, null);
               if (lp) {
                 child.layoutParams = coerceLayoutParams(lp);
@@ -11341,7 +11458,7 @@ function inputMethodManagerInstance(vm) {
             const existing = child.$layoutParamsObject;
             if (existing && existing.$fields) {
               child.layoutParams = coerceLayoutParams(existing);
-            } else {
+            } else if (!child.layoutParams) {
               const lp = adoptLayoutParams(self.vm, self, null);
               if (lp) {
                 child.layoutParams = coerceLayoutParams(lp);
@@ -13690,9 +13807,9 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         self.classDesc ? vm.getClassObject(self.classDesc) : null,
       'getType()Ljava/lang/Class;': (self, _args, vm) =>
         self.type && vm ? vm.getClassObject(self.type) : null,
-      'getModifiers()I': () => 1,
-      'isEnumConstant()Z': () => false,
-      'isSynthetic()Z': () => false,
+      'getModifiers()I': (self) => (typeof self.modifiers === 'number' ? self.modifiers : 1),
+      'isEnumConstant()Z': (self) => ((self.modifiers || 0) & 0x4000) !== 0,
+      'isSynthetic()Z': (self) => ((self.modifiers || 0) & 0x1000) !== 0,
       'equals(Ljava/lang/Object;)Z': (self, [other]) =>
         !!other && other.name === self.name && other.classDesc === self.classDesc,
       'hashCode()I': (self) => hashCode(`${self.classDesc}#${self.name}`),
@@ -13812,7 +13929,7 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         'setText(I)V': (self, [resId]) => self.view?.setText(self.vm.resources.getString(resId >>> 0)),
         'setTextAppearance(Landroid/content/Context;I)V': (self, _args, _vm, resId) => applyTextAppearance(self, _args[1]),
         'setTextAppearance(I)V': (self, [resId]) => applyTextAppearance(self, resId),
-        'getText()Ljava/lang/CharSequence;': (self) => self.view?.getText() ?? '',
+        'getText()Ljava/lang/CharSequence;': (self) => self.view?.getText?.() ?? '',
         'setTextSize(F)V': (self, [size]) => self.view?.setTextSize(Number(size)),
         'setTextSize(IF)V': (self, [unit, size]) => self.view?.setTextSize(convertDimension({ dimension: { value: Number(size), unit: unit === 2 ? 'sp' : 'dp' } }, self.vm.resources.density)),
         'setTextColor(I)V': (self, [color], vm) => {
@@ -14197,7 +14314,9 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
         'setWebChromeClient(Landroid/webkit/WebChromeClient;)V': (self, [client]) => {
           if (self.view) self.view.webChromeClient = client?.$peer || null;
         },
-        'setBackgroundColor(I)V': (self, [color]) => self.view?.setBackgroundColor?.(color >>> 0),
+        'setBackgroundColor(I)V': (self, [color]) => {
+          self.view?.setBackgroundColor?.(color >>> 0);
+        },
         'setLayerType(ILandroid/graphics/Paint;)V': () => undefined,
         'setInitialScale(I)V': () => undefined,
         'clearCache(Z)V': () => undefined,
@@ -15363,12 +15482,25 @@ function vmShowChild(self, index) {
           if (hostUses24Hour()) return self.format24 ?? self.format12 ?? 'H:mm';
           return self.format12 ?? self.format24 ?? 'h:mm a';
         },
+        'onAttachedToWindow()V': (self) => {
+          self.attachedToWindow = true;
+          startTextClockTicker(self);
+        },
+        'onDetachedFromWindow()V': (self) => {
+          self.attachedToWindow = false;
+          stopTextClockTicker(self);
+        },
+        'onVisibilityChanged(Landroid/view/View;I)V': (self, [_changed, visibility]) => {
+          if (toInt(visibility) === 0) {
+            self.attachedToWindow = true;
+            startTextClockTicker(self);
+          } else {
+            stopTextClockTicker(self);
+          }
+        },
         'refreshTime()V': (self) => {
           if (self.clockTickDisabled) return;
-          const format = hostUses24Hour() ? (self.format24 ?? 'H:mm') : (self.format12 ?? 'h:mm a');
-          const text = formatClockText(format, new Date());
-          self.view?.setText?.(text);
-          self.view?.invalidate?.();
+          refreshTextClockNow(self);
         },
         'disableClockTick()V': (self) => {
           self.clockTickDisabled = true;
@@ -32842,6 +32974,25 @@ function resourcesConfigurationDiff(current, next) {
   return changes;
 }
 
+function resolveArrayItems(vm, resId) {
+  const value = vm.resources?.resolve?.(resId >>> 0);
+  const table = vm.resources?.table;
+  const resolveItem = (item) => {
+    if (item && typeof item === 'object' && 'reference' in item) {
+      return (table?.resolve ? table.resolve(item.reference >>> 0) : vm.resources.resolve(item.reference >>> 0));
+    }
+    return item;
+  };
+  if (Array.isArray(value)) return value.map(resolveItem);
+  // arsc 把 <array> 解析成 { parent, items: Map<itemId, value{reference}> }，按 itemId 升序即声明顺序。
+  if (value && value.items instanceof Map) {
+    return [...value.items.entries()].sort((a, b) => a[0] - b[0]).map(([, item]) => resolveItem(item));
+  }
+  if (value && Array.isArray(value.$data)) return value.$data;
+  if (value && Array.isArray(value.items)) return value.items;
+  return [];
+}
+
   defs.push(
     nativeDef('Landroid/content/res/Resources;', {
       super: 'Ljava/lang/Object;',
@@ -32855,12 +33006,12 @@ function resourcesConfigurationDiff(current, next) {
         'getInteger(I)I': (self, [resId], vm) => vm.resources.getInteger(resId >>> 0),
         'getQuantityString(II)Ljava/lang/String;': (self, [resId], vm) => vm.resources.getString(resId >>> 0),
         'getStringArray(I)[Ljava/lang/String;': (self, [resId], vm) => {
-          const value = vm.resources.resolve(resId >>> 0);
-          return Array.isArray(value) ? value : [];
+          const items = resolveArrayItems(vm, resId).map((item) => jsString(item));
+          return vm.newArray('[Ljava/lang/String;', items.length, items);
         },
         'getIntArray(I)[I': (self, [resId], vm) => {
-          const value = vm.resources.resolve(resId >>> 0);
-          return Array.isArray(value) ? value : [];
+          const items = resolveArrayItems(vm, resId).map((item) => toInt(item));
+          return vm.newArray('[I', items.length, items);
         },
         'getDimension(I)F': (self, [resId], vm) => vm.resources.getDimensionPixelSize(resId >>> 0),
         'getDimensionPixelSize(I)I': (self, [resId], vm) => vm.resources.getDimensionPixelSize(resId >>> 0),
@@ -32955,8 +33106,8 @@ function resourcesConfigurationDiff(current, next) {
           return text === null || text === undefined || text === '' ? def ?? '' : text;
         },
         'getTextArray(I)[Ljava/lang/CharSequence;': (self, [resId], vm) => {
-          const value = vm.resources.resolve(resId >>> 0);
-          return Array.isArray(value) ? value : [];
+          const items = resolveArrayItems(vm, resId).map((item) => jsString(item));
+          return vm.newArray('[Ljava/lang/CharSequence;', items.length, items);
         },
         'obtainTypedArray(I)Landroid/content/res/TypedArray;': (self, [resId], vm) => {
           const value = vm.resources.resolve(resId >>> 0);
@@ -33516,6 +33667,7 @@ function resourcesConfigurationDiff(current, next) {
   defs.push(...cryptoDefs());
   defs.push(...settingsDefs());
   defs.push(...audioDefs());
+  defs.push(...ringtoneDefs());
   applyCompatMethods(defs);
   return defs;
 }
@@ -37091,7 +37243,9 @@ function viewMethods() {
           : null
       );
     },
-    'setBackgroundColor(I)V': (self, [color]) => self.view?.setBackgroundColor(color >>> 0),
+    'setBackgroundColor(I)V': (self, [color]) => {
+      self.view?.setBackgroundColor(color >>> 0);
+    },
     'setBackground(Landroid/graphics/drawable/Drawable;)V': (self, [drawable]) => self.view?.setBackground(drawable),
     'setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V': (self, [drawable]) => self.view?.setBackground(drawable),
     'setBackgroundResource(I)V': (self, [resId], vm) => {
@@ -37395,6 +37549,10 @@ function viewMethods() {
           // 继续走下方重建逻辑
         }
       }
+      // AOSP 在 View 尚未加入父容器时 getLayoutParams() 返回 null；
+      // 只有 XML 里真的声明了 layout_* 属性才合成 LayoutParams。
+      const attached = !!view.layoutParams || !!view.$layoutParamsAttrSet;
+      if (!attached) return null;
       const params = view.layoutParams || { width: -2, height: -2 };
       let object = buildLayoutParamsViaDex(
         vm,
@@ -37425,6 +37583,8 @@ function viewMethods() {
       const raw = params?.$layoutParams || params;
       if (raw && typeof raw === 'object') {
         const merged = { ...raw };
+        // dex 侧生成的 LayoutParams 不带宿主解析出的 RelativeLayout 规则，保留旧规则。
+        if (!merged.rules && self.view.layoutParams?.rules) merged.rules = self.view.layoutParams.rules;
         const fields = params?.$fields;
         if (fields) {
           for (const axis of ['width', 'height', 'x', 'y', 'leftMargin', 'topMargin', 'rightMargin', 'bottomMargin', 'gravity', 'weight', 'startMargin', 'endMargin', 'column', 'span']) {
@@ -41187,4 +41347,123 @@ function aesDecryptCbc(key, iv, data) {
     prev = block;
   }
   return pkcs7Unpad(out);
+}
+
+function ringtoneDefs() {
+  const defaultRingtoneName = (type) => {
+    switch (toInt(type)) {
+      case 4: return 'alarm_alert';
+      case 2: return 'notification_sound';
+      default: return 'ringtone';
+    }
+  };
+  const defaultRingtoneUri = (vm, type) => uriObject(vm, `content://settings/system/${defaultRingtoneName(type)}`);
+  const makeRingtone = (vm, uri) => {
+    const object = vm.allocateRawObject('Landroid/media/Ringtone;');
+    object.$peer = { vm, uri: uri ?? null, playing: false, looping: false, streamType: 2, volume: 1 };
+    return object;
+  };
+
+  return [
+    nativeDef('Landroid/media/Ringtone;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'setStreamType(I)V': (self, [type]) => { self.streamType = toInt(type); },
+        'getStreamType()I': (self) => toInt(self.streamType ?? 2),
+        'play()V': (self) => { self.playing = true; },
+        'stop()V': (self) => { self.playing = false; },
+        'isPlaying()Z': (self) => !!self.playing,
+        'setLooping(Z)V': (self, [looping]) => { self.looping = !!looping; },
+        'isLooping()Z': (self) => !!self.looping,
+        'setVolume(F)V': (self, [volume]) => { self.volume = Number(volume); },
+        'adjustVolume(IF)V': (self, [direction, factor]) => {
+          self.volume = Math.max(0, Math.min(1, (self.volume ?? 1) + toInt(direction) * Number(factor)));
+        },
+        'getTitle(Landroid/content/Context;)Ljava/lang/String;': () => '',
+        'getUri()Landroid/net/Uri;': (self) => self.uri ?? null,
+        'setAudioAttributes(Landroid/media/AudioAttributes;)V': () => undefined,
+        'setOnCompletionListener(Landroid/media/AudioManager$OnCompletionListener;)V': () => undefined,
+        'release()V': (self) => { self.playing = false; },
+      },
+    }),
+    nativeDef('Landroid/media/RingtoneManager;', {
+      super: 'Ljava/lang/Object;',
+      staticFields: new Map([
+        ['TYPE_RINGTONE:I', 1],
+        ['TYPE_NOTIFICATION:I', 2],
+        ['TYPE_ALARM:I', 4],
+        ['TYPE_ALL:I', 7],
+        ['ACTION_RINGTONE_PICKER:Ljava/lang/String;', 'android.intent.action.RINGTONE_PICKER'],
+        ['EXTRA_RINGTONE_PICKED_URI:Ljava/lang/String;', 'android.intent.extra.ringtone.PICKED_URI'],
+        ['EXTRA_RINGTONE_SHOW_DEFAULT:Ljava/lang/String;', 'android.intent.extra.ringtone.SHOW_DEFAULT'],
+        ['EXTRA_RINGTONE_SHOW_SILENT:Ljava/lang/String;', 'android.intent.extra.ringtone.SHOW_SILENT'],
+        ['EXTRA_RINGTONE_TYPE:Ljava/lang/String;', 'android.intent.extra.ringtone.TYPE'],
+        ['EXTRA_RINGTONE_TITLE:Ljava/lang/String;', 'android.intent.extra.ringtone.TITLE'],
+        ['EXTRA_RINGTONE_DEFAULT_URI:Ljava/lang/String;', 'android.intent.extra.ringtone.DEFAULT_URI'],
+        ['EXTRA_RINGTONE_EXISTING_URI:Ljava/lang/String;', 'android.intent.extra.ringtone.EXISTING_URI'],
+        ['EXTRA_RINGTONE_INCLUDE_DRM:Ljava/lang/String;', 'android.intent.extra.ringtone.INCLUDE_DRM'],
+        ['EXTRA_RINGTONE_AUDIO_ATTRIBUTES:Ljava/lang/String;', 'android.intent.extra.ringtone.AUDIO_ATTRIBUTES'],
+      ]),
+      methods: {
+        '<init>(Landroid/content/Context;)V': (self, [context]) => { self.context = context ?? null; },
+        '<init>(Landroid/content/Context;Z)V': (self, [context]) => { self.context = context ?? null; },
+        'getRingtone(I)Landroid/media/Ringtone;': (self, [_position], vm) => makeRingtone(vm, null),
+        'setType(I)V': (self, [type]) => { self.type = toInt(type); },
+        'getType()I': (self) => toInt(self.type ?? 1),
+        'stopPreviousRingtone()V': (self) => {
+          const peer = self.previousRingtone?.$peer ?? self.previousRingtone;
+          if (peer) peer.playing = false;
+        },
+        'getCursor()Landroid/database/Cursor;': () => null,
+        'inferStreamType()I': () => 2,
+      },
+      staticMethods: {
+        'getDefaultUri(I)Landroid/net/Uri;': (_self, [type], vm) => defaultRingtoneUri(vm, type),
+        'getActualDefaultRingtoneUri(Landroid/content/Context;I)Landroid/net/Uri;': (_self, [_context, type], vm) =>
+          defaultRingtoneUri(vm, type),
+        'getRingtone(Landroid/content/Context;Landroid/net/Uri;)Landroid/media/Ringtone;': (_self, [_context, uri], vm) =>
+          makeRingtone(vm, uri),
+        'setActualDefaultRingtoneUri(Landroid/content/Context;ILandroid/net/Uri;)V': () => undefined,
+        'getValidRingtoneUri(Landroid/content/Context;)Landroid/net/Uri;': (_self, [_context], vm) => defaultRingtoneUri(vm, 1),
+        'isDefault(Landroid/net/Uri;)Z': () => false,
+        'getDefaultType(Landroid/net/Uri;)I': () => 0,
+      },
+    }),
+  ];
+}
+
+function textClockCurrentFormat(self) {
+  return hostUses24Hour() ? (self.format24 ?? 'H:mm') : (self.format12 ?? 'h:mm a');
+}
+
+function refreshTextClockNow(self) {
+  if (self.clockTickDisabled) return;
+  const text = formatClockText(textClockCurrentFormat(self), new Date());
+  self.view?.setText?.(text);
+  self.view?.invalidate?.();
+}
+
+/** 等价于 AOSP TextClock 的 onAttachedToWindow：立即刷新并每秒更新一次。 */
+function startTextClockTicker(self) {
+  if (self.clockTicker) return;
+  refreshTextClockNow(self);
+  if (typeof setTimeout !== 'function') return;
+  const tick = () => {
+    if (!self.attachedToWindow) {
+      self.clockTicker = null;
+      return;
+    }
+    refreshTextClockNow(self);
+    self.clockTicker = setTimeout(tick, 1000);
+    self.clockTicker?.unref?.();
+  };
+  self.clockTicker = setTimeout(tick, 1000);
+  self.clockTicker?.unref?.();
+}
+
+function stopTextClockTicker(self) {
+  if (self.clockTicker) {
+    clearTimeout(self.clockTicker);
+    self.clockTicker = null;
+  }
 }

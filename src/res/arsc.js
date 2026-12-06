@@ -203,9 +203,10 @@ export class ResourceTable {
     return entry.value;
   }
 
-  setConfig(locale = null, density = 0) {
+  setConfig(locale = null, density = 0, night = false) {
     this.locale = locale;
     this.density = density;
+    this.night = !!night;
     this.entries.clear();
     for (const [resId, variants] of this.variants) {
       this.entries.set(resId, this.pickVariant(variants, resId));
@@ -215,8 +216,9 @@ export class ResourceTable {
   pickVariant(variants, resId) {
     if (!variants || variants.length === 0) return null;
     if (variants.length === 1) return variants[0];
-    const wantLang = (this.locale || '').split(/[-_]/)[0].toLowerCase();
-    const wantCountry = (this.locale || '').split(/[-_]/)[1]?.toLowerCase() || '';
+    const localeText = typeof this.locale === 'string' ? this.locale : '';
+    const wantLang = localeText.split(/[-_]/)[0].toLowerCase();
+    const wantCountry = localeText.split(/[-_]/)[1]?.toLowerCase() || '';
     let best = null;
     let bestScore = -Infinity;
     for (const v of variants) {
@@ -237,6 +239,8 @@ export class ResourceTable {
       }
       if (c.orientation) score -= 20;
       if (c.sdkVersion) score -= 2;
+      const nightBits = (c.uiMode || 0) & 0x30;
+      if (nightBits) score += (nightBits === 0x20) === !!this.night ? 60 : -1000;
       score += configRank(c) * 0.001;
       if (score > bestScore) {
         bestScore = score;
@@ -305,6 +309,7 @@ function readConfig(reader, start, size) {
     orientation: view.getUint8(base + 12),
     density: view.getUint16(base + 14, true),
     sdkVersion: size >= 24 ? view.getUint16(base + 12 + 12, true) : 0,
+    uiMode: size >= 32 ? view.getUint8(base + 29) : 0,
   };
   return config;
 }

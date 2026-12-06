@@ -849,7 +849,7 @@ export class RelativeLayout extends ViewGroup {
         const lp = child.layoutParams || this.generateDefaultLayoutParams();
         const rules = (lp && lp.rules) || {};
         const cw = child.getMeasuredWidth();
-        const ch = child.getMeasuredHeight();
+        let ch = child.getMeasuredHeight();
         const ml = lp.leftMargin || 0;
         const mt = lp.topMargin || 0;
         const mr = lp.rightMargin || 0;
@@ -885,6 +885,17 @@ export class RelativeLayout extends ViewGroup {
           const b = relTo(key);
           if (b === undefined) ready = false;
           else if (b) apply(b);
+        }
+        // AOSP 中带 layout_above 且高度 MATCH_PARENT 的子视图会被压缩到锚点上方，
+        // 而不是以完整父高向上溢出。
+        if (ready && rules.above !== undefined && rules.above !== null && y < this.paddingTop) {
+          const anchor = relTo('above');
+          const available = anchor ? anchor.top - this.paddingTop - mt - mb : 0;
+          if (available > 0 && available < ch) {
+            ch = available;
+            child.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY));
+          }
+          y = this.paddingTop + mt;
         }
         if (!ready) { deferred.push(child); continue; }
         place(child, x, y, cw, ch);

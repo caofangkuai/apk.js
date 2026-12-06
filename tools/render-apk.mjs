@@ -43,7 +43,10 @@ canvas.removeEventListener = () => {};
 canvas.setPointerCapture = () => {};
 canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width, height });
 
-const engine = new EmulatorEngine({ onLog: () => {}, width, height, density, nightMode: process.env.RENDER_NIGHT === '1' });
+const engine = new EmulatorEngine({
+  onLog: () => {}, width, height, density,
+  nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
+});
 engine.attachCanvas(canvas);
 
 const apk = await loadApkFiles(await JSZip.loadAsync(fs.readFileSync(apkPath)));

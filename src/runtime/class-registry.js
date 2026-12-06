@@ -201,22 +201,29 @@ export class ClassRegistry {
     }
     const def = descriptor ? this.nativeDefs.get(descriptor) : null;
     if (!def || !def.ctor) {
-      let cursor = null;
-      if (receiver.$dexClass) {
-        cursor = receiver.$dexClass.superclass;
-      } else if (def) {
-        cursor = def.superDescriptor;
-      } else if (descriptor) {
-        cursor = this.resolve(descriptor)?.superDescriptor || null;
-      }
-      while (cursor) {
-        const candidate = this.nativeDefs.get(cursor);
-        if (candidate && candidate.ctor) {
-          receiver.$peer = new candidate.ctor(this.vm, receiver);
-          return receiver.$peer;
+      const tryCtorChain = (start) => {
+        let cursor = start;
+        while (cursor) {
+          const candidate = this.nativeDefs.get(cursor);
+          if (candidate && candidate.ctor) {
+            receiver.$peer = new candidate.ctor(this.vm, receiver);
+            return true;
+          }
+          const rc = this.resolve(cursor);
+          cursor = rc?.superDescriptor || null;
         }
-        const rc = this.resolve(cursor);
-        cursor = rc?.superDescriptor || null;
+        return false;
+      };
+      // 自定义 View 常常继承我们未单独建模的框架控件（如 TextClock）。若实际类链找不到
+      // 带 ctor 的宿主定义，再回退到实际声明该 native 方法的 preferredDescriptor。
+      const starts = [];
+      if (receiver.$dexClass) starts.push(receiver.$dexClass.superclass);
+      if (def) starts.push(def.superDescriptor);
+      else if (descriptor) starts.push(this.resolve(descriptor)?.superDescriptor || null);
+      starts.push(descriptor);
+      if (preferredDescriptor && preferredDescriptor !== descriptor) starts.push(preferredDescriptor);
+      for (const start of starts) {
+        if (start && tryCtorChain(start)) return receiver.$peer;
       }
       if (globalThis.GPB_DBG) console.error('GPB-FAIL desc=' + descriptor + ' sup=' + (receiver.$dexClass?.superclass || def?.superDescriptor));
       return receiver;

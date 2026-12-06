@@ -49,8 +49,8 @@ const engine = new EmulatorEngine({
   width,
   height,
   density: 2,
-  nightMode: process.env.RENDER_NIGHT === '1',
-  onLog: (level, tag, message) => logs.push(`${level}/${tag} ${message}`),
+  nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
+  onLog: (entry) => logs.push(`${entry?.level}/${entry?.tag} ${entry?.message ?? ''}`),
 });
 engine.attachCanvas(canvas);
 
@@ -139,16 +139,24 @@ for (const label of labels) {
     console.log(`- ${label}: 视图树中找不到可点击项，跳过`);
     continue;
   }
-  const clicked = view.performClick?.() ?? false;
+  let clicked = false;
+  let clickError = null;
+  try {
+    clicked = view.performClick?.() ?? false;
+  } catch (error) {
+    const thrown = error?.javaException;
+    clickError = `${error?.message || error}${thrown?.$exceptionMessage ? `: ${thrown.$exceptionMessage}` : ''}`;
+  }
   await pump(options.settle);
   const file = await capture(`${String(index).padStart(2, '0')}-${label.replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}`);
   index++;
   const unbound = unboundSince(start);
   const errors = errorsSince(start);
+  if (clickError) errors.unshift(`点击异常 ${clickError}`);
   report.push({ label, clicked, file, unbound, errors });
   console.log(`- ${label}: clicked=${clicked} 未绑定=${unbound.length} 异常=${errors.length} -> ${file}`);
   for (const signature of unbound.slice(0, 12)) console.log(`    未绑定 ${signature}`);
-  for (const error of errors.slice(0, 4)) console.log(`    异常 ${error.slice(0, 160)}`);
+  for (const error of errors.slice(0, 4)) console.log(`    异常 ${error.slice(0, 300)}`);
 }
 
 const summary = new Map();
@@ -166,3 +174,5 @@ if (crashed.length) {
 } else {
   console.log('\n冒烟通过: 所有页面均无未捕获异常');
 }
+// 页面可能留下 Handler 定时器（如搜索框光标闪烁），显式退出避免 CI 挂起。
+process.exit(process.exitCode ?? 0);

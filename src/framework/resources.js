@@ -1,19 +1,6 @@
 import { Bitmap } from './graphics.js';
 import { parseBinaryXml, typedValueToNumber, typedValueToString } from '../res/axml.js';
-
-const ANDROID_FRAMEWORK_COLORS = new Map([
-  [0x01060000, 0xffff4444], [0x0106000b, 0xffffffff], [0x0106000c, 0xff000000],
-  [0x0106000d, 0x00000000], [0x0106000e, 0xff000000], [0x0106000f, 0xffffffff],
-  [0x01060012, 0xff00ddff], [0x01060013, 0xff0099cc], [0x01060014, 0xff669900],
-  [0x01060015, 0xff338800], [0x01060016, 0xffff4444], [0x01060017, 0xffcc0000],
-  [0x01060018, 0xffff8800], [0x01060019, 0xffcc6600], [0x0106001a, 0xffaa66cc],
-  [0x0106001b, 0xff33b5e5], [0x0106006a, 0xfff0f0f0], [0x0106006b, 0xff000000],
-  [0x0106006f, 0xfffafafa], [0x01060070, 0xfff5f5f5], [0x01060071, 0xffeeeeee],
-  [0x01060072, 0xffe0e0e0], [0x01060073, 0xffdddddd], [0x01060074, 0xffcccccc],
-  [0x01060075, 0xff999999], [0x01060076, 0xff888888], [0x01060077, 0xff777777],
-  [0x01060078, 0xff666666], [0x01060079, 0xff555555], [0x0106007a, 0xff444444],
-  [0x0106007b, 0xff333333], [0x0106007c, 0xff222222], [0x0106007d, 0xff111111],
-]);
+import { ANDROID_FRAMEWORK_COLORS } from './framework-colors.js';
 
 function toByteView(bytes) {
   if (bytes instanceof Uint8Array) return bytes;
@@ -137,8 +124,12 @@ export class Resources {
     this.cache = new Map();
     this.bitmapCache = new Map();
     this._assetManager = new AssetManager(apk);
+    const initNight = typeof vm?.nightMode === 'boolean'
+      ? vm.nightMode
+      : (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches);
+    this.nightMode = initNight;
     if (this.table && typeof this.table.setConfig === 'function') {
-      this.table.setConfig('zh-CN', initDensity);
+      this.table.setConfig('zh-CN', initDensity, initNight);
     }
     this._config = {
       orientation: 1,
@@ -160,6 +151,19 @@ export class Resources {
       grammaticalGender: 0,
       assets: null,
     };
+  }
+
+  /** 切换日夜模式后重新挑选 values / values-night 资源变体。 */
+  setNightMode(night) {
+    const enabled = !!night;
+    if (this.nightMode === enabled) return;
+    this.nightMode = enabled;
+    this._config.uiMode = enabled ? 0x21 : 0x11;
+    if (this.table && typeof this.table.setConfig === 'function') {
+      const locale = typeof this._config.locale === 'string' ? this._config.locale : 'zh-CN';
+      this.table.setConfig(locale, this.density, enabled);
+    }
+    this.cache?.clear?.();
   }
 
   getAssets() {

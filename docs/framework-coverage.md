@@ -2,9 +2,9 @@
 
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
-- 源文件：20
-- 注册的 native 类：514
-- 方法/构造函数键（静态统计）：13556
+- 源文件：21
+- 注册的 native 类：523
+- 方法/构造函数键（静态统计）：13649
 
 ## Native 类清单
 
@@ -49,6 +49,7 @@
 | `Landroid/content/ClipDescription;` | registry.js |
 | `Landroid/content/ComponentName;` | registry.js |
 | `Landroid/content/ContentResolver;` | registry.js |
+| `Landroid/content/ContentValues;` | registry.js |
 | `Landroid/content/Context;` | registry.js |
 | `Landroid/content/ContextThemeWrapper;` | registry.js |
 | `Landroid/content/ContextWrapper;` | registry.js |
@@ -141,9 +142,12 @@
 | `Landroid/media/AudioManager;` | registry.js |
 | `Landroid/media/MediaCodecInfo;` | registry.js |
 | `Landroid/media/MediaCodecList;` | registry.js |
+| `Landroid/media/Ringtone;` | registry.js |
+| `Landroid/media/RingtoneManager;` | registry.js |
 | `Landroid/opengl/GLSurfaceView;` | opengl.js |
 | `Landroid/opengl/GLSurfaceView$Renderer;` | opengl.js |
 | `Landroid/os/AsyncTask;` | registry.js |
+| `Landroid/os/BaseBundle;` | registry.js |
 | `Landroid/os/BatteryManager;` | registry.js |
 | `Landroid/os/Build;` | registry.js |
 | `Landroid/os/Build$VERSION;` | registry.js |
@@ -212,6 +216,7 @@
 | `Landroid/util/SparseArray;` | java-core.js |
 | `Landroid/util/SparseBooleanArray;` | registry.js |
 | `Landroid/util/SparseIntArray;` | java-core.js |
+| `Landroid/util/StateSet;` | java-core.js |
 | `Landroid/util/TypedValue;` | registry.js |
 | `Landroid/util/Xml;` | registry.js |
 | `Landroid/view/accessibility/AccessibilityManager;` | registry.js |
@@ -221,6 +226,7 @@
 | `Landroid/view/animation/DecelerateInterpolator;` | registry.js |
 | `Landroid/view/animation/Interpolator;` | java-core.js |
 | `Landroid/view/animation/LinearInterpolator;` | java-core.js |
+| `Landroid/view/ContextThemeWrapper;` | registry.js |
 | `Landroid/view/Display;` | registry.js |
 | `Landroid/view/Display$Mode;` | registry.js |
 | `Landroid/view/GestureDetector;` | registry.js |
@@ -466,6 +472,7 @@
 | `Ljava/util/concurrent/atomic/AtomicReferenceArray;` | java-core.js |
 | `Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;` | java-core.js |
 | `Ljava/util/concurrent/BlockingQueue;` | java-core.js |
+| `Ljava/util/concurrent/ConcurrentHashMap;` | java-core.js |
 | `Ljava/util/concurrent/ConcurrentLinkedQueue;` | java-core.js |
 | `Ljava/util/concurrent/CopyOnWriteArrayList;` | java-core.js |
 | `Ljava/util/concurrent/CopyOnWriteArraySet;` | java-core.js |
@@ -475,6 +482,8 @@
 | `Ljava/util/concurrent/Future;` | java-core.js |
 | `Ljava/util/concurrent/LinkedBlockingQueue;` | java-core.js |
 | `Ljava/util/concurrent/locks/Lock;` | java-core.js |
+| `Ljava/util/concurrent/locks/LockSupport;` | java-core.js |
+| `Ljava/util/concurrent/locks/ReentrantLock;` | java-core.js |
 | `Ljava/util/concurrent/locks/ReentrantReadWriteLock;` | java-core.js |
 | `Ljava/util/concurrent/locks/ReentrantReadWriteLock$ReadLock;` | java-core.js |
 | `Ljava/util/concurrent/locks/ReentrantReadWriteLock$WriteLock;` | java-core.js |

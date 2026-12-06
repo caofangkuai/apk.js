@@ -374,6 +374,8 @@ export class SurfaceScreen {
     this.touchHandler = null;
     this.style = options.style || 'default';
     this.onDraw = options.onDraw || null;
+    // 主题的 windowBackground：透明内容视图之下由窗口负责铺底（等价于 DecorView 的背景）。
+    this.windowBackgroundColor = options.windowBackgroundColor ?? 0xffffffff;
     this.resize(options.width || 360, options.height || 720);
     this.bindInput();
   }
@@ -678,6 +680,8 @@ export class SurfaceScreen {
     const ctx = this.context;
     ctx.save();
     ctx.clearRect(0, 0, this.width, this.height);
+    ctx.fillStyle = cssColor(this.windowBackgroundColor);
+    ctx.fillRect(0, 0, this.width, this.height);
     if (this.decorView) {
       const canvas = createCanvasAdapter(ctx, this);
       this.decorView.draw(canvas);
