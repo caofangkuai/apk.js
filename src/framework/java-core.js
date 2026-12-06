@@ -3279,10 +3279,7 @@ JAVA_CORE_CLASSES['Ljava/text/DecimalFormat;'] = nativeDef('Ljava/text/DecimalFo
     },
     'format(D)Ljava/lang/String;': (self, [value]) => formatDecimalNumber(Number(value), self.options),
     'format(J)Ljava/lang/String;': (self, [value]) => formatDecimalNumber(Number(value), self.options),
-    'format(Ljava/lang/Object;)Ljava/lang/String;': (self, [value]) => {
-      const number = typeof value === 'object' && value !== null ? value.value : value;
-      return formatDecimalNumber(Number(number), self.options);
-    },
+    'format(Ljava/lang/Object;)Ljava/lang/String;': (self, [value]) => formatDecimalValue(self, value),
     'applyPattern(Ljava/lang/String;)V': (self, [pattern]) => {
       self.options = decimalFormatOptions(jsString(pattern));
     },

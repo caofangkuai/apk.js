@@ -8420,6 +8420,11 @@ assert.equal(cfg.locales, null);
   assert.equal(call('Ljava/math/BigDecimal;', 'intValue()I', bdField('ONE').$peer), 1);
   assert.equal(call('Ljava/math/BigDecimal;', 'intValue()I', bdField('TEN').$peer), 10);
 
+  // DecimalFormat.format(Object) 收到 BigDecimal 时应读取 peer.value，而不是格式化成 NaN。
+  const df = new (defOf('Ljava/text/DecimalFormat;').ctor)(vm);
+  assert.equal(call('Ljava/text/DecimalFormat;', 'format(Ljava/lang/Object;)Ljava/lang/String;', df,
+    [vm.instantiate('Ljava/math/BigDecimal;', ['1000'])]), '1000');
+
   const WIN = 'Landroid/view/Window;';
   const winA = { callback: { name: 'a' } };
   const winB = { callback: { name: 'b' } };
