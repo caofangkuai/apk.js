@@ -1304,11 +1304,17 @@ function drawBase(self, canvas) {
   }
 }
 
-function ensureRectObject(self) {
+function ensureRectObject(self, vm = null) {
   if (self.boundsObject) return self.boundsObject;
-  const vm = self.vm;
-  if (!vm?.allocateRawObject) return null;
-  const rect = vm.allocateRawObject('Landroid/graphics/Rect;');
+  const targetVm = vm || self.vm;
+  if (targetVm?.allocateRawObject) {
+    const rect = targetVm.allocateRawObject('Landroid/graphics/Rect;');
+    self.boundsObject = rect;
+    return rect;
+  }
+  // 资源描述符（{type, xml, ...}）没有 peer/vm，返回一个可用的 Rect 值对象，
+  // 避免 getBounds() 返回 null 导致调用方 rect.width() 抛 NPE。
+  const rect = { $descriptor: 'Landroid/graphics/Rect;', $peer: { left: 0, top: 0, right: 0, bottom: 0 } };
   self.boundsObject = rect;
   return rect;
 }
@@ -1346,13 +1352,13 @@ function baseDrawableMethods() {
       const bounds = boundsFromRect(rect);
       setBoundsFields(self, bounds.left, bounds.top, bounds.right, bounds.bottom);
     },
-    'getBounds()Landroid/graphics/Rect;': (self) => {
-      const rect = ensureRectObject(self);
+    'getBounds()Landroid/graphics/Rect;': (self, _args, vm) => {
+      const rect = ensureRectObject(self, vm);
       writeBoundsToRect(self, rect);
       return rect;
     },
-    'copyBounds()Landroid/graphics/Rect;': (self) => {
-      const rect = ensureRectObject(self);
+    'copyBounds()Landroid/graphics/Rect;': (self, _args, vm) => {
+      const rect = ensureRectObject(self, vm);
       writeBoundsToRect(self, rect);
       return rect;
     },
@@ -2355,12 +2361,50 @@ export function drawableObject(vm, value) {
     peer.bitmap = value.bitmap;
   }
   if (value.type === 'xml' && value.tint !== undefined) peer.tint = value.tint;
+  if (value.type === 'xml' && value.xml) {
+    const rootName = value.xml.name;
+    if (rootName === 'layer-list' || rootName === 'ripple') {
+      const entries = resourceLayerEntries(vm, value.xml);
+      if (entries.length) {
+        peer.layers = entries;
+        if (rootName === 'ripple') {
+          const content = entries.find((entry) => !isMaskItemId(entry.id));
+          peer.content = content?.drawable ?? null;
+        }
+      }
+    }
+  }
   const intrinsic = resourceIntrinsicSize(value, vm);
   if (intrinsic) {
     peer.intrinsicWidth = intrinsic.width;
     peer.intrinsicHeight = intrinsic.height;
   }
   return object;
+}
+
+/** 把 layer-list/ripple 的 item 子节点物化成带 id 的图层，供 findDrawableByLayerId 使用。 */
+function resourceLayerEntries(vm, root) {
+  const entries = [];
+  for (const item of elementChildren(root)) {
+    if (item.name !== 'item') continue;
+    const idAttr = attrValue(item, 'id');
+    let id = 0;
+    if (idAttr && typeof idAttr === 'object') id = (idAttr.reference ?? idAttr.value ?? 0) >>> 0;
+    else if (typeof idAttr === 'number') id = idAttr >>> 0;
+    let drawable = null;
+    const child = elementChildren(item)[0];
+    if (child) {
+      // 内联 <shape> 与顶层 shape 资源一样应物化为 GradientDrawable。
+      drawable = drawableObject(vm, child.name === 'shape' ? { type: 'shape', xml: child } : { type: 'xml', xml: child });
+    } else {
+      const attr = attrValue(item, 'drawable');
+      if (attr !== null && attr !== undefined) drawable = drawableObject(vm, drawableFromAttr(vm, attr));
+    }
+    const entry = layerEntry(drawable);
+    entry.id = id;
+    entries.push(entry);
+  }
+  return entries;
 }
 
 function maxRadii(radii) {

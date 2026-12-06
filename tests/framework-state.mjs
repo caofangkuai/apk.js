@@ -8375,6 +8375,76 @@ assert.equal(cfg.locales, null);
   assert.equal(ovalClone.$peer.width, 10);
   assert.equal(ovalClone.$peer.height, 20);
   assert.equal(ovalClone.$fields.get('mWidth:F'), 0);
+
+  // 第 92 轮：Atomic*FieldUpdater / Number 继承 / Window 回调与 Insets / FileChannel / SQLite 内存模式
+  const AIFU = 'Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;';
+  const counter = vm.allocateRawObject('Ldemo/Counter;');
+  counter.$fields.set('Ldemo/Counter;->count:I', 5);
+  const intUpdater = stat(AIFU, 'newUpdater(Ljava/lang/Class;Ljava/lang/String;)Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;',
+    [{ $descriptor: 'Ldemo/Counter;' }, 'count']);
+  assert.equal(call(AIFU, 'get(Ljava/lang/Object;)I', intUpdater.$peer, [counter], vm), 5);
+  call(AIFU, 'set(Ljava/lang/Object;I)V', intUpdater.$peer, [counter, 9], vm);
+  assert.equal(counter.$fields.get('Ldemo/Counter;->count:I'), 9);
+  assert.equal(call(AIFU, 'incrementAndGet(Ljava/lang/Object;)I', intUpdater.$peer, [counter], vm), 10);
+  assert.equal(call(AIFU, 'compareAndSet(Ljava/lang/Object;II)Z', intUpdater.$peer, [counter, 10, 12], vm), true);
+  assert.equal(call(AIFU, 'get(Ljava/lang/Object;)I', intUpdater.$peer, [counter], vm), 12);
+
+  const ARFU = 'Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;';
+  const holder = vm.allocateRawObject('Ldemo/Holder;');
+  holder.$fields.set('Ldemo/Holder;->name:Ljava/lang/String;', 'a');
+  const refUpdater = stat(ARFU, 'newUpdater(Ljava/lang/Class;Ljava/lang/Class;Ljava/lang/String;)Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;',
+    [{ $descriptor: 'Ldemo/Holder;' }, { $descriptor: 'Ljava/lang/String;' }, 'name']);
+  assert.equal(call(ARFU, 'get(Ljava/lang/Object;)Ljava/lang/Object;', refUpdater.$peer, [holder], vm), 'a');
+  assert.equal(call(ARFU, 'compareAndSet(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z', refUpdater.$peer, [holder, 'a', 'b'], vm), true);
+  assert.equal(holder.$fields.get('Ldemo/Holder;->name:Ljava/lang/String;'), 'b');
+
+  assert.equal(defOf('Ljava/lang/Integer;').superDescriptor, 'Ljava/lang/Number;');
+  assert.equal(defOf('Ljava/lang/Float;').superDescriptor, 'Ljava/lang/Number;');
+  assert.equal(defOf('Ljava/lang/Long;').superDescriptor, 'Ljava/lang/Number;');
+  assert.equal(vm.registry.isAssignable('Ljava/lang/Integer;', 'Ljava/lang/Number;'), true);
+  assert.equal(call('Ljava/lang/Number;', 'intValue()I', {}), 0);
+  assert.equal(call('Ljava/lang/Float;', 'floatValue()F', { value: 2.5 }), 2.5);
+  assert.equal(call('Ljava/lang/Float;', 'intValue()I', { value: 2.5 }), 2);
+
+  // BigDecimal 常量字段：Kotlin 的 checkNotNullParameter 会直接读取 ONE。
+  const bdField = (name) => vm.getStaticField({ classDesc: 'Ljava/math/BigDecimal;', name, type: 'Ljava/math/BigDecimal;' });
+  assert.equal(call('Ljava/math/BigDecimal;', 'intValue()I', bdField('ZERO').$peer), 0);
+  assert.equal(call('Ljava/math/BigDecimal;', 'intValue()I', bdField('ONE').$peer), 1);
+  assert.equal(call('Ljava/math/BigDecimal;', 'intValue()I', bdField('TEN').$peer), 10);
+
+  const WIN = 'Landroid/view/Window;';
+  const winA = { callback: { name: 'a' } };
+  const winB = { callback: { name: 'b' } };
+  assert.equal(call(WIN, 'getCallback()Landroid/view/Window$Callback;', winA, [], vm), winA.callback);
+  assert.equal(call(WIN, 'getCallback()Landroid/view/Window$Callback;', winB, [], vm), winB.callback);
+  const winC = {};
+  const controller = call(WIN, 'getInsetsController()Landroid/view/WindowInsetsController;', winC, [], vm);
+  assert.ok(controller);
+  const WIC = 'Landroid/view/WindowInsetsController;';
+  call(WIC, 'setSystemBarsAppearance(II)V', controller.$peer, [8, 8], vm);
+  assert.equal(call(WIC, 'getSystemBarsAppearance()I', controller.$peer), 8);
+
+  const FOS = 'Ljava/io/FileOutputStream;';
+  const channel = call(FOS, 'getChannel()Ljava/nio/channels/FileChannel;', { path: '/tmp/demo.bin' }, [], vm);
+  assert.ok(channel);
+  const FC = 'Ljava/nio/channels/FileChannel;';
+  const fileLock = call(FC, 'lock()Ljava/nio/channels/FileLock;', channel.$peer, [], vm);
+  assert.ok(fileLock);
+  assert.equal(call(FC, 'isOpen()Z', channel.$peer), true);
+  assert.equal(call('Ljava/nio/channels/FileLock;', 'isValid()Z', fileLock.$peer), true);
+
+  const SQLDB = 'Landroid/database/sqlite/SQLiteDatabase;';
+  const dbPeer = { statements: [], tables: {}, tableSql: {}, version: 0 };
+  call(SQLDB, 'execSQL(Ljava/lang/String;)V', dbPeer,
+    ['CREATE TABLE IF NOT EXISTS `history` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `formula` TEXT NOT NULL, `result` TEXT NOT NULL, `timestamp` INTEGER NOT NULL)'], vm);
+  const cursor = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', dbPeer, ['SELECT * FROM `history`', null], vm);
+  assert.deepEqual(cursor.$peer.columns, ['id', 'formula', 'result', 'timestamp']);
+  const pragma = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', dbPeer, ['PRAGMA table_info(`history`)', null], vm);
+  assert.equal(pragma.$peer.rows.length, 4);
+  const CUR = 'Landroid/database/Cursor;';
+  assert.equal(call(CUR, 'getColumnIndexOrThrow(Ljava/lang/String;)I', pragma.$peer, ['name'], vm), 1);
+  assert.equal(call(CUR, 'getColumnIndexOrThrow(Ljava/lang/String;)I', cursor.$peer, ['result'], vm), 2);
+  assert.equal(call(CUR, 'getCount()I', pragma.$peer), 4);
   }
 }
 

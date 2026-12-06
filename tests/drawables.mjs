@@ -6,7 +6,7 @@ const JSZip = require('jszip');
 const { createCanvas } = require('canvas');
 
 import { loadApkFiles, EmulatorEngine } from '../src/framework/engine.js';
-import { drawDrawable, outlineRadius } from '../src/framework/drawables.js';
+import { drawDrawable, drawableObject, outlineRadius } from '../src/framework/drawables.js';
 import { parseNinePatchChunk } from '../src/framework/resources.js';
 import { MeasureSpec } from '../src/framework/view.js';
 import { parseParameterDescriptors } from '../src/runtime/vm.js';
@@ -471,4 +471,35 @@ console.log('drawables OK');
   assert(JSON.stringify(ninePatch?.padding) === '[1,2,3,4]', 'npTc padding 解析错误');
   bytes[17] = 20;
   assert(parseNinePatchChunk(bytes) === null, '截断的 npTc 块应忽略而不是越界');
+}
+
+// 19. 资源 ripple/layer-list 需要物化图层，findDrawableByLayerId 才能按 id 取到子 drawable
+{
+  const shape = (name) => ({ name: 'shape', type: 'element', attrs: [] });
+  const item = (id, children) => ({
+    name: 'item',
+    type: 'element',
+    attrs: [{ name: 'id', value: { reference: id } }],
+    children,
+  });
+  const root = {
+    name: 'ripple',
+    type: 'element',
+    attrs: [],
+    children: [item(0x7f0a002b, [{
+      name: 'layer-list',
+      type: 'element',
+      attrs: [],
+      children: [item(0x7f0a002c, [shape()]), item(0x7f0a002d, [shape()])],
+    }])],
+  };
+  const ripple = drawableObject(vm, { type: 'xml', xml: root });
+  const findLayer = (drawable, id) => call(drawable, 'Landroid/graphics/drawable/LayerDrawable;',
+    'findDrawableByLayerId', '(I)Landroid/graphics/drawable/Drawable;', [id], 'Landroid/graphics/drawable/Drawable;');
+  const holder = findLayer(ripple, 0x7f0a002b);
+  assert(holder && vm.registry.classNameOf(holder) === 'Landroid/graphics/drawable/LayerDrawable;',
+    'ripple 应按 id 找到内层 layer-list');
+  const stroke = findLayer(holder, 0x7f0a002d);
+  assert(stroke && vm.registry.classNameOf(stroke) === 'Landroid/graphics/drawable/GradientDrawable;',
+    'layer-list 应按 id 找到 shape 图层');
 }

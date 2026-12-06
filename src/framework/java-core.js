@@ -342,6 +342,38 @@ function peerClass(fn, fields = {}) {
   };
 }
 
+/** 组装 FieldUpdater 反射字段描述符（owner 来自 Class 参数）。 */
+function updaterField(self, type) {
+  return { classDesc: self.$owner ?? 'Ljava/lang/Object;', name: self.$fieldName, type: self.$fieldType ?? type };
+}
+
+/** 读取 FieldUpdater 绑定的实例字段（目标对象为空时按 AOSP 抛 NPE）。 */
+function updaterReadField(vm, self, object, type) {
+  if (object === null || object === undefined) {
+    vm.throwException('Ljava/lang/NullPointerException;', 'updater target is null');
+  }
+  return vm.getField(object, updaterField(self, type));
+}
+
+/** 写入 FieldUpdater 绑定的实例字段。 */
+function updaterWriteField(vm, self, object, value, type) {
+  if (object === null || object === undefined) {
+    vm.throwException('Ljava/lang/NullPointerException;', 'updater target is null');
+  }
+  vm.setField(object, updaterField(self, type), value);
+}
+
+/** 创建 FieldUpdater 宿主对象，记录目标类与字段名。 */
+function makeFieldUpdater(vm, descriptor, tclass, fieldName, valueType = null) {
+  const updater = vm.allocateRawObject(descriptor);
+  updater.$peer = {
+    $owner: tclass?.$descriptor ?? tclass?.$peer?.$descriptor ?? 'Ljava/lang/Object;',
+    $fieldName: jsString(fieldName),
+    $fieldType: valueType,
+  };
+  return updater;
+}
+
 function refsEqual(a, b) {
   if (a === b) return true;
   const aNull = a === null || a === undefined;
@@ -1262,6 +1294,17 @@ export const JAVA_CORE_CLASSES = {
     },
   }),
 
+  'Ljava/lang/Number;': nativeDef('Ljava/lang/Number;', {
+    super: 'Ljava/lang/Object;',
+    methods: {
+      'intValue()I': () => 0,
+      'longValue()J': () => 0n,
+      'floatValue()F': () => 0,
+      'doubleValue()D': () => 0,
+      'byteValue()B': () => 0,
+      'shortValue()S': () => 0,
+    },
+  }),
   'Ljava/lang/Integer;': integerDef('Ljava/lang/Integer;', 32),
   'Ljava/lang/Long;': integerDef('Ljava/lang/Long;', 64),
   'Ljava/lang/Boolean;': nativeDef('Ljava/lang/Boolean;', {
@@ -1662,6 +1705,11 @@ export const JAVA_CORE_CLASSES = {
       'intValueExact()I': (self) => self.value | 0,
       'longValueExact()J': (self) => BigInt(Math.trunc(Number(self.value) || 0)),
     },
+    staticFields: new Map([
+      ['ZERO:Ljava/math/BigDecimal;', { lazy: (vm) => makeBigDecimal(vm, 0, 0) }],
+      ['ONE:Ljava/math/BigDecimal;', { lazy: (vm) => makeBigDecimal(vm, 1, 0) }],
+      ['TEN:Ljava/math/BigDecimal;', { lazy: (vm) => makeBigDecimal(vm, 10, 0) }],
+    ]),
   }),
 
   'Ljava/lang/ref/Reference;': nativeDef('Ljava/lang/ref/Reference;', {
@@ -1758,16 +1806,22 @@ export const JAVA_CORE_CLASSES = {
       'start()V': (self, _args, vm) => {
         const task = () => {
           try {
-            if (self.runnable) {
-              vm.runRunnable(self.runnable);
-              return;
-            }
-            const object = self.$object || self.object || null;
-            if (object && typeof vm.invokeByName === 'function') {
-              vm.invokeByName('run', '()V', object, []);
-            }
+            // start() 意味着新线程，任务运行期间应表现为非主线程。
+            runAsWorkerThread(vm, () => {
+              if (self.runnable) {
+                vm.runRunnable(self.runnable);
+                return;
+              }
+              const object = self.$object || self.object || null;
+              if (object && typeof vm.invokeByName === 'function') {
+                vm.invokeByName('run', '()V', object, []);
+              }
+            });
           } catch (error) {
-            if (!error || error.message !== 'vm-thread-exit') throw error;
+            if (error && error.message === 'vm-thread-exit') return;
+            // 独立 Java 线程的未捕获异常不会回卷调用 start() 的线程栈。
+            vm.uncaughtThreadError = vm.uncaughtThreadError || error;
+            vm.log?.('error', 'thread', `未捕获的线程异常: ${error?.message || error}`);
           }
         };
         const queue = vm.messageQueue;
@@ -2605,6 +2659,28 @@ function makeExecutor(vm, descriptor = 'Ljava/util/concurrent/ExecutorService;')
   return object;
 }
 
+/**
+ * 线程池任务在真实设备上运行于工作线程。模拟器没有真正并发，
+ * 但需要让 Thread.currentThread()/Looper.isMainThread() 在任务期间表现为非主线程，
+ * 否则 Room 等库的 main-thread 断言会误报。
+ */
+function runAsWorkerThread(vm, fn) {
+  if (!vm) return fn();
+  const previous = vm.currentThreadOverride;
+  if (!vm.workerThreadObject) {
+    vm.workerThreadObject = vm.wrapPeer({
+      constructor: { $descriptor: 'Ljava/lang/Thread;' },
+      threadName: 'pool-worker',
+    });
+  }
+  vm.currentThreadOverride = vm.workerThreadObject;
+  try {
+    return fn();
+  } finally {
+    vm.currentThreadOverride = previous;
+  }
+}
+
 function executorDef(descriptor) {
   return nativeDef(descriptor, {
     super: 'Ljava/lang/Object;',
@@ -2616,13 +2692,19 @@ function executorDef(descriptor) {
     methods: {
       'execute(Ljava/lang/Runnable;)V': (self, [runnable]) => {
         if (self.shutdown || !runnable) return;
-        self.vm.runRunnable(runnable);
+        try {
+          runAsWorkerThread(self.vm, () => self.vm.runRunnable(runnable));
+        } catch (error) {
+          // Executor.execute 是异步提交，任务异常不应回卷调用者。
+          self.vm.uncaughtThreadError = self.vm.uncaughtThreadError || error;
+          self.vm.log?.('error', 'thread', `线程池任务未捕获异常: ${error?.message || error}`);
+        }
       },
       'submit(Ljava/lang/Runnable;)Ljava/util/concurrent/Future;': (self, [runnable], vm) => {
         const future = vm.allocateRawObject('Ljava/util/concurrent/Future;');
         future.$peer = { done: true, cancelled: false, result: null };
         if (!self.shutdown && runnable) {
-          try { vm.runRunnable(runnable); } catch (_) {}
+          try { runAsWorkerThread(vm, () => vm.runRunnable(runnable)); } catch (_) {}
         }
         return future;
       },
@@ -2630,7 +2712,7 @@ function executorDef(descriptor) {
         const future = vm.allocateRawObject('Ljava/util/concurrent/Future;');
         future.$peer = { done: true, cancelled: false, result: result ?? null };
         if (!self.shutdown && runnable) {
-          try { vm.runRunnable(runnable); } catch (_) {}
+          try { runAsWorkerThread(vm, () => vm.runRunnable(runnable)); } catch (_) {}
         }
         return future;
       },
@@ -2638,7 +2720,7 @@ function executorDef(descriptor) {
         const future = vm.allocateRawObject('Ljava/util/concurrent/Future;');
         future.$peer = { done: true, cancelled: false, result: null };
         if (!self.shutdown && callable) {
-          try { future.$peer.result = vm.invokeInterface(callable, 'call', '()Ljava/lang/Object;', []); } catch (_) {}
+          try { future.$peer.result = runAsWorkerThread(vm, () => vm.invokeInterface(callable, 'call', '()Ljava/lang/Object;', [])); } catch (_) {}
         }
         return future;
       },
@@ -2653,7 +2735,7 @@ function executorDef(descriptor) {
       'schedule(Ljava/lang/Runnable;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;': (self, [runnable], vm) => {
         const future = vm.allocateRawObject('Ljava/util/concurrent/ScheduledFuture;');
         future.$peer = { done: true, cancelled: false };
-        if (!self.shutdown && runnable) { try { self.vm.runRunnable(runnable); } catch (_) {} }
+        if (!self.shutdown && runnable) { try { runAsWorkerThread(self.vm, () => self.vm.runRunnable(runnable)); } catch (_) {} }
         return future;
       },
       'scheduleAtFixedRate(Ljava/lang/Runnable;JJLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;': (self, [runnable], vm) => {
@@ -4488,6 +4570,172 @@ JAVA_CORE_CLASSES['Ljava/util/concurrent/atomic/AtomicReference;'] = nativeDef('
   },
 });
 
+JAVA_CORE_CLASSES['Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;'] = nativeDef('Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'get(Ljava/lang/Object;)Ljava/lang/Object;': (self, [object], vm) => updaterReadField(vm, self, object, 'Ljava/lang/Object;'),
+    'set(Ljava/lang/Object;Ljava/lang/Object;)V': (self, [object, value], vm) => {
+      updaterWriteField(vm, self, object, value === undefined ? null : value, 'Ljava/lang/Object;');
+    },
+    'lazySet(Ljava/lang/Object;Ljava/lang/Object;)V': (self, [object, value], vm) => {
+      updaterWriteField(vm, self, object, value === undefined ? null : value, 'Ljava/lang/Object;');
+    },
+    'getAndSet(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;': (self, [object, value], vm) => {
+      const previous = updaterReadField(vm, self, object, 'Ljava/lang/Object;');
+      updaterWriteField(vm, self, object, value === undefined ? null : value, 'Ljava/lang/Object;');
+      return previous;
+    },
+    'compareAndSet(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z': (self, [object, expected, update], vm) => {
+      const current = updaterReadField(vm, self, object, 'Ljava/lang/Object;');
+      if (!refsEqual(current, expected)) return false;
+      updaterWriteField(vm, self, object, update === undefined ? null : update, 'Ljava/lang/Object;');
+      return true;
+    },
+    'weakCompareAndSet(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z': (self, [object, expected, update], vm) => {
+      const current = updaterReadField(vm, self, object, 'Ljava/lang/Object;');
+      if (!refsEqual(current, expected)) return false;
+      updaterWriteField(vm, self, object, update === undefined ? null : update, 'Ljava/lang/Object;');
+      return true;
+    },
+  },
+  staticMethods: {
+    'newUpdater(Ljava/lang/Class;Ljava/lang/Class;Ljava/lang/String;)Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;':
+      (_self, [tclass, vclass, fieldName], vm) => makeFieldUpdater(vm,
+        'Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;', tclass, fieldName,
+        vclass?.$descriptor ?? vclass?.$peer?.$descriptor ?? 'Ljava/lang/Object;'),
+  },
+});
+
+JAVA_CORE_CLASSES['Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;'] = nativeDef('Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'get(Ljava/lang/Object;)I': (self, [object], vm) => toInt(updaterReadField(vm, self, object, 'I')),
+    'set(Ljava/lang/Object;I)V': (self, [object, value], vm) => {
+      updaterWriteField(vm, self, object, value | 0, 'I');
+    },
+    'lazySet(Ljava/lang/Object;I)V': (self, [object, value], vm) => {
+      updaterWriteField(vm, self, object, value | 0, 'I');
+    },
+    'getAndSet(Ljava/lang/Object;I)I': (self, [object, value], vm) => {
+      const previous = toInt(updaterReadField(vm, self, object, 'I'));
+      updaterWriteField(vm, self, object, value | 0, 'I');
+      return previous;
+    },
+    'compareAndSet(Ljava/lang/Object;II)Z': (self, [object, expected, update], vm) => {
+      const current = toInt(updaterReadField(vm, self, object, 'I'));
+      if (current !== (expected | 0)) return false;
+      updaterWriteField(vm, self, object, update | 0, 'I');
+      return true;
+    },
+    'weakCompareAndSet(Ljava/lang/Object;II)Z': (self, [object, expected, update], vm) => {
+      const current = toInt(updaterReadField(vm, self, object, 'I'));
+      if (current !== (expected | 0)) return false;
+      updaterWriteField(vm, self, object, update | 0, 'I');
+      return true;
+    },
+    'getAndIncrement(Ljava/lang/Object;)I': (self, [object], vm) => {
+      const previous = toInt(updaterReadField(vm, self, object, 'I'));
+      updaterWriteField(vm, self, object, (previous + 1) | 0, 'I');
+      return previous;
+    },
+    'getAndDecrement(Ljava/lang/Object;)I': (self, [object], vm) => {
+      const previous = toInt(updaterReadField(vm, self, object, 'I'));
+      updaterWriteField(vm, self, object, (previous - 1) | 0, 'I');
+      return previous;
+    },
+    'getAndAdd(Ljava/lang/Object;I)I': (self, [object, delta], vm) => {
+      const previous = toInt(updaterReadField(vm, self, object, 'I'));
+      updaterWriteField(vm, self, object, (previous + (delta | 0)) | 0, 'I');
+      return previous;
+    },
+    'incrementAndGet(Ljava/lang/Object;)I': (self, [object], vm) => {
+      const next = (toInt(updaterReadField(vm, self, object, 'I')) + 1) | 0;
+      updaterWriteField(vm, self, object, next, 'I');
+      return next;
+    },
+    'decrementAndGet(Ljava/lang/Object;)I': (self, [object], vm) => {
+      const next = (toInt(updaterReadField(vm, self, object, 'I')) - 1) | 0;
+      updaterWriteField(vm, self, object, next, 'I');
+      return next;
+    },
+    'addAndGet(Ljava/lang/Object;I)I': (self, [object, delta], vm) => {
+      const next = (toInt(updaterReadField(vm, self, object, 'I')) + (delta | 0)) | 0;
+      updaterWriteField(vm, self, object, next, 'I');
+      return next;
+    },
+  },
+  staticMethods: {
+    'newUpdater(Ljava/lang/Class;Ljava/lang/String;)Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;':
+      (_self, [tclass, fieldName], vm) => makeFieldUpdater(vm,
+        'Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;', tclass, fieldName),
+  },
+});
+
+JAVA_CORE_CLASSES['Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;'] = nativeDef('Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'get(Ljava/lang/Object;)J': (self, [object], vm) => toLong(updaterReadField(vm, self, object, 'J')),
+    'set(Ljava/lang/Object;J)V': (self, [object, value], vm) => {
+      updaterWriteField(vm, self, object, toLong(value), 'J');
+    },
+    'lazySet(Ljava/lang/Object;J)V': (self, [object, value], vm) => {
+      updaterWriteField(vm, self, object, toLong(value), 'J');
+    },
+    'getAndSet(Ljava/lang/Object;J)J': (self, [object, value], vm) => {
+      const previous = toLong(updaterReadField(vm, self, object, 'J'));
+      updaterWriteField(vm, self, object, toLong(value), 'J');
+      return previous;
+    },
+    'compareAndSet(Ljava/lang/Object;JJ)Z': (self, [object, expected, update], vm) => {
+      const current = toLong(updaterReadField(vm, self, object, 'J'));
+      if (current !== toLong(expected)) return false;
+      updaterWriteField(vm, self, object, toLong(update), 'J');
+      return true;
+    },
+    'weakCompareAndSet(Ljava/lang/Object;JJ)Z': (self, [object, expected, update], vm) => {
+      const current = toLong(updaterReadField(vm, self, object, 'J'));
+      if (current !== toLong(expected)) return false;
+      updaterWriteField(vm, self, object, toLong(update), 'J');
+      return true;
+    },
+    'getAndIncrement(Ljava/lang/Object;)J': (self, [object], vm) => {
+      const previous = toLong(updaterReadField(vm, self, object, 'J'));
+      updaterWriteField(vm, self, object, previous + 1n, 'J');
+      return previous;
+    },
+    'getAndDecrement(Ljava/lang/Object;)J': (self, [object], vm) => {
+      const previous = toLong(updaterReadField(vm, self, object, 'J'));
+      updaterWriteField(vm, self, object, previous - 1n, 'J');
+      return previous;
+    },
+    'getAndAdd(Ljava/lang/Object;J)J': (self, [object, delta], vm) => {
+      const previous = toLong(updaterReadField(vm, self, object, 'J'));
+      updaterWriteField(vm, self, object, previous + toLong(delta), 'J');
+      return previous;
+    },
+    'incrementAndGet(Ljava/lang/Object;)J': (self, [object], vm) => {
+      const next = toLong(updaterReadField(vm, self, object, 'J')) + 1n;
+      updaterWriteField(vm, self, object, next, 'J');
+      return next;
+    },
+    'decrementAndGet(Ljava/lang/Object;)J': (self, [object], vm) => {
+      const next = toLong(updaterReadField(vm, self, object, 'J')) - 1n;
+      updaterWriteField(vm, self, object, next, 'J');
+      return next;
+    },
+    'addAndGet(Ljava/lang/Object;J)J': (self, [object, delta], vm) => {
+      const next = toLong(updaterReadField(vm, self, object, 'J')) + toLong(delta);
+      updaterWriteField(vm, self, object, next, 'J');
+      return next;
+    },
+  },
+  staticMethods: {
+    'newUpdater(Ljava/lang/Class;Ljava/lang/String;)Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;':
+      (_self, [tclass, fieldName], vm) => makeFieldUpdater(vm,
+        'Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;', tclass, fieldName),
+  },
+});
+
 JAVA_CORE_CLASSES['Ljava/util/concurrent/atomic/AtomicInteger;'] = nativeDef('Ljava/util/concurrent/atomic/AtomicInteger;', {
   super: 'Ljava/lang/Object;',
   ctor: peerClass(function () {
@@ -6105,7 +6353,7 @@ function integerDef(descriptor, bits) {
     return result;
   };
   return nativeDef(descriptor, {
-    super: 'Ljava/lang/Object;',
+    super: 'Ljava/lang/Number;',
     ctor: peerClass(function (vm, object) {
       this.value = isLong ? 0n : 0;
     }, { value: isLong ? 0n : 0 }),
@@ -6121,6 +6369,10 @@ function integerDef(descriptor, bits) {
       },
       'intValue()I': (self) => toInt(self.value),
       'longValue()J': (self) => toLong(self.value),
+      'floatValue()F': (self) => Number(self.value) || 0,
+      'doubleValue()D': (self) => Number(self.value) || 0,
+      'byteValue()B': (self) => toInt(self.value) & 0xff,
+      'shortValue()S': (self) => toInt(self.value) & 0xffff,
       'toString()Ljava/lang/String;': (self) => (isLong ? toLong(self.value).toString() : String(toInt(self.value))),
     },
     staticMethods: {
@@ -6235,7 +6487,7 @@ function integerDef(descriptor, bits) {
 
 function floatDef(descriptor, type) {
   return nativeDef(descriptor, {
-    super: 'Ljava/lang/Object;',
+    super: 'Ljava/lang/Number;',
     ctor: peerClass(function () {
       this.value = 0;
     }, { value: 0 }),
@@ -6246,6 +6498,8 @@ function floatDef(descriptor, type) {
       '<init>(D)V': (self, [value]) => {
         self.value = Number(value);
       },
+      'intValue()I': (self) => Number(self.value) | 0,
+      'longValue()J': (self) => BigInt(Math.trunc(Number(self.value) || 0)),
       'floatValue()F': (self) => Number(self.value),
       'doubleValue()D': (self) => Number(self.value),
       'toString()Ljava/lang/String;': (self) => String(Number(self.value)),
@@ -7875,7 +8129,7 @@ JAVA_CORE_CLASSES['Ljava/io/FileInputStream;'] = nativeDef('Ljava/io/FileInputSt
     'available()I': (self) => Math.max(0, self.data.length - self.cursor),
     'skip(J)J': (self, [count]) => { const step = Math.max(0, Number(count) || 0); self.cursor = Math.min(self.data.length, self.cursor + step); return step; },
     'close()V': (self) => { self.data = new Uint8Array(0); },
-    'getChannel()Ljava/nio/channels/FileChannel;': () => null,
+    'getChannel()Ljava/nio/channels/FileChannel;': (self, _args, vm) => makeFileChannel(vm, self.path),
   },
 });
 
@@ -7896,6 +8150,7 @@ JAVA_CORE_CLASSES['Ljava/io/FileOutputStream;'] = nativeDef('Ljava/io/FileOutput
     'flush()V': (self) => flushOutput(self),
     'close()V': (self) => flushOutput(self),
     'getFD()Ljava/io/FileDescriptor;': (self) => fileDescriptorOf(self.path),
+    'getChannel()Ljava/nio/channels/FileChannel;': (self, _args, vm) => makeFileChannel(vm, self.path),
   },
 });
 
@@ -17743,3 +17998,477 @@ PREFERENCE_MANAGER_STATIC.set('setDefaultValues(Landroid/content/Context;Ljava/l
     vm.preferenceDefaultsName = jsString(name);
     applyPreferenceDefaults(vm, resId);
   });
+
+// ==== NIO 文件通道（Room 的文件锁依赖 FileChannel.lock()）====
+function makeFileLock(vm, channel, shared) {
+  const lock = vm.allocateRawObject('Ljava/nio/channels/FileLock;');
+  lock.$peer = { vm, channel, valid: true, shared: !!shared };
+  return lock;
+}
+
+function makeFileChannel(vm, path) {
+  if (!vm?.allocateRawObject) return null;
+  const channel = vm.allocateRawObject('Ljava/nio/channels/FileChannel;');
+  channel.$peer = { vm, path: String(path ?? ''), open: true, locked: false, $object: channel };
+  return channel;
+}
+
+JAVA_CORE_CLASSES['Ljava/nio/channels/FileLock;'] = nativeDef('Ljava/nio/channels/FileLock;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'release()V': (self) => { self.valid = false; if (self.channel?.$peer) self.channel.$peer.locked = false; },
+    'isValid()Z': (self) => !!self.valid,
+    'isShared()Z': (self) => !!self.shared,
+    'channel()Ljava/nio/channels/FileChannel;': (self) => self.channel ?? null,
+    'position()J': () => 0n,
+    'size()J': () => 0n,
+    'close()V': (self) => { self.valid = false; },
+  },
+});
+
+JAVA_CORE_CLASSES['Ljava/nio/channels/FileChannel;'] = nativeDef('Ljava/nio/channels/FileChannel;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Ljava/io/Closeable;'],
+  methods: {
+    'lock()Ljava/nio/channels/FileLock;': (self, _args, vm) => {
+      self.locked = true;
+      return makeFileLock(vm, self.$object ?? null, false);
+    },
+    'lock(JJZ)Ljava/nio/channels/FileLock;': (self, _args, vm) => {
+      self.locked = true;
+      return makeFileLock(vm, self.$object ?? null, false);
+    },
+    'tryLock()Ljava/nio/channels/FileLock;': (self, _args, vm) => {
+      if (self.locked) return null;
+      self.locked = true;
+      return makeFileLock(vm, self.$object ?? null, false);
+    },
+    'tryLock(JJZ)Ljava/nio/channels/FileLock;': (self, _args, vm) => {
+      if (self.locked) return null;
+      self.locked = true;
+      return makeFileLock(vm, self.$object ?? null, false);
+    },
+    'close()V': (self) => { self.open = false; self.locked = false; },
+    'isOpen()Z': (self) => !!self.open,
+    'force(Z)V': () => undefined,
+    'size()J': () => 0n,
+    'position()J': () => 0n,
+    'position(J)Ljava/nio/channels/FileChannel;': (self) => self.$object ?? null,
+    'truncate(J)Ljava/nio/channels/FileChannel;': (self) => self.$object ?? null,
+    'read(Ljava/nio/ByteBuffer;)I': () => -1,
+    'write(Ljava/nio/ByteBuffer;)I': () => 0,
+  },
+});
+
+// ==== Android SQLite 兼容层（内存模型）====
+// Room/SupportSQLiteOpenHelper 依赖 android.database.sqlite.* 真实对象；
+// 这里用内存模型提供数据库句柄、语句绑定和空游标，避免 getWritableDatabase() 返回 null。
+
+function sqliteDatabaseObject(vm, path, version) {
+  const db = vm.allocateRawObject('Landroid/database/sqlite/SQLiteDatabase;');
+  db.$peer = {
+    vm,
+    path: String(path ?? ''),
+    open: true,
+    version: version | 0,
+    transactionDepth: 0,
+    transactionSuccessful: false,
+    wal: false,
+    foreignKeys: false,
+    statements: [],
+    tables: {},
+    tableSql: {},
+  };
+  return db;
+}
+
+function sqliteCursorWithRows(vm, columns, rows) {
+  const cursor = vm.allocateRawObject('Landroid/database/Cursor;');
+  cursor.$peer = { vm, columns: columns.slice(), rows: rows.slice(), position: -1, closed: false, extras: null };
+  return cursor;
+}
+
+function sqliteSplitTopLevel(text) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of String(text)) {
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    if (ch === ',' && depth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) parts.push(current);
+  return parts.map((part) => part.trim()).filter(Boolean);
+}
+
+function sqliteRegisterCreateTable(db, sql) {
+  const match = /create\s+table\s+(?:if\s+not\s+exists\s+)?[`"'\[]?([A-Za-z0-9_$]+)[`"'\]]?\s*\(([\s\S]*)\)\s*$/i.exec(sql);
+  if (!match) return false;
+  const name = match[1];
+  const columns = [];
+  for (const part of sqliteSplitTopLevel(match[2])) {
+    if (/^(primary\s+key|foreign\s+key|unique|check|constraint)\b/i.test(part)) continue;
+    const tokens = part.replace(/[`"]/g, '').split(/\s+/).filter(Boolean);
+    const columnName = tokens[0];
+    if (!columnName || !/^[A-Za-z_][A-Za-z0-9_$]*$/.test(columnName)) continue;
+    columns.push({
+      name: columnName,
+      type: String(tokens[1] || 'TEXT').toUpperCase(),
+      notnull: /\bnot\s+null\b/i.test(part),
+      pk: /\bprimary\s+key\b/i.test(part),
+    });
+  }
+  db.tables = db.tables || {};
+  db.tables[name] = { columns };
+  db.tableSql = db.tableSql || {};
+  db.tableSql[name] = sql;
+  return true;
+}
+
+function sqliteEnsureTable(vm, db, tableName) {
+  if (!tableName) return null;
+  if (db.tables?.[tableName]) return db.tables[tableName];
+  const cache = (vm.__sqliteSchemaCache ||= new Map());
+  let sql = cache.get(tableName);
+  if (sql === undefined) {
+    sql = null;
+    const pattern = new RegExp(`create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?[\`"'\\[]?${tableName}[\`"'\\]]?\\s*\\(`, 'i');
+    for (const dex of vm.dexFiles || [vm.dex]) {
+      for (const value of dex.strings || []) {
+        const text = String(value);
+        if (pattern.test(text)) { sql = text; break; }
+      }
+      if (sql) break;
+    }
+    cache.set(tableName, sql);
+  }
+  if (sql) sqliteRegisterCreateTable(db, sql);
+  return db.tables?.[tableName] ?? null;
+}
+
+function sqliteProjectionColumns(vm, db, expression, tableName) {
+  const table = sqliteEnsureTable(vm, db, tableName);
+  const tableColumns = (table?.columns || []).map((column) => column.name);
+  const columns = [];
+  for (const raw of sqliteSplitTopLevel(expression)) {
+    const expr = raw.trim().replace(/[`"]/g, '');
+    if (expr === '*' || /\.\*$/.test(expr)) {
+      for (const name of tableColumns) if (!columns.includes(name)) columns.push(name);
+      continue;
+    }
+    const alias = /\bas\s+([A-Za-z_][A-Za-z0-9_$]*)\s*$/i.exec(expr);
+    if (alias) {
+      columns.push(alias[1]);
+      continue;
+    }
+    const simple = /^([A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)?)$/.exec(expr);
+    if (simple) {
+      const pieces = simple[1].split('.');
+      columns.push(pieces[pieces.length - 1]);
+      continue;
+    }
+    columns.push(expr || 'expr');
+  }
+  return columns;
+}
+
+function sqliteQueryCursor(vm, db, sql) {
+  const text = String(sql ?? '');
+  const pragma = /pragma\s+([A-Za-z_]+)\s*(?:\(\s*[`"'\[]?([A-Za-z0-9_$]+)[`"'\]]?\s*\))?/i.exec(text);
+  if (pragma) {
+    const name = pragma[1].toLowerCase();
+    const tableName = pragma[2];
+    if (name === 'table_info') {
+      const table = sqliteEnsureTable(vm, db, tableName);
+      const rows = (table?.columns || []).map((column, index) => [
+        index,
+        column.name,
+        column.type,
+        column.notnull ? 1 : 0,
+        null,
+        column.pk ? 1 : 0,
+      ]);
+      return sqliteCursorWithRows(vm, ['cid', 'name', 'type', 'notnull', 'dflt_value', 'pk'], rows);
+    }
+    if (name === 'user_version') return sqliteCursorWithRows(vm, ['user_version'], [[db.version | 0]]);
+    if (name === 'foreign_key_list') return sqliteCursorWithRows(vm, ['id', 'seq', 'table', 'from', 'to', 'on_update', 'on_delete', 'match'], []);
+    if (name === 'index_list') return sqliteCursorWithRows(vm, ['seq', 'name', 'unique', 'origin', 'partial'], []);
+    if (name === 'index_xinfo') return sqliteCursorWithRows(vm, ['seqno', 'cid', 'name', 'desc', 'coll', 'key'], []);
+    if (name === 'journal_mode') return sqliteCursorWithRows(vm, ['journal_mode'], [[db.wal ? 'wal' : 'delete']]);
+    if (name === 'busy_timeout') return sqliteCursorWithRows(vm, ['timeout'], [[0]]);
+    if (name === 'query_only') return sqliteCursorWithRows(vm, ['query_only'], [[0]]);
+    return sqliteCursorWithRows(vm, [], []);
+  }
+  if (/from\s+sqlite_master/i.test(text)) {
+    const nameMatch = /name\s*=\s*'([^']+)'/i.exec(text);
+    // room_master_table 视为不存在，让 Room 走 onCreate 建表路径而不是校验 identity hash。
+    const names = Object.keys(db.tables || {}).filter((item) => item !== 'room_master_table');
+    const filtered = nameMatch ? names.filter((item) => item === nameMatch[1]) : names;
+    if (/count\s*\(/i.test(text)) return sqliteCursorWithRows(vm, ['count(*)'], [[filtered.length]]);
+    const wantSql = /select\s+sql\s+from/i.test(text);
+    if (wantSql) return sqliteCursorWithRows(vm, ['sql'], filtered.map((item) => [db.tableSql?.[item] ?? null]));
+    return sqliteCursorWithRows(vm, ['name'], filtered.map((item) => [item]));
+  }
+  const select = /select\s+([\s\S]*?)\s+from\s+[`"'\[]?([A-Za-z0-9_$]+)/i.exec(text);
+  if (select) {
+    const columns = sqliteProjectionColumns(vm, db, select[1], select[2]);
+    return sqliteCursorWithRows(vm, columns, []);
+  }
+  return sqliteCursorWithRows(vm, [], []);
+}
+
+
+function sqliteCallOpenHelper(vm, self, name, proto, args) {
+  const receiver = self.$object;
+  if (!receiver || typeof vm.invokeByName !== 'function') return undefined;
+  try {
+    return vm.invokeByName(name, proto, receiver, args);
+  } catch (error) {
+    if (error?.javaException || error?.name === 'VMRuntimeError') throw error;
+    return undefined;
+  }
+}
+
+function sqliteOpenHelperDatabase(vm, self) {
+  if (self.database) return self.database;
+  const db = sqliteDatabaseObject(vm, self.name, self.version);
+  self.database = db;
+  const proto = '(Landroid/database/sqlite/SQLiteDatabase;)V';
+  sqliteCallOpenHelper(vm, self, 'onConfigure', proto, [db]);
+  if (!self.created) {
+    self.created = true;
+    sqliteCallOpenHelper(vm, self, 'onCreate', proto, [db]);
+  }
+  if (!db.$peer.version) db.$peer.version = self.version | 0;
+  sqliteCallOpenHelper(vm, self, 'onOpen', proto, [db]);
+  return db;
+}
+
+JAVA_CORE_CLASSES['Landroid/database/Cursor;'] = nativeDef('Landroid/database/Cursor;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'getCount()I': (self) => (self.rows?.length || 0),
+    'getPosition()I': (self) => self.position | 0,
+    'moveToFirst()Z': (self) => {
+      self.position = (self.rows?.length || 0) > 0 ? 0 : -1;
+      return self.position === 0;
+    },
+    'moveToNext()Z': (self) => {
+      self.position = (self.position | 0) + 1;
+      return (self.position | 0) < (self.rows?.length || 0);
+    },
+    'moveToLast()Z': (self) => {
+      const count = self.rows?.length || 0;
+      self.position = count - 1;
+      return count > 0;
+    },
+    'moveToPrevious()Z': (self) => {
+      self.position = (self.position | 0) - 1;
+      return (self.position | 0) >= 0;
+    },
+    'moveToPosition(I)Z': (self, [position]) => {
+      self.position = position | 0;
+      return (self.position | 0) >= 0 && (self.position | 0) < (self.rows?.length || 0);
+    },
+    'move(I)Z': (self, [offset]) => {
+      self.position = (self.position | 0) + (offset | 0);
+      return (self.position | 0) >= 0 && (self.position | 0) < (self.rows?.length || 0);
+    },
+    'isAfterLast()Z': (self) => (self.position | 0) >= (self.rows?.length || 0),
+    'isBeforeFirst()Z': (self) => (self.position | 0) < 0,
+    'isFirst()Z': (self) => (self.position | 0) === 0 && (self.rows?.length || 0) > 0,
+    'isLast()Z': (self) => (self.position | 0) === (self.rows?.length || 0) - 1,
+    'getColumnCount()I': (self) => (self.columns?.length || 0),
+    'getColumnNames()[Ljava/lang/String;': (self, _args, vm) => vm.newArray('[Ljava/lang/String;', self.columns?.length || 0, self.columns || []),
+    'getColumnName(I)Ljava/lang/String;': (self, [index]) => self.columns?.[index | 0] ?? null,
+    'getColumnIndex(Ljava/lang/String;)I': (self, [name]) => (self.columns || []).indexOf(jsString(name)),
+    'getColumnIndexOrThrow(Ljava/lang/String;)I': (self, [name], vm) => {
+      const index = (self.columns || []).indexOf(jsString(name));
+      if (index < 0) {
+        vm.throwException('Ljava/lang/IllegalArgumentException;', `Column '${jsString(name)}' does not exist. Available columns: [${(self.columns || []).join(', ')}]`);
+      }
+      return index;
+    },
+    'getString(I)Ljava/lang/String;': (self, [index]) => {
+      const value = self.rows?.[self.position | 0]?.[index | 0];
+      return value === null || value === undefined ? null : String(value);
+    },
+    'getInt(I)I': (self, [index]) => toInt(self.rows?.[self.position | 0]?.[index | 0]),
+    'getLong(I)J': (self, [index]) => toLong(self.rows?.[self.position | 0]?.[index | 0]),
+    'getShort(I)S': (self, [index]) => toInt(self.rows?.[self.position | 0]?.[index | 0]),
+    'getFloat(I)F': (self, [index]) => Number(self.rows?.[self.position | 0]?.[index | 0]) || 0,
+    'getDouble(I)D': (self, [index]) => Number(self.rows?.[self.position | 0]?.[index | 0]) || 0,
+    'getBlob(I)[B': () => null,
+    'getType(I)I': (self, [index]) => {
+      const value = self.rows?.[self.position | 0]?.[index | 0];
+      if (value === null || value === undefined) return 0;
+      return typeof value === 'number' ? 1 : 3;
+    },
+    'isNull(I)Z': (self, [index]) => {
+      const value = self.rows?.[self.position | 0]?.[index | 0];
+      return value === null || value === undefined;
+    },
+    'close()V': (self) => { self.closed = true; },
+    'isClosed()Z': (self) => !!self.closed,
+    'deactivate()V': () => undefined,
+    'requery()Z': () => false,
+    'getExtras()Landroid/os/Bundle;': (self) => self.extras ?? null,
+    'setExtras(Landroid/os/Bundle;)V': (self, [extras]) => { self.extras = extras ?? null; },
+    'getWantsAllOnMoveCalls()Z': () => false,
+    'registerContentObserver(Landroid/database/ContentObserver;)V': () => undefined,
+    'registerDataSetObserver(Landroid/database/DataSetObserver;)V': () => undefined,
+    'unregisterContentObserver(Landroid/database/ContentObserver;)V': () => undefined,
+    'unregisterDataSetObserver(Landroid/database/DataSetObserver;)V': () => undefined,
+    'setNotificationUri(Landroid/content/ContentResolver;Landroid/net/Uri;)V': () => undefined,
+    'getNotificationUri()Landroid/net/Uri;': () => null,
+    'respond(Landroid/os/Bundle;)Landroid/os/Bundle;': (self, [extras]) => extras ?? null,
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteClosable;'] = nativeDef('Landroid/database/sqlite/SQLiteClosable;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'close()V': (self) => { if (self) self.closed = true; },
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteProgram;'] = nativeDef('Landroid/database/sqlite/SQLiteProgram;', {
+  super: 'Landroid/database/sqlite/SQLiteClosable;',
+  ctor: peerClass(function () {
+    this.bindings = [];
+    this.closed = false;
+  }, {}),
+  methods: {
+    'bindString(ILjava/lang/String;)V': (self, [index, value]) => { self.bindings[index | 0] = value ?? null; },
+    'bindLong(IJ)V': (self, [index, value]) => { self.bindings[index | 0] = value; },
+    'bindDouble(ID)V': (self, [index, value]) => { self.bindings[index | 0] = value; },
+    'bindNull(I)V': (self, [index]) => { self.bindings[index | 0] = null; },
+    'bindBlob(I[B)V': (self, [index, value]) => { self.bindings[index | 0] = value ?? null; },
+    'clearBindings()V': (self) => { self.bindings = []; },
+    'close()V': (self) => { self.closed = true; },
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteStatement;'] = nativeDef('Landroid/database/sqlite/SQLiteStatement;', {
+  super: 'Landroid/database/sqlite/SQLiteProgram;',
+  methods: {
+    'execute()V': () => undefined,
+    'executeInsert()J': () => 1n,
+    'executeUpdateDelete()I': () => 0,
+    'simpleQueryForLong()J': () => 0n,
+    'simpleQueryForString()Ljava/lang/String;': () => null,
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteDatabase;'] = nativeDef('Landroid/database/sqlite/SQLiteDatabase;', {
+  super: 'Landroid/database/sqlite/SQLiteClosable;',
+  ctor: peerClass(function (vm) {
+    this.vm = vm;
+    this.path = '';
+    this.open = true;
+    this.version = 0;
+    this.transactionDepth = 0;
+    this.transactionSuccessful = false;
+    this.wal = false;
+    this.foreignKeys = false;
+    this.statements = [];
+  }, {}),
+  methods: {
+    'execSQL(Ljava/lang/String;)V': (self, [sql]) => {
+      const text = jsString(sql);
+      (self.statements ||= []).push(text);
+      if (!sqliteRegisterCreateTable(self, text)) {
+        const version = /pragma\s+user_version\s*=\s*(\d+)/i.exec(text);
+        if (version) self.version = Number(version[1]) | 0;
+      }
+    },
+    'execSQL(Ljava/lang/String;[Ljava/lang/Object;)V': (self, [sql]) => {
+      const text = jsString(sql);
+      (self.statements ||= []).push(text);
+      if (!sqliteRegisterCreateTable(self, text)) {
+        const version = /pragma\s+user_version\s*=\s*(\d+)/i.exec(text);
+        if (version) self.version = Number(version[1]) | 0;
+      }
+    },
+    'compileStatement(Ljava/lang/String;)Landroid/database/sqlite/SQLiteStatement;': (self, [sql], vm) => {
+      const statement = vm.allocateRawObject('Landroid/database/sqlite/SQLiteStatement;');
+      statement.$peer = { vm, db: self, sql: jsString(sql), bindings: [], closed: false };
+      return statement;
+    },
+    'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;': (self, [sql], vm) => sqliteQueryCursor(vm, self, sql),
+    'rawQueryWithFactory(Landroid/database/sqlite/SQLiteDatabase$CursorFactory;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [_factory, sql], vm) => sqliteQueryCursor(vm, self, sql),
+    'query(ZLjava/lang/String;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [_distinct, sql], vm) => sqliteQueryCursor(vm, self, sql),
+    'query(Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [sql], vm) => sqliteQueryCursor(vm, self, sql),
+    'insert(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;)J': () => 1n,
+    'insertOrThrow(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;)J': () => 1n,
+    'insertWithOnConflict(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;I)J': () => 1n,
+    'replace(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;)J': () => 1n,
+    'replaceOrThrow(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;)J': () => 1n,
+    'update(Ljava/lang/String;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I': () => 0,
+    'updateWithOnConflict(Ljava/lang/String;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;I)I': () => 0,
+    'delete(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)I': () => 0,
+    'beginTransaction()V': (self) => { self.transactionDepth = (self.transactionDepth | 0) + 1; },
+    'beginTransactionNonExclusive()V': (self) => { self.transactionDepth = (self.transactionDepth | 0) + 1; },
+    'endTransaction()V': (self) => { self.transactionDepth = Math.max(0, (self.transactionDepth | 0) - 1); },
+    'setTransactionSuccessful()V': (self) => { self.transactionSuccessful = true; },
+    'inTransaction()Z': (self) => (self.transactionDepth | 0) > 0,
+    'isDbLockedByCurrentThread()Z': () => false,
+    'yieldIfContendedSafely()Z': () => false,
+    'enableWriteAheadLogging()Z': (self) => { self.wal = true; return true; },
+    'disableWriteAheadLogging()V': (self) => { self.wal = false; },
+    'isWriteAheadLoggingEnabled()Z': (self) => !!self.wal,
+    'setForeignKeyConstraintsEnabled(Z)V': (self, [enabled]) => { self.foreignKeys = !!enabled; },
+    'setLocale(Ljava/util/Locale;)V': () => undefined,
+    'setMaximumSize(J)J': () => 0n,
+    'getMaximumSize()J': () => 0n,
+    'getPath()Ljava/lang/String;': (self) => self.path || '',
+    'getAttachedDbs()Ljava/util/List;': (_self, _args, vm) => makeList(vm, []),
+    'isOpen()Z': (self) => !!self.open,
+    'close()V': (self) => { self.open = false; },
+    'isReadOnly()Z': () => false,
+    'getVersion()I': (self) => self.version | 0,
+    'setVersion(I)V': (self, [version]) => { self.version = version | 0; },
+    'needUpgrade(I)Z': (self, [version]) => (version | 0) > (self.version | 0),
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteOpenHelper;'] = nativeDef('Landroid/database/sqlite/SQLiteOpenHelper;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function (vm) {
+    this.vm = vm;
+    this.name = '';
+    this.version = 0;
+    this.database = null;
+    this.created = false;
+    this.walEnabled = false;
+  }, {}),
+  methods: {
+    '<init>(Landroid/content/Context;Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase$CursorFactory;I)V': (self, [_context, name, _factory, version]) => {
+      self.name = jsString(name);
+      self.version = version | 0;
+    },
+    '<init>(Landroid/content/Context;Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase$CursorFactory;ILandroid/database/DatabaseErrorHandler;)V': (self, [_context, name, _factory, version]) => {
+      self.name = jsString(name);
+      self.version = version | 0;
+    },
+    '<init>(Landroid/content/Context;Ljava/lang/String;ILandroid/database/sqlite/SQLiteDatabase$CursorFactory;)V': (self, [_context, name, version]) => {
+      self.name = jsString(name);
+      self.version = version | 0;
+    },
+    'getWritableDatabase()Landroid/database/sqlite/SQLiteDatabase;': (_self, _args, vm) => sqliteOpenHelperDatabase(vm, _self),
+    'getReadableDatabase()Landroid/database/sqlite/SQLiteDatabase;': (_self, _args, vm) => sqliteOpenHelperDatabase(vm, _self),
+    'getDatabaseName()Ljava/lang/String;': (self) => self.name || '',
+    'setWriteAheadLoggingEnabled(Z)V': (self, [enabled]) => { self.walEnabled = !!enabled; },
+    'close()V': (self) => { if (self.database) self.database.$peer.open = false; },
+    'onConfigure(Landroid/database/sqlite/SQLiteDatabase;)V': () => undefined,
+    'onCreate(Landroid/database/sqlite/SQLiteDatabase;)V': () => undefined,
+    'onUpgrade(Landroid/database/sqlite/SQLiteDatabase;II)V': () => undefined,
+    'onDowngrade(Landroid/database/sqlite/SQLiteDatabase;II)V': () => undefined,
+    'onOpen(Landroid/database/sqlite/SQLiteDatabase;)V': () => undefined,
+  },
+});

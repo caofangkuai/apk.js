@@ -92,6 +92,7 @@ export class JavaVM {
   }
 
   currentThreadObject() {
+    if (this.currentThreadOverride) return this.currentThreadOverride;
     if (!this.mainThreadObject) {
       this.mainThreadObject = this.wrapPeer({
         constructor: { $descriptor: 'Ljava/lang/Thread;' },
@@ -99,6 +100,17 @@ export class JavaVM {
       });
     }
     return this.mainThreadObject;
+  }
+
+  /** 以主线程身份执行：Activity 启动等主线程受限操作必须回到主线程语义。 */
+  runOnMainThread(fn) {
+    const previous = this.currentThreadOverride;
+    this.currentThreadOverride = null;
+    try {
+      return fn();
+    } finally {
+      this.currentThreadOverride = previous;
+    }
   }
 
   allocateRawObject(descriptor) {
@@ -584,17 +596,19 @@ export class JavaVM {
         this.activityStack.push(callerPeer);
       }
     }
-    const activityObject = this.instantiate(descriptor, []);
-    const previousActivity = this.activity;
-    const previousDescriptor = this.activityDescriptor;
-    this.activity = activityObject;
-    this.activityDescriptor = descriptor;
-    this.presentActivity(activityObject, descriptor, intent);
-    if (previousActivity && previousActivity !== activityObject && this.registry.hasPeer(previousActivity)) {
-      const previousPeer = this.registry.getPeer(previousActivity, previousDescriptor);
-      if (previousPeer) previousPeer.$resumed = false;
-    }
-    return activityObject;
+    return this.runOnMainThread(() => {
+      const activityObject = this.instantiate(descriptor, []);
+      const previousActivity = this.activity;
+      const previousDescriptor = this.activityDescriptor;
+      this.activity = activityObject;
+      this.activityDescriptor = descriptor;
+      this.presentActivity(activityObject, descriptor, intent);
+      if (previousActivity && previousActivity !== activityObject && this.registry.hasPeer(previousActivity)) {
+        const previousPeer = this.registry.getPeer(previousActivity, previousDescriptor);
+        if (previousPeer) previousPeer.$resumed = false;
+      }
+      return activityObject;
+    });
   }
 
   throwException(descriptor, message) {

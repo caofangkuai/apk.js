@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：487
-- 方法/构造函数键（静态统计）：13165
+- 注册的 native 类：500
+- 方法/构造函数键（静态统计）：13342
 
 ## Native 类清单
 
@@ -69,7 +69,13 @@
 | `Landroid/content/res/TypedArray;` | registry.js |
 | `Landroid/content/SharedPreferences;` | java-core.js |
 | `Landroid/content/SharedPreferences$Editor;` | java-core.js |
+| `Landroid/database/Cursor;` | java-core.js |
 | `Landroid/database/Observable;` | registry.js |
+| `Landroid/database/sqlite/SQLiteClosable;` | java-core.js |
+| `Landroid/database/sqlite/SQLiteDatabase;` | java-core.js |
+| `Landroid/database/sqlite/SQLiteOpenHelper;` | java-core.js |
+| `Landroid/database/sqlite/SQLiteProgram;` | java-core.js |
+| `Landroid/database/sqlite/SQLiteStatement;` | java-core.js |
 | `Landroid/graphics/Bitmap;` | registry.js |
 | `Landroid/graphics/Canvas;` | registry.js |
 | `Landroid/graphics/Color;` | registry.js |
@@ -238,6 +244,7 @@
 | `Landroid/view/Window$Callback;` | registry.js |
 | `Landroid/view/WindowInsets;` | registry.js |
 | `Landroid/view/WindowInsets$Builder;` | registry.js |
+| `Landroid/view/WindowInsetsController;` | registry.js |
 | `Landroid/view/WindowManager;` | registry.js |
 | `Landroid/view/WindowMetrics;` | registry.js |
 | `Landroid/webkit/ClientCertRequest;` | webkit.js |
@@ -375,6 +382,7 @@
 | `Ljava/lang/NoSuchFieldException;` | java-core.js |
 | `Ljava/lang/NoSuchMethodException;` | java-core.js |
 | `Ljava/lang/NullPointerException;` | java-core.js |
+| `Ljava/lang/Number;` | java-core.js |
 | `Ljava/lang/NumberFormatException;` | java-core.js |
 | `Ljava/lang/Object;` | java-core.js |
 | `Ljava/lang/Package;` | java-core.js |
@@ -412,6 +420,8 @@
 | `Ljava/net/URISyntaxException;` | java-core.js |
 | `Ljava/net/URL;` | java-core.js |
 | `Ljava/net/URLConnection;` | java-core.js |
+| `Ljava/nio/channels/FileChannel;` | java-core.js |
+| `Ljava/nio/channels/FileLock;` | java-core.js |
 | `Ljava/nio/charset/Charset;` | java-core.js |
 | `Ljava/nio/charset/StandardCharsets;` | java-core.js |
 | `Ljava/security/KeyFactory;` | registry.js |
@@ -437,8 +447,11 @@
 | `Ljava/util/Comparator;` | java-core.js |
 | `Ljava/util/concurrent/atomic/AtomicBoolean;` | java-core.js |
 | `Ljava/util/concurrent/atomic/AtomicInteger;` | java-core.js |
+| `Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;` | java-core.js |
+| `Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;` | java-core.js |
 | `Ljava/util/concurrent/atomic/AtomicReference;` | java-core.js |
 | `Ljava/util/concurrent/atomic/AtomicReferenceArray;` | java-core.js |
+| `Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;` | java-core.js |
 | `Ljava/util/concurrent/BlockingQueue;` | java-core.js |
 | `Ljava/util/concurrent/ConcurrentLinkedQueue;` | java-core.js |
 | `Ljava/util/concurrent/CopyOnWriteArrayList;` | java-core.js |

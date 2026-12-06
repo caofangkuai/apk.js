@@ -6148,7 +6148,13 @@ export function buildFrameworkDefinitions(vm) {
           const names = VIRTUAL_FS.list(dataDir(vm) + '/files');
           return vm.newArray('[Ljava/lang/String;', names.length, names);
         },
-        'getDatabasePath(Ljava/lang/String;)Ljava/io/File;': (self, [name], vm) => vm.makeFile(dataDir(vm) + '/databases/' + jsString(name)),
+        'getDatabasePath(Ljava/lang/String;)Ljava/io/File;': (self, [name], vm) => {
+          const path = dataDir(vm) + '/databases/' + jsString(name);
+          // 模拟设备上数据库文件已存在：Room 的 createFromAsset 会跳过拷贝/校验，
+          // 由 SQLiteOpenHelper.onCreate 建表，避免依赖真实 SQLite 文件。
+          if (!VIRTUAL_FS.exists(path)) VIRTUAL_FS.write(path, new Uint8Array(4096));
+          return vm.makeFile(path);
+        },
         'databaseList()[Ljava/lang/String;': (self, _args, vm) => vm.newArray('[Ljava/lang/String;', 0, []),
         'deleteDatabase(Ljava/lang/String;)Z': () => false,
         'openOrCreateDatabase(Ljava/lang/String;ILandroid/database/sqlite/SQLiteDatabase$CursorFactory;)Landroid/database/sqlite/SQLiteDatabase;': () => null,
@@ -7686,9 +7692,9 @@ export function buildFrameworkDefinitions(vm) {
       methods: {
         'getQueue()Landroid/os/MessageQueue;': (self) => self.queue,
         'getThread()Ljava/lang/Thread;': (self, _args, vm) => mainThreadObject(vm),
-        'isCurrentThread()Z': () => true,
+        'isCurrentThread()Z': (_self, _args, vm) => (vm?.currentThreadOverride ? 0 : 1),
         // AppCompat / Material 启动期会调用 isMainThread() 判断是否已在主线程。
-        'isMainThread()Z': () => true,
+        'isMainThread()Z': (_self, _args, vm) => (vm?.currentThreadOverride ? 0 : 1),
         'quit()V': (self) => self.quit?.(),
         'quitSafely()V': (self) => self.quit?.(),
         'setMessageLogging(Landroid/util/Printer;)V': (self, [printer]) => { self.messageLogging = printer ?? null; },
@@ -8870,9 +8876,11 @@ function osStructObject(vm, descriptor, fields) {
           resetIntentState(this);
         }
 
-        setClass(className) {
-          this.className = normalizeClassName(className, this.vm?.packageName);
-          this.packageName = packageOfClassName(this.className) || this.vm?.packageName || null;
+        setClass(className, packageName = null) {
+          // ComponentName(Context, Class) 的包名来自 Context（应用包名），
+          // 而不是目标类所在包的包名：Activity 可以声明在子包里（如 .activities.MainActivity）。
+          this.className = normalizeClassName(className, packageName ?? this.vm?.packageName);
+          this.packageName = packageName ?? packageOfClassName(this.className) ?? this.vm?.packageName ?? null;
           return this;
         }
       },
@@ -8889,12 +8897,12 @@ function osStructObject(vm, descriptor, fields) {
         '<init>(Ljava/lang/String;Landroid/net/Uri;Landroid/content/Context;Ljava/lang/Class;)V': (self, [action, data, _context, klass]) => {
           resetIntentState(self, { action: jsString(action), data: data ?? null });
           const descriptor = klass?.$descriptor || klass?.$peer?.descriptor || null;
-          if (descriptor) self.setClass(descriptor);
+          if (descriptor) self.setClass(descriptor, self.vm?.packageName ?? null);
         },
         '<init>(Landroid/content/Context;Ljava/lang/Class;)V': (self, [context, klass]) => {
           resetIntentState(self);
           const descriptor = klass?.$descriptor || klass?.$peer?.descriptor || null;
-          if (descriptor) self.setClass(descriptor);
+          if (descriptor) self.setClass(descriptor, self.vm?.packageName ?? null);
         },
         '<init>(Ljava/lang/String;)V': (self, [action]) => {
           resetIntentState(self, { action: jsString(action) });
@@ -8904,24 +8912,22 @@ function osStructObject(vm, descriptor, fields) {
         },
         'setClass(Landroid/content/Context;Ljava/lang/Class;)Landroid/content/Intent;': (self, [_context, klass]) => {
           const descriptor = klass?.$descriptor || klass?.$peer?.descriptor || null;
-          if (descriptor) self.setClass(descriptor);
+          if (descriptor) self.setClass(descriptor, self.vm?.packageName ?? null);
           return self;
         },
         'setClassName(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;': (self, [_context, name]) => {
-          self.setClass(jsString(name));
+          self.setClass(jsString(name), self.vm?.packageName ?? null);
           return self;
         },
         'setClassName(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;': (self, [pkg, name]) => {
-          self.setClass(jsString(name));
-          self.packageName = jsString(pkg);
+          self.setClass(jsString(name), jsString(pkg));
           return self;
         },
         'setComponent(Landroid/content/ComponentName;)Landroid/content/Intent;': (self, [component]) => {
           const peer = component?.$peer || component;
-          if (peer?.className) {
-            self.className = normalizeClassName(peer.className, peer.packageName);
-            self.packageName = peer.packageName || null;
-          }
+          const pkg = peer?.pkg ?? peer?.packageName ?? null;
+          const cls = peer?.cls ?? peer?.className ?? null;
+          if (cls) self.setClass(cls, pkg);
           return self;
         },
         'getComponent()Landroid/content/ComponentName;': (self) => {
@@ -12203,11 +12209,35 @@ function inputMethodManagerInstance(vm) {
     })
   );
 
+  // WindowInsetsController 在真实设备上永不为 null；AppCompat 的状态栏外观设置会直接调用它。
+  defs.push(nativeDef('Landroid/view/WindowInsetsController;', {
+    super: 'Ljava/lang/Object;',
+    methods: {
+      'setSystemBarsAppearance(II)V': (self, [appearance, mask]) => {
+        const value = (self.appearance | 0) & ~(mask | 0);
+        self.appearance = value | (appearance & (mask | 0));
+      },
+      'getSystemBarsAppearance()I': (self) => self.appearance | 0,
+      'setSystemBarsBehavior(I)V': (self, [behavior]) => { self.behavior = behavior | 0; },
+      'getSystemBarsBehavior()I': (self) => self.behavior | 0,
+      'show(I)V': (self, [types]) => { self.shownTypes = (self.shownTypes | 0) | (types | 0); },
+      'hide(I)V': (self, [types]) => { self.shownTypes = (self.shownTypes | 0) & ~(types | 0); },
+      'addOnControllableInsetsChangedListener(Landroid/view/WindowInsetsController$OnControllableInsetsChangedListener;)V': (self, [listener]) => {
+        (self.listeners ||= []).push(listener ?? null);
+      },
+      'removeOnControllableInsetsChangedListener(Landroid/view/WindowInsetsController$OnControllableInsetsChangedListener;)V': (self, [listener]) => {
+        if (self.listeners) self.listeners = self.listeners.filter((item) => item !== listener);
+      },
+    },
+  }));
+
   defs.push(nativeDef('Landroid/view/Window;', {
     super: 'Ljava/lang/Object;',
     methods: {
       'getCallback()Landroid/view/Window$Callback;': (self, _args, vm) =>
-        vm?.windowCallback ?? self.callback ?? self.window?.callback ?? null,
+        // 每个 Window 有独立的 Callback；不能优先返回全局 windowCallback，
+        // 否则新 Activity 的 AppCompatDelegate 会误判「已安装到 Window」。
+        self.callback ?? self.window?.callback ?? vm?.windowCallback ?? null,
       'setCallback(Landroid/view/Window$Callback;)V': (self, [callback], vm) => {
         self.callback = callback ?? null;
         if (vm) vm.windowCallback = callback ?? null;
@@ -12468,7 +12498,15 @@ function inputMethodManagerInstance(vm) {
       'unregisterScrollCaptureCallback(Landroid/view/ScrollCaptureCallback;)V': () => undefined,
       'setDecorCaptionShade(I)V': (self, [shade]) => { self.decorCaptionShade = shade | 0; },
       'setResizingCaptionDrawable(Landroid/graphics/drawable/Drawable;)V': () => undefined,
-      'getInsetsController()Landroid/view/WindowInsetsController;': () => null,
+      'getInsetsController()Landroid/view/WindowInsetsController;': (self, _args, vm) => {
+        if (!vm) return null;
+        if (!self.insetsController) {
+          const controller = vm.allocateRawObject('Landroid/view/WindowInsetsController;');
+          controller.$peer = { vm, appearance: 0, behavior: 0, shownTypes: 0, listeners: [], window: self };
+          self.insetsController = controller;
+        }
+        return self.insetsController;
+      },
       'getRootSurfaceControl()Landroid/view/AttachedSurfaceControl;': () => null,
 
       // —— 隐藏 Window API：销毁 / 回调 / 标志位 / 关闭策略 ——
@@ -39738,7 +39776,10 @@ function contextSystemService(vm, name) {
 }
 
 function mainThreadObject(vm) {
-  return vm?.currentThreadObject?.() ?? null;
+  if (!vm) return null;
+  // 始终返回真正的主线程对象，不能受后台任务线程覆盖影响。
+  if (!vm.mainThreadObject) vm.currentThreadObject?.();
+  return vm.mainThreadObject ?? null;
 }
 
 function makeDefaultLocaleObject(vm) {

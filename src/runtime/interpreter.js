@@ -288,8 +288,9 @@ export class DexInterpreter {
               for (let i = 0; i < count; i++) args2.push(registers[start + i]);
               size = 3;
             }
-            const ref = method.dex.methods[refIndex];
-            const array = this.vm.newArray('[' + ref.classDesc, args2.length, null);
+            // filled-new-array 的操作数是 type 索引（数组类型本身），不是 method 索引。
+            const arrayType = method.dex.types[refIndex];
+            const array = this.vm.newArray(arrayType, args2.length, null);
             for (let i = 0; i < args2.length; i++) array.$data[i] = args2[i];
             this.vm.pendingResult = array;
             pc += size;
