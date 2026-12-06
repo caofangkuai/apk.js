@@ -587,6 +587,39 @@ export class Button extends TextView {
   }
 }
 
+/** CompoundButton 家族：视觉上复用 Button，但保留各自 descriptor 供 instance-of 与点击派发。 */
+export class RadioButton extends Button {
+  constructor(context = null) {
+    super(context);
+    this.$descriptor = 'Landroid/widget/RadioButton;';
+    this.checked = false;
+  }
+}
+
+export class CheckBox extends Button {
+  constructor(context = null) {
+    super(context);
+    this.$descriptor = 'Landroid/widget/CheckBox;';
+    this.checked = false;
+  }
+}
+
+export class ToggleButton extends Button {
+  constructor(context = null) {
+    super(context);
+    this.$descriptor = 'Landroid/widget/ToggleButton;';
+    this.checked = false;
+  }
+}
+
+export class Switch extends Button {
+  constructor(context = null) {
+    super(context);
+    this.$descriptor = 'Landroid/widget/Switch;';
+    this.checked = false;
+  }
+}
+
 export class EditText extends TextView {
   constructor(context = null) {
     super(context);

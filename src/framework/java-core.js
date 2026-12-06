@@ -18975,13 +18975,25 @@ function sqliteQueryCursor(vm, db, sql, bindings = [null]) {
   }
   if (/from\s+sqlite_master/i.test(text)) {
     const nameMatch = /name\s*=\s*'([^']+)'/i.exec(text);
-    // room_master_table 视为不存在，让 Room 走 onCreate 建表路径而不是校验 identity hash。
-    const names = Object.keys(db.tables || {}).filter((item) => item !== 'room_master_table');
+    // room_master_table 由 Room 的 createAllTables 真实写入 identity_hash；
+    // 这里如实返回，让 checkIdentity 走 identity hash 校验而不是每次都重建表。
+    const names = Object.keys(db.tables || {});
     const filtered = nameMatch ? names.filter((item) => item === nameMatch[1]) : names;
     if (/count\s*\(/i.test(text)) return sqliteCursorWithRows(vm, ['count(*)'], [[filtered.length]]);
-    const wantSql = /select\s+sql\s+from/i.test(text);
-    if (wantSql) return sqliteCursorWithRows(vm, ['sql'], filtered.map((item) => [db.tableSql?.[item] ?? null]));
-    return sqliteCursorWithRows(vm, ['name'], filtered.map((item) => [item]));
+    // 按投影列返回真实值：Room 用 `SELECT 1 FROM sqlite_master ...` 判断
+    // room_master_table 是否存在，返回表名会让 getLong(0) 变成 0 而误判为不存在。
+    const projectionMatch = /^\s*select\s+([\s\S]*?)\s+from\s+sqlite_master/i.exec(text);
+    const columns = sqliteSplitTopLevel(projectionMatch?.[1] || 'name').map((item) => item.replace(/[`"]/g, '').trim());
+    const rows = filtered.map((item) => columns.map((column) => {
+      if (/^sql$/i.test(column)) return db.tableSql?.[item] ?? null;
+      if (/^name$/i.test(column)) return item;
+      if (/^type$/i.test(column)) return 'table';
+      if (/^tbl_name$/i.test(column)) return item;
+      if (/^rootpage$/i.test(column)) return 0;
+      if (/^[+-]?\d+$/.test(column)) return Number(column);
+      return item;
+    }));
+    return sqliteCursorWithRows(vm, columns, rows);
   }
   const select = /^\s*select\s+([\s\S]*?)\s+from\s+[`"'\[]?([A-Za-z0-9_$]+)[`"'\]]?([\s\S]*)$/i.exec(text);
   if (select) {
@@ -19199,20 +19211,22 @@ JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteDatabase;'] = nativeDef('Landr
     this.statements = [];
   }, {}),
   methods: {
-    'execSQL(Ljava/lang/String;)V': (self, [sql]) => {
+    'execSQL(Ljava/lang/String;)V': (self, [sql], vm) => {
       const text = jsString(sql);
       (self.statements ||= []).push(text);
       if (!sqliteRegisterCreateTable(self, text)) {
         const version = /pragma\s+user_version\s*=\s*(\d+)/i.exec(text);
         if (version) self.version = Number(version[1]) | 0;
+        else sqliteExecuteStatement(self, text, [], vm);
       }
     },
-    'execSQL(Ljava/lang/String;[Ljava/lang/Object;)V': (self, [sql]) => {
+    'execSQL(Ljava/lang/String;[Ljava/lang/Object;)V': (self, [sql, args], vm) => {
       const text = jsString(sql);
       (self.statements ||= []).push(text);
       if (!sqliteRegisterCreateTable(self, text)) {
         const version = /pragma\s+user_version\s*=\s*(\d+)/i.exec(text);
         if (version) self.version = Number(version[1]) | 0;
+        else sqliteExecuteStatement(self, text, sqliteBindingsFromArgs(args), vm);
       }
     },
     'compileStatement(Ljava/lang/String;)Landroid/database/sqlite/SQLiteStatement;': (self, [sql], vm) => {

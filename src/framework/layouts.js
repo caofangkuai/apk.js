@@ -470,6 +470,17 @@ export class LinearLayout extends ViewGroup {
   }
 }
 
+/** RadioGroup 本质是纵向 LinearLayout；保留真实 descriptor 供 Dex 的 check/clearCheck 派发。 */
+export class RadioGroup extends LinearLayout {
+  constructor(context = null) {
+    super(context);
+    this.$descriptor = 'Landroid/widget/RadioGroup;';
+    this.orientation = VERTICAL;
+    this.checkedId = -1;
+    this.selectionListener = null;
+  }
+}
+
 export class GridLayout extends ViewGroup {
   constructor(context = null) {
     super(context);

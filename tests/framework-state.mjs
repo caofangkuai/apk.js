@@ -10,6 +10,8 @@ import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
 import { JAVA_CORE_CLASSES, VIRTUAL_FS } from '../src/framework/java-core.js';
 import { NativeClassDef } from '../src/runtime/class-registry.js';
 import { View } from '../src/framework/view.js';
+import { LinearLayout, RadioGroup } from '../src/framework/layouts.js';
+import { RadioButton } from '../src/framework/widgets.js';
 import { MessageQueue } from '../src/framework/os.js';
 import { floatBitsToNumber, numberToFloatBits } from '../src/runtime/values.js';
 
@@ -8556,6 +8558,56 @@ assert.equal(cfg.locales, null);
   assert.equal(remaining.$peer.rows[0][0], 1);
   const lastRowId = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', sqlDb2, ['SELECT last_insert_rowid()', null], vm);
   assert.equal(lastRowId.$peer.rows[0][0], 2);
+
+  // 第 96 轮：execSQL 执行 DML + sqlite_master 投影 + Room 的 identity hash。
+  const roomDb = { statements: [], tables: {}, tableSql: {}, version: 0, changes: 0, totalChanges: 0, lastInsertRowId: 0 };
+  call(SQLDB, 'execSQL(Ljava/lang/String;)V', roomDb,
+    ['CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)'], vm);
+  call(SQLDB, 'execSQL(Ljava/lang/String;)V', roomDb,
+    ["INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42,'deadbeef')"], vm);
+  const roomExists = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', roomDb,
+    ["SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'room_master_table'", null], vm);
+  assert.deepEqual(roomExists.$peer.columns, ['1']);
+  assert.equal(roomExists.$peer.rows[0][0], 1);
+  assert.equal(call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', roomDb,
+    ["SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'missing_table'", null], vm).$peer.rows.length, 0);
+  const identity = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', roomDb,
+    ['SELECT identity_hash FROM room_master_table WHERE id = 42 LIMIT 1', null], vm);
+  assert.equal(identity.$peer.rows[0][0], 'deadbeef');
+  const masterSql = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', roomDb,
+    ["SELECT sql FROM sqlite_master WHERE name = 'room_master_table'", null], vm);
+  assert.match(String(masterSql.$peer.rows[0][0]), /CREATE TABLE[\s\S]*identity_hash/i);
+
+  // StaticLayout$Builder：按真实字宽折行，供应用文本控件测量。
+  const fakePaint = { $peer: { paint: { measureText: (value) => String(value).length * 10, getFontMetrics: () => ({ ascent: -10, descent: 3 }) } } };
+  const BUILDER = 'Landroid/text/StaticLayout$Builder;';
+  const builder = stat(BUILDER, 'obtain(Ljava/lang/CharSequence;IILandroid/text/TextPaint;I)Landroid/text/StaticLayout$Builder;',
+    ['abcdef', 0, 6, fakePaint, 20]);
+  assert.equal(call(BUILDER, 'setAlignment(Landroid/text/Layout$Alignment;)Landroid/text/StaticLayout$Builder;', builder.$peer, [null], vm), builder);
+  assert.equal(call(BUILDER, 'setMaxLines(I)Landroid/text/StaticLayout$Builder;', builder.$peer, [2], vm), builder);
+  const layout = call(BUILDER, 'build()Landroid/text/StaticLayout;', builder.$peer, [], vm);
+  assert.equal(layout.$peer.width, 20);
+  assert.equal(call('Landroid/text/Layout;', 'getLineCount()I', layout.$peer, [], vm), 2);
+  assert.equal(call('Landroid/text/Layout;', 'getWidth()I', layout.$peer, [], vm), 20);
+  assert.equal(call('Landroid/text/Layout;', 'getLineStart(I)I', layout.$peer, [1], [], vm), 2);
+  assert.equal(call('Landroid/text/Layout;', 'getLineEnd(I)I', layout.$peer, [0], [], vm), 2);
+  assert.ok(call('Landroid/text/Layout;', 'getHeight()I', layout.$peer, [], vm) >= 26);
+  assert.equal(call('Landroid/text/Layout;', 'getEllipsisCount(I)I', layout.$peer, [1], [], vm), 1);
+
+  // Dialog 的 Window 必须有自己的 Callback 与 DecorView，否则 AppCompat 会误判二次安装。
+  const WINDOW = 'Landroid/view/Window;';
+  const dialogWindow = { dialog: { contentView: null }, vm };
+  assert.equal(call(WINDOW, 'getCallback()Landroid/view/Window$Callback;', dialogWindow, [], vm), null);
+  const decorView = call(WINDOW, 'getDecorView()Landroid/view/View;', dialogWindow, [], vm);
+  assert.ok(decorView, 'Dialog 窗口在 setContentView 前也应能取到 DecorView');
+  assert.equal(decorView.$peer.view.id, 0x01020002);
+  dialogWindow.callback = { marker: true };
+  assert.equal(call(WINDOW, 'getCallback()Landroid/view/Window$Callback;', dialogWindow, [], vm).marker, true);
+
+  // 单选控件必须保留各自 descriptor，且 RadioGroup 是 ViewGroup。
+  assert.equal(new RadioGroup().$descriptor, 'Landroid/widget/RadioGroup;');
+  assert.equal(new RadioButton().$descriptor, 'Landroid/widget/RadioButton;');
+  assert.ok(new RadioGroup() instanceof LinearLayout);
   }
 }
 

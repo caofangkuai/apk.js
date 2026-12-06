@@ -8,11 +8,15 @@ import {
 } from './view.js';
 import {
   Button,
+  CheckBox,
   EditText,
   ImageView,
   ProgressBar,
+  RadioButton,
   ScrollView,
+  Switch,
   TextView,
+  ToggleButton,
   WebView,
 } from './widgets.js';
 import {
@@ -22,6 +26,7 @@ import {
   HorizontalScrollView,
   LinearLayout,
   ListView,
+  RadioGroup,
   RelativeLayout,
   TableLayout,
   TableRow,
@@ -62,6 +67,13 @@ const RESOLVED_CLASSES = {
   'android.widget.TableRow': TableRow,
   'android.widget.GridLayout': GridLayout,
   'android.widget.Space': View,
+  // RadioGroup 必须是 ViewGroup，否则布局里的单选按钮不会被 inflate 进来。
+  'android.widget.RadioGroup': RadioGroup,
+  'android.widget.RadioButton': RadioButton,
+  'android.widget.CheckBox': CheckBox,
+  'android.widget.ToggleButton': ToggleButton,
+  'android.widget.Switch': Switch,
+  'android.widget.CompoundButton': Button,
   'android.webkit.WebView': WebView,
 };
 
@@ -377,11 +389,13 @@ export class LayoutInflater {
       } catch {
         descriptor = null;
       }
+      // 必须沿继承链找：子类可能继承父类声明的 addView，
+      // 只看当前类会漏掉，导致控件内部缓存字段永远为 null。
       const declared = (proto) => {
         if (!descriptor) return false;
         try {
-          const rc = vm.registry.resolve(descriptor);
-          return !!rc?.dexClass?.findDeclaredMethod?.('addView', proto)?.code;
+          const resolved = vm.findVirtual(descriptor, 'addView', proto);
+          return resolved?.kind === 'dex' && !!resolved.method?.code;
         } catch {
           return false;
         }
@@ -502,6 +516,12 @@ export class LayoutInflater {
       'Landroid/widget/TextView;': TextView,
       'Landroid/widget/CheckedTextView;': TextView,
       'Landroid/widget/Button;': Button,
+      'Landroid/widget/RadioGroup;': RadioGroup,
+      'Landroid/widget/RadioButton;': RadioButton,
+      'Landroid/widget/CheckBox;': CheckBox,
+      'Landroid/widget/ToggleButton;': ToggleButton,
+      'Landroid/widget/Switch;': Switch,
+      'Landroid/widget/CompoundButton;': Button,
       'Landroid/widget/EditText;': EditText,
       'Landroid/widget/ImageView;': ImageView,
       'Landroid/widget/ProgressBar;': ProgressBar,

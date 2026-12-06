@@ -13,7 +13,8 @@ import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../src/framework/layout-inflater.js', import.meta.url), 'utf8');
 
-assert.ok(source.includes('findDeclaredMethod'), '挂载前应检查 DEX 是否声明了 addView');
+assert.ok(source.includes('findVirtual'), '挂载前应沿继承链检查 DEX 是否覆写了 addView');
+assert.ok(source.includes("kind === 'dex'"), '只有解析到 DEX 实现时才走虚拟分派');
 assert.ok(
   source.includes('(Landroid/view/View;ILandroid/view/ViewGroup$LayoutParams;)V'),
   '应支持三参数 addView 重载（很多控件只覆写这一个）',
@@ -21,6 +22,10 @@ assert.ok(
 assert.ok(
   source.includes('(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V'),
   '应支持两参数 addView 重载',
+);
+assert.ok(
+  /'android\.widget\.RadioGroup': RadioGroup/.test(source),
+  'RadioGroup 必须映射为 ViewGroup 子类，否则子控件不会 inflate',
 );
 
 // 行为断言：按「已声明才派发」的规则选出正确的重载

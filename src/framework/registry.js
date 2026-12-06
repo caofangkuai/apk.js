@@ -48,13 +48,18 @@ import {
   HorizontalScrollView,
   LinearLayout,
   ListView,
+  RadioGroup,
   RelativeLayout,
 } from './layouts.js';
 import {
   Button,
+  CheckBox,
   EditText,
   ImageView,
   ProgressBar,
+  RadioButton,
+  Switch,
+  ToggleButton,
   AnalogClock,
   TimePicker,
   DatePicker,
@@ -1482,6 +1487,11 @@ const NATIVE_VIEW_CLASSES = {
   'Landroid/widget/CalendarView;': CalendarView,
   'Landroid/widget/NumberPicker;': NumberPicker,
   'Landroid/widget/CompoundButton;': Button,
+  'Landroid/widget/RadioGroup;': RadioGroup,
+  'Landroid/widget/RadioButton;': RadioButton,
+  'Landroid/widget/CheckBox;': CheckBox,
+  'Landroid/widget/ToggleButton;': ToggleButton,
+  'Landroid/widget/Switch;': Switch,
   'Landroid/webkit/WebView;': WebView,
 };
 
@@ -1708,10 +1718,35 @@ function dismissPopup(peer) {
   }
 }
 
+function dialogCreate(peer, vm) {
+  if (peer.created) return;
+  peer.created = true;
+  peer.vm = vm;
+  peer.dialogObject = peer.$object ?? peer;
+  dialogEnsureWindow(peer, vm);
+  try {
+    vm.invokeByName('onCreate', '(Landroid/os/Bundle;)V', peer.$object ?? peer, [null]);
+  } catch (_) {
+    // 应用未覆写或初始化失败时，后面的 show 流程仍应继续。
+  }
+}
+
+/** Dialog 的窗口在 setContentView 之前也必须有一个 id=android.R.id.content 的容器。 */
+function dialogDecorFor(peer, vm) {
+  if (!peer.decorView) {
+    const decor = new FrameLayout(vm?.contextObject ?? null);
+    decor.id = 0x01020002;
+    peer.decorView = decor;
+  }
+  return peer.decorView;
+}
+
 function dialogEnsureWindow(peer, vm) {
   if (!peer.windowObject) {
     const windowObject = vm.allocateRawObject('Landroid/view/Window;');
-    windowObject.$peer = { dialog: peer, vm };
+    // 与 Android 一致：Dialog 自己充当窗口 Callback。AppCompatDialog 的
+    // AppCompatWindowCallback 不接受 null，缺了它整个对话框无法创建。
+    windowObject.$peer = { dialog: peer, callback: peer.$object ?? peer, vm };
     peer.windowObject = windowObject;
   }
   return peer.windowObject;
@@ -12234,17 +12269,28 @@ function inputMethodManagerInstance(vm) {
   defs.push(nativeDef('Landroid/view/Window;', {
     super: 'Ljava/lang/Object;',
     methods: {
-      'getCallback()Landroid/view/Window$Callback;': (self, _args, vm) =>
-        // 每个 Window 有独立的 Callback；不能优先返回全局 windowCallback，
-        // 否则新 Activity 的 AppCompatDelegate 会误判「已安装到 Window」。
-        self.callback ?? self.window?.callback ?? vm?.windowCallback ?? null,
+      'getCallback()Landroid/view/Window$Callback;': (self, _args, vm) => {
+        // 每个 Window 有独立的 Callback；Dialog 自己的 Window 在 AppCompat 安装
+        // 回调之前必须是 null，绝不能回落到 Activity 的全局回调，否则
+        // AppCompatDelegate 会误判「已安装到 Window」并抛 IllegalStateException。
+        if (self.callback !== undefined) return self.callback;
+        if (self.window && self.window.callback !== undefined) return self.window.callback;
+        if (self.dialog) return null;
+        return vm?.windowCallback ?? null;
+      },
       'setCallback(Landroid/view/Window$Callback;)V': (self, [callback], vm) => {
         self.callback = callback ?? null;
         if (vm) vm.windowCallback = callback ?? null;
         if (self.window) self.window.callback = callback ?? null;
       },
       'getDecorView()Landroid/view/View;': (self, _args, vm) => {
-        if (self.dialog) { const view = unwrapView(self.dialog.contentView); return view ? viewObject(vm, view) : null; }
+        if (self.dialog) {
+          const view = unwrapView(self.dialog.contentView);
+          if (view) return viewObject(vm, view);
+          // Android 的 Window.getDecorView 会按需创建 DecorView；Dialog 在
+          // setContentView 之前也可能取 DecorView 测量阴影/设置触摸监听。
+          return viewObject(vm ?? self.vm, dialogDecorFor(self.dialog, vm ?? self.vm));
+        }
         return self.window?.decorView ? viewObject(self.vm, self.window.decorView) : null;
       },
       'getAttributes()Landroid/view/WindowManager$LayoutParams;': (self, _args, vm) => {
@@ -12274,7 +12320,11 @@ function inputMethodManagerInstance(vm) {
       },
       'getCurrentFocus()Landroid/view/View;': () => null,
       'findViewById(I)Landroid/view/View;': (self, [id], vm) => {
-        if (self.dialog) { const view = unwrapView(self.dialog.contentView); return view ? (viewObject(vm, view.findViewById(id)) || null) : null; }
+        if (self.dialog) {
+          const root = unwrapView(self.dialog.contentView) || dialogDecorFor(self.dialog, vm ?? self.vm);
+          const child = root?.findViewById?.(id >>> 0) ?? null;
+          return child ? (viewObject(vm ?? self.vm, child) || null) : null;
+        }
         const view = self.window?.decorView?.findViewById(id >>> 0);
         return view ? viewObject(self.vm, view) : null;
       },
@@ -17243,11 +17293,26 @@ function vmShowChild(self, index) {
   defs.push(
     nativeDef('Landroid/app/Dialog;', {
       super: 'Ljava/lang/Object;',
-      ctor: class DialogPeer { constructor() { this.showing = false; this.cancelable = true; } },
+      ctor: class DialogPeer {
+        constructor(vm = null, object = null) {
+          this.showing = false;
+          this.cancelable = true;
+          this.$object = object ?? null;
+        }
+      },
       methods: {
         '<init>(Landroid/content/Context;)V': (self) => { self.showing = false; self.cancelable = true; },
         '<init>(Landroid/content/Context;I)V': (self) => { self.showing = false; self.cancelable = true; },
-        'show()V': (self, _args, vm) => { self.vm = vm; self.dialogObject = self.$object ?? self; dialogShow(self); },
+        'show()V': (self, _args, vm) => {
+          self.vm = vm;
+          self.dialogObject = self.$object ?? self;
+          // Android 的 Dialog.show() 会先 dispatchOnCreate() 再 onStart()。
+          // AppCompat 的 AlertDialog 正是靠 onCreate -> installContent 创建按钮，
+          // 缺了它 getButton() 会一直返回 null。
+          dialogCreate(self, vm);
+          try { vm.invokeByName('onStart', '()V', self.$object ?? self, []); } catch (_) { /* 应用未覆写 */ }
+          dialogShow(self);
+        },
         'dismiss()V': (self) => dialogDismiss(self),
         'cancel()V': (self) => dialogDismiss(self),
         'isShowing()Z': (self) => (self.showing ? 1 : 0),
@@ -17273,9 +17338,7 @@ function vmShowChild(self, index) {
         'setOwnerActivity(Landroid/app/Activity;)V': (self, [activity]) => { self.ownerActivity = activity ?? null; },
         'getOwnerActivity()Landroid/app/Activity;': (self) => self.ownerActivity ?? null,
         'create()V': (self, _args, vm) => {
-          self.vm = vm;
-          self.dialogObject = self.$object ?? self;
-          dialogEnsureWindow(self, vm);
+          dialogCreate(self, vm);
         },
         'hide()V': (self) => {
           if (!self.showing) return;
@@ -23840,6 +23903,212 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           self.underlineColor = toInt(color) >>> 0;
           self.underlineThickness = Number(thickness) || 0;
         },
+      },
+    })
+  );
+
+  // android.text.StaticLayout / Layout：应用里的文本控件会通过 Builder
+  // 构建静态排版，缺宿主会让 Builder.obtain 返回 null 后 NPE。
+  const measureWithPaint = (paint, value) => {
+    const p = paint?.$peer?.paint ?? paint?.paint ?? null;
+    if (p && typeof p.measureText === 'function') return p.measureText(String(value ?? ''));
+    return String(value ?? '').length * 8;
+  };
+  const paintMetricsOf = (paint) => {
+    const p = paint?.$peer?.paint ?? paint?.paint ?? null;
+    if (p && typeof p.getFontMetrics === 'function') {
+      const m = p.getFontMetrics();
+      return { ascent: Number(m?.ascent ?? -13), descent: Number(m?.descent ?? 4) };
+    }
+    const size = Number(p?.textSize ?? 14) || 14;
+    return { ascent: -size * 0.93, descent: size * 0.24 };
+  };
+  const buildStaticLayout = (self, config) => {
+    const text = String(config.text ?? '');
+    const width = Math.max(0, Number(config.width) || 0);
+    const maxLines = Number(config.maxLines) || 0;
+    const metrics = paintMetricsOf(config.paint);
+    const lineHeight = Math.ceil(metrics.descent - metrics.ascent);
+    const spacingAdd = Number(config.spacingAdd) || 0;
+    const spacingMult = Number(config.spacingMult) || 1.0;
+    const lines = [];
+    let offset = 0;
+    const paragraphs = text.split('\n');
+    for (const paragraph of paragraphs) {
+      if (paragraph.length === 0) {
+        lines.push({ start: offset, end: offset, text: '' });
+      } else {
+        let start = 0;
+        while (start < paragraph.length) {
+          let best = start + 1;
+          let end = start + 1;
+          while (end <= paragraph.length) {
+            if (width > 0 && measureWithPaint(config.paint, paragraph.slice(start, end)) > width) break;
+            best = end;
+            end += 1;
+          }
+          if (best <= start) best = start + 1;
+          lines.push({ start: offset + start, end: offset + best, text: paragraph.slice(start, best) });
+          start = best;
+        }
+      }
+      offset += paragraph.length + 1;
+    }
+    if (!lines.length) lines.push({ start: 0, end: 0, text: '' });
+    const ellipsized = maxLines > 0 && lines.length > maxLines;
+    if (ellipsized) lines.length = maxLines;
+    let top = 0;
+    for (const line of lines) {
+      line.top = top;
+      line.bottom = top + lineHeight;
+      line.baseline = top - metrics.ascent;
+      line.left = 0;
+      line.right = Math.max(width, Math.round(measureWithPaint(config.paint, line.text)));
+      top += lineHeight * spacingMult + spacingAdd;
+    }
+    self.text = text;
+    self.width = width;
+    self.height = top;
+    self.paint = config.paint ?? null;
+    self.lines = lines;
+    self.lineCount = lines.length;
+    self.lineHeight = lineHeight;
+    self.alignment = config.alignment ?? null;
+    self.spacingAdd = spacingAdd;
+    self.spacingMultiplier = spacingMult;
+    self.ellipsized = ellipsized;
+    self.ellipsize = config.ellipsize ?? null;
+    self.includePad = !!config.includePad;
+  };
+  const staticLayoutObject = (vm, config) => {
+    const object = vm.allocateRawObject('Landroid/text/StaticLayout;');
+    object.$peer = { vm, object };
+    buildStaticLayout(object.$peer, config);
+    return object;
+  };
+  const builderValue = (self) => self.object ?? self;
+
+  defs.push(
+    nativeDef('Landroid/text/Layout;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'getWidth()I': (self) => Number(self.width) || 0,
+        'getHeight()I': (self) => Number(self.height) || 0,
+        'getLineCount()I': (self) => self.lines?.length ?? 1,
+        'getLineTop(I)I': (self, [line]) => self.lines?.[line | 0]?.top ?? 0,
+        'getLineBottom(I)I': (self, [line]) => self.lines?.[line | 0]?.bottom ?? 0,
+        'getLineBaseline(I)I': (self, [line]) => self.lines?.[line | 0]?.baseline ?? 0,
+        'getLineStart(I)I': (self, [line]) => self.lines?.[line | 0]?.start ?? 0,
+        'getLineEnd(I)I': (self, [line]) => self.lines?.[line | 0]?.end ?? 0,
+        'getLineVisibleEnd(I)I': (self, [line]) => self.lines?.[line | 0]?.end ?? 0,
+        'getLineLeft(I)F': (self, [line]) => self.lines?.[line | 0]?.left ?? 0,
+        'getLineRight(I)F': (self, [line]) => self.lines?.[line | 0]?.right ?? 0,
+        'getLineMax(I)F': (self, [line]) => self.lines?.[line | 0]?.right ?? 0,
+        'getPrimaryHorizontal(I)F': (self, [offset]) => {
+          const value = offset | 0;
+          const line = (self.lines || []).find((item) => value >= item.start && value <= item.end);
+          if (!line) return 0;
+          const prefix = String(self.text ?? '').slice(line.start, value);
+          return Math.round(measureWithPaint(self.paint, prefix));
+        },
+        'getSecondaryHorizontal(I)F': (self, [offset]) => {
+          const line = (self.lines || []).find((item) => (offset | 0) >= item.start && (offset | 0) <= item.end);
+          return line?.right ?? 0;
+        },
+        'getLineForVertical(I)I': (self, [y]) => {
+          const lines = self.lines || [];
+          const value = Number(y) || 0;
+          for (let i = 0; i < lines.length; i++) if (value < lines[i].bottom) return i;
+          return Math.max(0, lines.length - 1);
+        },
+        'getLineForOffset(I)I': (self, [offset]) => {
+          const lines = self.lines || [];
+          const value = offset | 0;
+          for (let i = 0; i < lines.length; i++) if (value < lines[i].end) return i;
+          return Math.max(0, lines.length - 1);
+        },
+        'getEllipsisCount(I)I': (self, [line]) => (self.ellipsized && (line | 0) === self.lineCount - 1 ? 1 : 0),
+        'getEllipsisStart(I)I': (self, [line]) => (self.ellipsized && (line | 0) === self.lineCount - 1 ? Math.max(0, (self.lines?.[line | 0]?.end ?? 0) - 1) : 0),
+        'getParagraphDirection(I)I': () => 1,
+        'getSpacingAdd()F': (self) => Number(self.spacingAdd) || 0,
+        'getSpacingMultiplier()F': (self) => Number(self.spacingMultiplier) || 1,
+        'getAlignment()Landroid/text/Layout$Alignment;': (self) => self.alignment ?? null,
+        'getText()Ljava/lang/CharSequence;': (self) => self.text ?? '',
+        'getPaint()Landroid/text/TextPaint;': (self) => self.paint ?? null,
+        'draw(Landroid/graphics/Canvas;)V': (self, [canvas]) => {
+          const target = canvas?.$peer ?? canvas;
+          for (const line of self.lines || []) {
+            target?.canvas?.drawText?.(line.text, line.left, line.baseline, self.paint?.$peer?.paint ?? self.paint?.paint);
+          }
+        },
+      },
+    }),
+    nativeDef('Landroid/text/StaticLayout;', {
+      super: 'Landroid/text/Layout;',
+      ctor: class StaticLayoutPeer {
+        constructor() { this.lines = [{ start: 0, end: 0, top: 0, bottom: 0, baseline: 0, left: 0, right: 0, text: '' }]; this.lineCount = 1; }
+      },
+      methods: {
+        '<init>(Ljava/lang/CharSequence;Landroid/text/TextPaint;ILandroid/text/Layout$Alignment;FFZ)V': (self, [text, paint, width, alignment, spacingMult, spacingAdd, includePad]) =>
+          buildStaticLayout(self, { text: jsString(text), paint, width, alignment, spacingMult, spacingAdd, includePad }),
+      },
+    }),
+    nativeDef('Landroid/text/StaticLayout$Builder;', {
+      super: 'Ljava/lang/Object;',
+      staticMethods: {
+        'obtain(Ljava/lang/CharSequence;IILandroid/text/TextPaint;I)Landroid/text/StaticLayout$Builder;': (_self, [text, start, end, paint, width], vm) => {
+          const source = jsString(text);
+          const object = vm.allocateRawObject('Landroid/text/StaticLayout$Builder;');
+          object.$peer = {
+            vm,
+            object,
+            text: source.slice(start | 0, end < 0 ? undefined : end | 0),
+            paint,
+            width: width | 0,
+            alignment: null,
+            maxLines: 0,
+            ellipsize: null,
+            ellipsizedWidth: width | 0,
+            spacingAdd: 0,
+            spacingMult: 1,
+            includePad: false,
+          };
+          return object;
+        },
+      },
+      methods: {
+        'setAlignment(Landroid/text/Layout$Alignment;)Landroid/text/StaticLayout$Builder;': (self, [alignment]) => {
+          self.alignment = alignment ?? null;
+          return builderValue(self);
+        },
+        'setTextDirection(Landroid/text/TextDirectionHeuristic;)Landroid/text/StaticLayout$Builder;': (self) => builderValue(self),
+        'setIncludePad(Z)Landroid/text/StaticLayout$Builder;': (self, [include]) => {
+          self.includePad = !!include;
+          return builderValue(self);
+        },
+        'setEllipsize(Landroid/text/TextUtils$TruncateAt;)Landroid/text/StaticLayout$Builder;': (self, [ellipsize]) => {
+          self.ellipsize = ellipsize ?? null;
+          return builderValue(self);
+        },
+        'setEllipsizedWidth(I)Landroid/text/StaticLayout$Builder;': (self, [width]) => {
+          self.ellipsizedWidth = width | 0;
+          return builderValue(self);
+        },
+        'setMaxLines(I)Landroid/text/StaticLayout$Builder;': (self, [maxLines]) => {
+          self.maxLines = maxLines | 0;
+          return builderValue(self);
+        },
+        'setLineSpacing(FF)Landroid/text/StaticLayout$Builder;': (self, [spacingAdd, spacingMult]) => {
+          self.spacingAdd = Number(spacingAdd) || 0;
+          self.spacingMult = Number(spacingMult) || 1;
+          return builderValue(self);
+        },
+        'setBreakStrategy(I)Landroid/text/StaticLayout$Builder;': (self) => builderValue(self),
+        'setHyphenationFrequency(I)Landroid/text/StaticLayout$Builder;': (self) => builderValue(self),
+        'setJustificationMode(I)Landroid/text/StaticLayout$Builder;': (self) => builderValue(self),
+        'setUseLineSpacingFromFallbacks(Z)Landroid/text/StaticLayout$Builder;': (self) => builderValue(self),
+        'setFallbackLineSpacing(Z)Landroid/text/StaticLayout$Builder;': (self) => builderValue(self),
+        'build()Landroid/text/StaticLayout;': (self) => staticLayoutObject(self.vm, self),
       },
     })
   );
