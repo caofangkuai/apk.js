@@ -8425,6 +8425,25 @@ assert.equal(cfg.locales, null);
   assert.equal(call('Ljava/text/DecimalFormat;', 'format(Ljava/lang/Object;)Ljava/lang/String;', df,
     [vm.instantiate('Ljava/math/BigDecimal;', ['1000'])]), '1000');
 
+  // BigDecimal 的 scale 表示精确十进制位数，格式化的结果不应带 double 尾数噪声。
+  const warm = vm.instantiate('Ljava/math/BigDecimal;', ['273.15']);
+  const warmSum = call('Ljava/math/BigDecimal;', 'add(Ljava/math/BigDecimal;)Ljava/math/BigDecimal;', warm, [bdField('ZERO')]);
+  call('Ljava/text/DecimalFormat;', 'setMaximumFractionDigits(I)V', df, [15]);
+  assert.equal(call('Ljava/text/DecimalFormat;', 'format(Ljava/lang/Object;)Ljava/lang/String;', df, [warmSum]), '273.15');
+  // new BigDecimal(double) 也必须保留 scale，否则温度换算会把 273.15 截成 273。
+  const dblPeer = {};
+  defOf('Ljava/math/BigDecimal;').methods.get('<init>(D)V')(dblPeer, [273.15], vm);
+  assert.equal(dblPeer.scale, 2);
+  assert.equal(call('Ljava/text/DecimalFormat;', 'format(Ljava/lang/Object;)Ljava/lang/String;', df, [{ $peer: dblPeer }]), '273.15');
+
+  // MathContext 必须真正携带 precision；精确除法沿用操作数 preferred scale。
+  const mathContext = vm.getStaticField({ classDesc: 'Ljava/math/MathContext;', name: 'DECIMAL128', type: 'Ljava/math/MathContext;' });
+  assert.equal(mathContext.$peer.precision, 34);
+  const quotient = call('Ljava/math/BigDecimal;', 'divide(Ljava/math/BigDecimal;Ljava/math/MathContext;)Ljava/math/BigDecimal;',
+    { $peer: { value: 273.15, scale: 2 } }, [{ $peer: { value: 1, scale: 0 } }, mathContext]);
+  assert.equal(quotient.$peer.scale, 2);
+  assert.equal(quotient.$peer.value, 273.15);
+
   const WIN = 'Landroid/view/Window;';
   const winA = { callback: { name: 'a' } };
   const winB = { callback: { name: 'b' } };

@@ -8758,6 +8758,51 @@ function iterableItemList(vm, iterable) {
   }
 }
 
+// ---- java.math.MathContext ----
+JAVA_CORE_CLASSES['Ljava/math/MathContext;'] = nativeDef('Ljava/math/MathContext;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () {
+    this.precision = 34;
+    this.roundingMode = null;
+  }, { precision: 34, roundingMode: null }),
+  methods: {
+    '<init>(I)V': (self, [precision]) => {
+      self.precision = Math.max(0, toInt(precision));
+      self.roundingMode = null;
+    },
+    '<init>(ILjava/math/RoundingMode;)V': (self, [precision, mode]) => {
+      self.precision = Math.max(0, toInt(precision));
+      self.roundingMode = mode ?? null;
+    },
+    '<init>(Ljava/lang/String;)V': (self, [text]) => {
+      const name = String(jsString(text) || '').toUpperCase();
+      self.precision = name === 'DECIMAL32' ? 7 : name === 'DECIMAL64' ? 16 : name === 'DECIMAL128' ? 34 : 0;
+      self.roundingMode = null;
+    },
+    'getPrecision()I': (self) => Math.max(0, Number(self.precision) | 0),
+    'getRoundingMode()Ljava/math/RoundingMode;': (self, _args, vm) => self.roundingMode
+      ?? vm.getStaticField({ classDesc: 'Ljava/math/RoundingMode;', name: 'HALF_UP', type: 'Ljava/math/RoundingMode;' }),
+    'toString()Ljava/lang/String;': (self) => `precision=${self.precision ?? 0}`,
+    'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+      const peer = other?.$peer ?? other;
+      return peer && peer.precision === self.precision && (peer.roundingMode ?? null) === (self.roundingMode ?? null) ? 1 : 0;
+    },
+    'hashCode()I': (self) => (Number(self.precision) | 0) * 31 + 7,
+  },
+  staticFields: new Map([
+    ['DECIMAL32:Ljava/math/MathContext;', { lazy: (vm) => makeMathContext(vm, 7) }],
+    ['DECIMAL64:Ljava/math/MathContext;', { lazy: (vm) => makeMathContext(vm, 16) }],
+    ['DECIMAL128:Ljava/math/MathContext;', { lazy: (vm) => makeMathContext(vm, 34) }],
+    ['UNLIMITED:Ljava/math/MathContext;', { lazy: (vm) => makeMathContext(vm, 0) }],
+  ]),
+});
+
+function makeMathContext(vm, precision) {
+  const object = vm.allocateRawObject('Ljava/math/MathContext;');
+  object.$peer = { precision, roundingMode: null };
+  return object;
+}
+
 // ---- java.math.BigDecimal 真实运算（返回新对象，保留标度） ----
 const BIGDECIMAL_METHODS = JAVA_CORE_CLASSES['Ljava/math/BigDecimal;'].methods;
 const BIGDECIMAL_STATIC = JAVA_CORE_CLASSES['Ljava/math/BigDecimal;'].staticMethods;
@@ -8776,8 +8821,11 @@ function makeBigDecimal(vm, value, scale = 0) {
   return object;
 }
 function scaleOfText(text) {
-  const dot = String(text).indexOf('.');
-  return dot < 0 ? 0 : String(text).length - dot - 1;
+  const raw = String(text).trim();
+  const match = /^[+-]?(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(raw);
+  if (!match) return 0;
+  const fraction = match[2] ? match[2].length : 0;
+  return Math.max(0, fraction - Number(match[3] || 0));
 }
 function decimalPrecision(value, scale) {
   const text = Math.abs(Number(value)).toFixed(Math.max(0, scale));
@@ -8792,6 +8840,11 @@ function roundToPrecision(value, precision) {
   if (!precision || !Number.isFinite(value)) return Number(value) || 0;
   return Number(Number(value).toPrecision(Math.min(21, precision)));
 }
+BIGDECIMAL_METHODS.set('<init>(D)V', (self, [value]) => {
+  const number = Number(value) || 0;
+  self.value = number;
+  self.scale = scaleOfText(String(number));
+});
 BIGDECIMAL_METHODS.set('<init>([C)V', (self, [chars]) => {
   const text = charArrayText(chars, 0, charArrayLength(chars));
   self.value = Number(text) || 0;
@@ -8891,7 +8944,13 @@ BIGDECIMAL_METHODS.set('divide(Ljava/math/BigDecimal;Ljava/math/RoundingMode;)Lj
 });
 BIGDECIMAL_METHODS.set('divide(Ljava/math/BigDecimal;Ljava/math/MathContext;)Ljava/math/BigDecimal;', (self, [other, context], vm) => {
   const divisor = bigDecimalNumber(other);
-  return makeBigDecimal(vm, divisor === 0 ? 0 : roundToPrecision(bigDecimalNumber(self) / divisor, mathContextPrecision(context)), Math.max(0, mathContextPrecision(context)));
+  const precision = mathContextPrecision(context);
+  const quotient = divisor === 0 ? 0 : bigDecimalNumber(self) / divisor;
+  const preferred = Math.max(0, bigDecimalScale(self) - bigDecimalScale(other));
+  const scaled = quotient * Math.pow(10, preferred);
+  const exact = Number.isFinite(scaled) && Math.abs(scaled - Math.round(scaled)) < 1e-6;
+  const scale = exact ? preferred : (precision || Math.max(10, preferred));
+  return makeBigDecimal(vm, roundToPrecision(quotient, precision), scale);
 });
 BIGDECIMAL_METHODS.set('divideToIntegralValue(Ljava/math/BigDecimal;)Ljava/math/BigDecimal;', (self, [other], vm) => {
   const divisor = bigDecimalNumber(other);
@@ -10077,10 +10136,16 @@ function decimalOptions(self) {
   return self.options;
 }
 function formatDecimalValue(self, value) {
-  const number = typeof value === 'object' && value !== null
-    ? Number(value.$peer?.value ?? value.value)
-    : Number(value);
-  return formatDecimalNumber(number, decimalOptions(self));
+  const peer = typeof value === 'object' && value !== null ? (value.$peer ?? value) : null;
+  let number = peer ? Number(peer.value) : Number(value);
+  const options = decimalOptions(self);
+  if (peer && peer.value !== undefined && Number.isFinite(number) && Number.isFinite(peer.scale)) {
+    // BigDecimal 的 scale 就是它精确的十进制位数：按 scale 截断，避免 toFixed(max) 暴露 double 尾数噪声。
+    const scale = Math.min(20, Math.max(0, Math.trunc(Number(peer.scale))));
+    number = Number(number.toFixed(scale));
+    options.maxFractionDigits = Math.min(options.maxFractionDigits ?? 2, scale);
+  }
+  return formatDecimalNumber(number, options);
 }
 function decimalNumberObject(vm, value, self) {
   if (self.options?.parseBigDecimal) return makeBigDecimal(vm, value, scaleOfText(String(value)));
