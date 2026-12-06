@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：511
-- 方法/构造函数键（静态统计）：13516
+- 注册的 native 类：514
+- 方法/构造函数键（静态统计）：13556
 
 ## Native 类清单
 
@@ -192,8 +192,11 @@
 | `Landroid/telephony/ServiceState;` | registry.js |
 | `Landroid/telephony/SignalStrength;` | registry.js |
 | `Landroid/telephony/TelephonyManager;` | registry.js |
+| `Landroid/text/Layout;` | registry.js |
 | `Landroid/text/method/LinkMovementMethod;` | java-core.js |
 | `Landroid/text/SpannableString;` | java-core.js |
+| `Landroid/text/StaticLayout;` | registry.js |
+| `Landroid/text/StaticLayout$Builder;` | registry.js |
 | `Landroid/text/style/BackgroundColorSpan;` | java-core.js |
 | `Landroid/text/style/ForegroundColorSpan;` | java-core.js |
 | `Landroid/text/TextPaint;` | registry.js |
