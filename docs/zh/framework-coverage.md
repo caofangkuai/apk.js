@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：500
-- 方法/构造函数键（静态统计）：13342
+- 注册的 native 类：501
+- 方法/构造函数键（静态统计）：13349
 
 ## Native 类清单
 
@@ -85,6 +85,7 @@
 | `Landroid/graphics/drawable/BitmapDrawable;` | drawables.js |
 | `Landroid/graphics/drawable/ColorDrawable;` | java-core.js |
 | `Landroid/graphics/drawable/Drawable;` | java-core.js |
+| `Landroid/graphics/drawable/Drawable$ConstantState;` | drawables.js |
 | `Landroid/graphics/drawable/GradientDrawable;` | java-core.js |
 | `Landroid/graphics/drawable/InsetDrawable;` | drawables.js |
 | `Landroid/graphics/drawable/LayerDrawable;` | drawables.js |

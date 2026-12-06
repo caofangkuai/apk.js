@@ -90,9 +90,13 @@ function collectTabs() {
 function findTab(label) {
   let found = null;
   walk(engine.screen.decorView, (view) => {
-    if (found || !view.clickable) return;
+    if (found) return;
     const text = String(view.contentDescription || view.text || '').trim();
-    if (text === label) found = view;
+    if (text !== label) return;
+    // 文本常挂在不可点击的子 TextView 上，向上找到真正可点击的容器。
+    let target = view;
+    while (target && !target.clickable && target.parent) target = target.parent;
+    if (target?.clickable) found = target;
   });
   return found;
 }

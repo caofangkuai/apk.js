@@ -1482,7 +1482,12 @@ const DrawableDef = nativeDef('Landroid/graphics/drawable/Drawable;', {
     'getOutline(Landroid/graphics/Outline;)V': () => undefined,
     'inflate(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;)V': () => undefined,
     'inflate(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;Landroid/content/res/Resources$Theme;)V': () => undefined,
-    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': () => null,
+    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': (self, _args, vm) => {
+      if (!vm || typeof vm.allocateRawObject !== 'function') return null;
+      const object = vm.allocateRawObject('Landroid/graphics/drawable/Drawable$ConstantState;');
+      object.$peer = { drawable: self.$object ?? null, resource: self.resource ?? null };
+      return object;
+    },
   },
   staticMethods: {
     'resolveOpacity(II)I': (_self, [first, second]) => {
@@ -1949,7 +1954,12 @@ const LayerDrawableDef = nativeDef('Landroid/graphics/drawable/LayerDrawable;', 
       return changed;
     },
     'onBoundsChange(Landroid/graphics/Rect;)V': () => undefined,
-    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': () => null,
+    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': (self, _args, vm) => {
+      if (!vm || typeof vm.allocateRawObject !== 'function') return null;
+      const object = vm.allocateRawObject('Landroid/graphics/drawable/Drawable$ConstantState;');
+      object.$peer = { drawable: self.$object ?? null, resource: self.resource ?? null };
+      return object;
+    },
     'onLayoutDirectionChanged(I)Z': () => false,
     ...baseDrawableMethods(),
   },
@@ -2139,7 +2149,12 @@ const BitmapDrawableDef = nativeDef('Landroid/graphics/drawable/BitmapDrawable;'
     'hasFocusStateSpecified()Z': () => false,
     'inflate(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;Landroid/content/res/Resources$Theme;)V': () => undefined,
     'canApplyTheme()Z': () => false,
-    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': () => null,
+    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': (self, _args, vm) => {
+      if (!vm || typeof vm.allocateRawObject !== 'function') return null;
+      const object = vm.allocateRawObject('Landroid/graphics/drawable/Drawable$ConstantState;');
+      object.$peer = { drawable: self.$object ?? null, resource: self.resource ?? null };
+      return object;
+    },
     ...baseDrawableMethods(),
   },
 });
@@ -3237,6 +3252,27 @@ export const SHADER_CLASSES = {
   SweepGradient: SweepGradientDef,
 };
 
+/** ConstantState.newDrawable：优先复用原 drawable，否则按资源重新物化。 */
+function drawableConstantNew(self, vm) {
+  if (self.drawable) return self.drawable;
+  if (self.resource) return drawableObject(vm, self.resource);
+  return null;
+}
+
+const ConstantStateDef = nativeDef('Landroid/graphics/drawable/Drawable$ConstantState;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () {
+    this.drawable = null;
+    this.resource = null;
+  }, {}),
+  methods: {
+    'newDrawable()Landroid/graphics/drawable/Drawable;': (self, _args, vm) => drawableConstantNew(self, vm),
+    'newDrawable(Landroid/content/res/Resources;)Landroid/graphics/drawable/Drawable;': (self, _args, vm) => drawableConstantNew(self, vm),
+    'newDrawable(Landroid/content/res/Resources;Landroid/content/res/Resources$Theme;)Landroid/graphics/drawable/Drawable;': (self, _args, vm) => drawableConstantNew(self, vm),
+    'getChangingConfigurations()I': () => 0,
+  },
+});
+
 export const DRAWABLE_CLASSES = {
   Drawable: DrawableDef,
   ColorDrawable: ColorDrawableDef,
@@ -3252,4 +3288,5 @@ export const DRAWABLE_CLASSES = {
   RotateDrawable: RotateDrawableDef,
   NinePatchDrawable: NinePatchDrawableDef,
   AnimatedVectorDrawable: AnimatedVectorDrawableDef,
+  'Drawable$ConstantState': ConstantStateDef,
 };

@@ -973,6 +973,7 @@ export const JAVA_CORE_CLASSES = {
 
   'Ljava/lang/String;': nativeDef('Ljava/lang/String;', {
     super: 'Ljava/lang/Object;',
+    interfaces: ['Ljava/lang/Comparable;', 'Ljava/lang/CharSequence;', 'Ljava/io/Serializable;'],
     ctor: peerClass(function (vm, object) {
       if (object.$string === undefined) this.value = '';
     }, { value: '' }),
@@ -1309,6 +1310,7 @@ export const JAVA_CORE_CLASSES = {
   'Ljava/lang/Long;': integerDef('Ljava/lang/Long;', 64),
   'Ljava/lang/Boolean;': nativeDef('Ljava/lang/Boolean;', {
     super: 'Ljava/lang/Object;',
+    interfaces: ['Ljava/lang/Comparable;'],
     ctor: peerClass(function (vm, object) {
       this.value = false;
     }, { value: false }),
@@ -1317,6 +1319,14 @@ export const JAVA_CORE_CLASSES = {
         self.value = !!value;
       },
       'booleanValue()Z': (self) => !!self.value,
+      'compareTo(Ljava/lang/Boolean;)I': (self, [other]) => {
+        const peer = other?.$peer ?? other;
+        return (self.value ? 1 : 0) - (peer?.value ? 1 : 0);
+      },
+      'compareTo(Ljava/lang/Object;)I': (self, [other]) => {
+        const peer = other?.$peer ?? other;
+        return (self.value ? 1 : 0) - (peer?.value ? 1 : 0);
+      },
       'toString()Ljava/lang/String;': (self) => (self.value ? 'true' : 'false'),
     },
     staticMethods: {
@@ -1339,6 +1349,7 @@ export const JAVA_CORE_CLASSES = {
   'Ljava/lang/Double;': floatDef('Ljava/lang/Double;', 'D'),
   'Ljava/lang/Character;': nativeDef('Ljava/lang/Character;', {
     super: 'Ljava/lang/Object;',
+    interfaces: ['Ljava/lang/Comparable;'],
     ctor: peerClass(function () {
       this.value = 0;
     }, { value: 0 }),
@@ -1354,6 +1365,10 @@ export const JAVA_CORE_CLASSES = {
         return peer && typeof peer.value === 'number' && (peer.value | 0) === (self.value | 0) ? 1 : 0;
       },
       'compareTo(Ljava/lang/Character;)I': (self, [other]) => {
+        const peer = other?.$peer ?? other;
+        return ((self.value | 0) - (Number(peer?.value) | 0)) | 0;
+      },
+      'compareTo(Ljava/lang/Object;)I': (self, [other]) => {
         const peer = other?.$peer ?? other;
         return ((self.value | 0) - (Number(peer?.value) | 0)) | 0;
       },
@@ -1648,6 +1663,7 @@ export const JAVA_CORE_CLASSES = {
 
   'Ljava/math/BigDecimal;': nativeDef('Ljava/math/BigDecimal;', {
     super: 'Ljava/lang/Object;',
+    interfaces: ['Ljava/lang/Comparable;'],
     ctor: peerClass(function () {
       this.value = 0;
     }, { value: 0 }),
@@ -6354,6 +6370,7 @@ function integerDef(descriptor, bits) {
   };
   return nativeDef(descriptor, {
     super: 'Ljava/lang/Number;',
+    interfaces: ['Ljava/lang/Comparable;'],
     ctor: peerClass(function (vm, object) {
       this.value = isLong ? 0n : 0;
     }, { value: isLong ? 0n : 0 }),
@@ -6488,6 +6505,7 @@ function integerDef(descriptor, bits) {
 function floatDef(descriptor, type) {
   return nativeDef(descriptor, {
     super: 'Ljava/lang/Number;',
+    interfaces: ['Ljava/lang/Comparable;'],
     ctor: peerClass(function () {
       this.value = 0;
     }, { value: 0 }),
@@ -8566,6 +8584,10 @@ LONG_METHODS.set('compareTo(Ljava/lang/Long;)I', (self, [other]) => {
   const peer = other?.$peer ?? other;
   return compareLong(toLong(self.value), toLong(peer?.value ?? 0));
 });
+LONG_METHODS.set('compareTo(Ljava/lang/Object;)I', (self, [other]) => {
+  const peer = other?.$peer ?? other;
+  return compareLong(toLong(self.value), toLong(peer?.value ?? 0));
+});
 
 function compareLong(left, right) {
   return left < right ? -1 : (left > right ? 1 : 0);
@@ -8669,6 +8691,11 @@ STRING_METHODS.set('getBytes(Ljava/lang/String;)[B', (self, [charset], vm) => vm
 STRING_METHODS.set('getBytes(Ljava/nio/charset/Charset;)[B', (self, [charset], vm) => vm.newArray('[B', ...bytesArray(jsString(self), charset)));
 STRING_METHODS.set('contentEquals(Ljava/lang/StringBuffer;)Z', (self, [buffer]) => (jsString(self) === jsString(buffer) ? 1 : 0));
 STRING_METHODS.set('contentEquals(Ljava/lang/CharSequence;)Z', (self, [value]) => (jsString(self) === jsString(value) ? 1 : 0));
+STRING_METHODS.set('compareTo(Ljava/lang/Object;)I', (self, [other]) => {
+  const a = jsString(self);
+  const b = jsString(other);
+  return a < b ? -1 : a > b ? 1 : 0;
+});
 STRING_METHODS.set('compareToIgnoreCase(Ljava/lang/String;)I', (self, [other]) => {
   const left = jsString(self).toLowerCase();
   const right = jsString(other).toLowerCase();
@@ -8965,6 +8992,11 @@ BIGDECIMAL_METHODS.set('shortValueExact()S', (self) => Number(BigInt.asIntN(16, 
 BIGDECIMAL_METHODS.set('byteValueExact()B', (self) => Number(BigInt.asIntN(8, BigInt(Math.trunc(bigDecimalNumber(self))))));
 BIGDECIMAL_METHODS.set('ulp()Ljava/math/BigDecimal;', (self, _args, vm) => makeBigDecimal(vm, Math.pow(10, -bigDecimalScale(self)), bigDecimalScale(self)));
 BIGDECIMAL_METHODS.set('compareTo(Ljava/math/BigDecimal;)I', (self, [other]) => {
+  const left = bigDecimalNumber(self);
+  const right = bigDecimalNumber(other);
+  return left < right ? -1 : (left > right ? 1 : 0);
+});
+BIGDECIMAL_METHODS.set('compareTo(Ljava/lang/Object;)I', (self, [other]) => {
   const left = bigDecimalNumber(self);
   const right = bigDecimalNumber(other);
   return left < right ? -1 : (left > right ? 1 : 0);
@@ -9815,6 +9847,11 @@ INTEGER_METHODS.set('compareTo(Ljava/lang/Integer;)I', (self, [other]) => {
   const target = toInt(other?.$peer?.value ?? other?.value ?? 0);
   return value < target ? -1 : value > target ? 1 : 0;
 });
+INTEGER_METHODS.set('compareTo(Ljava/lang/Object;)I', (self, [other]) => {
+  const value = toInt(self.value);
+  const target = toInt(other?.$peer?.value ?? other?.value ?? 0);
+  return value < target ? -1 : value > target ? 1 : 0;
+});
 
 FLOAT_STATIC.set('toHexString(F)Ljava/lang/String;', (_self, [value]) => {
   const number = Number(value);
@@ -9847,6 +9884,8 @@ FLOAT_METHODS.set('intValue()I', (self) => Math.trunc(Number(self.value)) | 0);
 FLOAT_METHODS.set('longValue()J', (self) => BigInt(Math.trunc(Number(self.value) || 0)));
 FLOAT_METHODS.set('compareTo(Ljava/lang/Float;)I', (self, [other]) =>
   compareFloatNumbers(self.value, other?.$peer?.value ?? other?.value ?? 0));
+FLOAT_METHODS.set('compareTo(Ljava/lang/Object;)I', (self, [other]) =>
+  compareFloatNumbers(self.value, other?.$peer?.value ?? other?.value ?? 0));
 
 DOUBLE_STATIC.set('toHexString(D)Ljava/lang/String;', (_self, [value]) => {
   const number = Number(value);
@@ -9878,6 +9917,8 @@ DOUBLE_METHODS.set('shortValue()S', (self) => ((Number(self.value) | 0) << 16) >
 DOUBLE_METHODS.set('intValue()I', (self) => Math.trunc(Number(self.value)) | 0);
 DOUBLE_METHODS.set('longValue()J', (self) => BigInt(Math.trunc(Number(self.value) || 0)));
 DOUBLE_METHODS.set('compareTo(Ljava/lang/Double;)I', (self, [other]) =>
+  compareFloatNumbers(self.value, other?.$peer?.value ?? other?.value ?? 0));
+DOUBLE_METHODS.set('compareTo(Ljava/lang/Object;)I', (self, [other]) =>
   compareFloatNumbers(self.value, other?.$peer?.value ?? other?.value ?? 0));
 
 // ---- java.lang.StringBuffer（复用 StringBuilder 的真实缓冲语义）----

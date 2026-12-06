@@ -8406,6 +8406,14 @@ assert.equal(cfg.locales, null);
   assert.equal(call('Ljava/lang/Float;', 'floatValue()F', { value: 2.5 }), 2.5);
   assert.equal(call('Ljava/lang/Float;', 'intValue()I', { value: 2.5 }), 2);
 
+  // Comparable：Kotlin 常把 Integer/String 当 Comparable 使用，需支持接口转换与泛型 compareTo。
+  assert.equal(vm.registry.isAssignable('Ljava/lang/Integer;', 'Ljava/lang/Comparable;'), true);
+  assert.equal(vm.registry.isAssignable('Ljava/lang/String;', 'Ljava/lang/Comparable;'), true);
+  assert.equal(vm.registry.isAssignable('Ljava/lang/Character;', 'Ljava/lang/Comparable;'), true);
+  assert.equal(call('Ljava/lang/Integer;', 'compareTo(Ljava/lang/Object;)I', { value: 3 }, [{ value: 5 }]), -1);
+  assert.equal(call('Ljava/lang/String;', 'compareTo(Ljava/lang/Object;)I', 'a', ['b']), -1);
+  assert.equal(call('Ljava/math/BigDecimal;', 'compareTo(Ljava/lang/Object;)I', { value: 2 }, [{ value: 1 }]), 1);
+
   // BigDecimal 常量字段：Kotlin 的 checkNotNullParameter 会直接读取 ONE。
   const bdField = (name) => vm.getStaticField({ classDesc: 'Ljava/math/BigDecimal;', name, type: 'Ljava/math/BigDecimal;' });
   assert.equal(call('Ljava/math/BigDecimal;', 'intValue()I', bdField('ZERO').$peer), 0);

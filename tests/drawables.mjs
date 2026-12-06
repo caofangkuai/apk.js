@@ -502,4 +502,14 @@ console.log('drawables OK');
   const stroke = findLayer(holder, 0x7f0a002d);
   assert(stroke && vm.registry.classNameOf(stroke) === 'Landroid/graphics/drawable/GradientDrawable;',
     'layer-list 应按 id 找到 shape 图层');
+  const cs = call(ripple, 'Landroid/graphics/drawable/Drawable;', 'getConstantState',
+    '()Landroid/graphics/drawable/Drawable$ConstantState;', [], 'Landroid/graphics/drawable/Drawable$ConstantState;');
+  assert(cs && vm.registry.classNameOf(cs) === 'Landroid/graphics/drawable/Drawable$ConstantState;',
+    'getConstantState 应返回非空 ConstantState');
+  const copy = call(cs, 'Landroid/graphics/drawable/Drawable$ConstantState;', 'newDrawable',
+    '()Landroid/graphics/drawable/Drawable;', [], 'Landroid/graphics/drawable/Drawable;');
+  assert(copy === ripple, 'ConstantState.newDrawable 应返回可用的 drawable');
+  const mutated = call(copy, 'Landroid/graphics/drawable/Drawable;', 'mutate',
+    '()Landroid/graphics/drawable/Drawable;', [], 'Landroid/graphics/drawable/Drawable;');
+  assert(mutated === ripple, 'mutate 应返回 drawable 自身');
 }
