@@ -8530,6 +8530,32 @@ assert.equal(cfg.locales, null);
   const shortcutByClass = vm.getSystemServiceByClass({ $descriptor: 'Landroid/content/pm/ShortcutManager;' });
   assert.ok(shortcutByClass);
   assert.equal(shortcutByClass.$nativeClass, 'Landroid/content/pm/ShortcutManager;');
+
+  // 第 95 轮：内存 SQLite 的 INSERT/UPDATE/DELETE 与带参查询。
+  const sqlDb2 = { statements: [], tables: {}, tableSql: {}, version: 0, changes: 0, totalChanges: 0, lastInsertRowId: 0 };
+  call(SQLDB, 'execSQL(Ljava/lang/String;)V', sqlDb2, ['CREATE TABLE IF NOT EXISTS `notes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `title` TEXT NOT NULL, `value` TEXT NOT NULL)'], vm);
+  const stmtDef = 'Landroid/database/sqlite/SQLiteStatement;';
+  const insertRow = (title, value) => {
+    const statement = { db: sqlDb2, sql: 'INSERT OR REPLACE INTO `notes` (`id`,`title`,`value`) VALUES (?,?,?)', bindings: [null, null, title, value] };
+    return Number(call(stmtDef, 'executeInsert()J', statement, [], vm));
+  };
+  assert.equal(insertRow('b', '乙'), 1);
+  assert.equal(insertRow('a', '甲'), 2);
+  const allNotes = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', sqlDb2, ['SELECT * FROM `notes` ORDER BY `title` COLLATE UNICODE ASC', null], vm);
+  assert.deepEqual(allNotes.$peer.rows.map((row) => row[1]), ['a', 'b']);
+  const byId = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', sqlDb2, ['SELECT * FROM notes WHERE id = ?', { $data: ['2'] }], vm);
+  assert.equal(byId.$peer.rows.length, 1);
+  assert.equal(byId.$peer.rows[0][2], '甲');
+  const updateStatement = { db: sqlDb2, sql: 'UPDATE notes SET value = ? WHERE id = ?', bindings: [null, '更新', '2'] };
+  assert.equal(call(stmtDef, 'executeUpdateDelete()I', updateStatement, [], vm), 1);
+  const updated = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', sqlDb2, ['SELECT value FROM notes WHERE id = ?', { $data: ['2'] }], vm);
+  assert.equal(updated.$peer.rows[0][0], '更新');
+  const deleteStatement = { db: sqlDb2, sql: 'DELETE FROM `notes` WHERE `id` = ?', bindings: [null, 1] };
+  assert.equal(call(stmtDef, 'executeUpdateDelete()I', deleteStatement, [], vm), 1);
+  const remaining = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', sqlDb2, ['SELECT COUNT(*) FROM notes', null], vm);
+  assert.equal(remaining.$peer.rows[0][0], 1);
+  const lastRowId = call(SQLDB, 'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;', sqlDb2, ['SELECT last_insert_rowid()', null], vm);
+  assert.equal(lastRowId.$peer.rows[0][0], 2);
   }
 }
 

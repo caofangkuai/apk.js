@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：20
-- 注册的 native 类：510
-- 方法/构造函数键（静态统计）：13514
+- 注册的 native 类：511
+- 方法/构造函数键（静态统计）：13516
 
 ## Native 类清单
 
@@ -78,6 +78,7 @@
 | `Landroid/database/sqlite/SQLiteDatabase;` | java-core.js |
 | `Landroid/database/sqlite/SQLiteOpenHelper;` | java-core.js |
 | `Landroid/database/sqlite/SQLiteProgram;` | java-core.js |
+| `Landroid/database/sqlite/SQLiteQuery;` | java-core.js |
 | `Landroid/database/sqlite/SQLiteStatement;` | java-core.js |
 | `Landroid/graphics/Bitmap;` | registry.js |
 | `Landroid/graphics/Canvas;` | registry.js |

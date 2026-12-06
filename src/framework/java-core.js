@@ -1,4 +1,5 @@
 import { NativeClassDef } from '../runtime/class-registry.js';
+import { DBG } from '../runtime/debug.js';
 import {
   defaultValueFor,
   floatBitsToNumber,
@@ -18696,7 +18697,7 @@ function sqliteRegisterCreateTable(db, sql) {
     });
   }
   db.tables = db.tables || {};
-  db.tables[name] = { columns };
+  db.tables[name] = { columns, rows: db.tables[name]?.rows || [] };
   db.tableSql = db.tableSql || {};
   db.tableSql[name] = sql;
   return true;
@@ -18749,7 +18750,195 @@ function sqliteProjectionColumns(vm, db, expression, tableName) {
   return columns;
 }
 
-function sqliteQueryCursor(vm, db, sql) {
+/** 把 Java 字符串数组/JS 数组统一成普通数组。 */
+function sqliteArgsArray(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value;
+  if (Array.isArray(value.$data)) return value.$data;
+  if (Array.isArray(value.$peer?.items)) return value.$peer.items;
+  return [];
+}
+
+/** selectionArgs 转成从 1 开始的绑定表（与 SQLiteProgram.bind* 的下标对齐）。 */
+function sqliteBindingsFromArgs(args) {
+  const list = sqliteArgsArray(args);
+  return list.length ? [null, ...list] : [null];
+}
+
+/** 解析 SQL 字面量/占位符，占位符按出现顺序消费绑定值。 */
+function sqliteLiteralValue(expr, bindings, state) {
+  const text = String(expr ?? '').trim();
+  if (text === '?') {
+    state.index += 1;
+    return bindings?.[state.index] ?? null;
+  }
+  const quoted = /^'([\s\S]*)'$/.exec(text);
+  if (quoted) return quoted[1].replace(/''/g, "'");
+  if (/^null$/i.test(text)) return null;
+  if (/^[+-]?\d+$/.test(text)) return Number(text);
+  if (/^[+-]?\d*\.\d+$/.test(text)) return Number(text);
+  return text;
+}
+
+function sqliteValuesEqual(left, right, nocase) {
+  if (left === null || left === undefined || right === null || right === undefined) {
+    return (left === null || left === undefined) && (right === null || right === undefined);
+  }
+  if (typeof left === 'bigint' || typeof right === 'bigint' || typeof left === 'number' || typeof right === 'number') {
+    const a = Number(left);
+    const b = Number(right);
+    if (Number.isFinite(a) && Number.isFinite(b)) return a === b;
+  }
+  const a = String(left);
+  const b = String(right);
+  return nocase ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/** 把 WHERE 子句编译成行判定函数，支持 =/!=/>/</IN/IS NULL 与 AND 连接。 */
+function sqliteWhereMatcher(where, bindings, state) {
+  const text = String(where || '').trim();
+  if (!text) return () => true;
+  const terms = text.split(/\s+and\s+/i).map((term) => term.trim()).filter(Boolean);
+  const checks = terms.map((term) => {
+    let match = /^[`"'\[]?([A-Za-z_][A-Za-z0-9_$.]*)[`"'\]]?\s+is\s+(not\s+)?null$/i.exec(term);
+    if (match) {
+      const column = match[1].split('.').pop();
+      const negate = !!match[2];
+      return (row) => {
+        const empty = row[column] === null || row[column] === undefined;
+        return negate ? !empty : empty;
+      };
+    }
+    match = /^[`"'\[]?([A-Za-z_][A-Za-z0-9_$.]*)[`"'\]]?\s+in\s*\(([\s\S]*)\)$/i.exec(term);
+    if (match) {
+      const column = match[1].split('.').pop();
+      const items = sqliteSplitTopLevel(match[2]).map((item) => sqliteLiteralValue(item, bindings, state));
+      return (row) => items.some((item) => sqliteValuesEqual(row[column], item, false));
+    }
+    match = /^[`"'\[]?([A-Za-z_][A-Za-z0-9_$.]*)[`"'\]]?\s*(=|!=|<>|>=|<=|>|<)\s*([\s\S]+?)(\s+collate\s+nocase)?$/i.exec(term);
+    if (match) {
+      const column = match[1].split('.').pop();
+      const op = match[2];
+      const nocase = !!match[4];
+      const right = sqliteLiteralValue(match[3], bindings, state);
+      return (row) => {
+        const left = row[column];
+        if (op === '=') return sqliteValuesEqual(left, right, nocase);
+        if (op === '!=' || op === '<>') return !sqliteValuesEqual(left, right, nocase);
+        const a = Number(left);
+        const b = Number(right);
+        if (op === '>') return a > b;
+        if (op === '<') return a < b;
+        if (op === '>=') return a >= b;
+        return a <= b;
+      };
+    }
+    return () => false;
+  });
+  return (row) => checks.every((check) => check(row));
+}
+
+/**
+ * 内存 SQLite 的写语句执行：INSERT/UPDATE/DELETE 维护 db.tables 行数据，
+ * 并同步 changes/total_changes/last_insert_rowid 供 Room/Fossify 读取。
+ */
+function sqliteExecuteStatement(db, sql, bindings, vm) {
+  const text = String(sql ?? '');
+  const state = { index: 0 };
+  const result = { changes: 0, lastInsertRowId: Number(db.lastInsertRowId) || 0 };
+  const insert = /^\s*insert\s+(?:or\s+(\w+)\s+)?into\s+[`"'\[]?([A-Za-z0-9_$]+)[`"'\]]?\s*(?:\(([^)]*)\))?\s*values\s*\(([\s\S]*)\)/i.exec(text);
+  if (insert) {
+    const table = sqliteEnsureTable(vm, db, insert[2]);
+    if (table) {
+      const columns = insert[3]
+        ? sqliteSplitTopLevel(insert[3]).map((item) => item.replace(/[`"\[\]]/g, '').trim())
+        : (table.columns || []).map((column) => column.name);
+      const exprs = sqliteSplitTopLevel(insert[4]);
+      const row = {};
+      columns.forEach((column, index) => { row[column] = sqliteLiteralValue(exprs[index], bindings, state); });
+      const pk = (table.columns || []).find((column) => column.pk)?.name;
+      table.rows ||= [];
+      if (pk && (row[pk] === null || row[pk] === undefined || Number(row[pk]) === 0)) {
+        let max = 0;
+        for (const item of table.rows) {
+          const value = Number(item[pk]);
+          if (Number.isFinite(value) && value > max) max = value;
+        }
+        row[pk] = max + 1;
+      }
+      let replaced = false;
+      if (pk && row[pk] !== null && row[pk] !== undefined) {
+        const existing = table.rows.findIndex((item) => sqliteValuesEqual(item[pk], row[pk], false));
+        if (existing >= 0) {
+          table.rows[existing] = row;
+          replaced = true;
+        }
+      }
+      if (!replaced) table.rows.push(row);
+      result.changes = 1;
+      if (pk) result.lastInsertRowId = Number(row[pk]) || result.lastInsertRowId;
+      db.lastInsertRowId = result.lastInsertRowId;
+      db.totalChanges = (Number(db.totalChanges) || 0) + 1;
+    }
+    db.changes = result.changes;
+    if (DBG.exc) console.error('SQL-INSERT', text.slice(0, 120), 'changes=' + result.changes, 'rowid=' + result.lastInsertRowId);
+    return result;
+  }
+  const update = /^\s*update\s+[`"'\[]?([A-Za-z0-9_$]+)[`"'\]]?\s+set\s+([\s\S]+?)(?:\s+where\s+([\s\S]+))?$/i.exec(text);
+  if (update) {
+    const table = sqliteEnsureTable(vm, db, update[1]);
+    if (table) {
+      const assignments = sqliteSplitTopLevel(update[2]).map((part) => {
+        const match = /^[`"'\[]?([A-Za-z_][A-Za-z0-9_$.]*)[`"'\]]?\s*=\s*([\s\S]+)$/.exec(part.trim());
+        return match ? { column: match[1].split('.').pop(), value: sqliteLiteralValue(match[2], bindings, state) } : null;
+      }).filter(Boolean);
+      const matches = sqliteWhereMatcher(update[3], bindings, state);
+      for (const row of table.rows || []) {
+        if (!matches(row)) continue;
+        for (const assignment of assignments) row[assignment.column] = assignment.value;
+        result.changes += 1;
+      }
+    }
+    db.changes = result.changes;
+    db.totalChanges = (Number(db.totalChanges) || 0) + result.changes;
+    return result;
+  }
+  const remove = /^\s*delete\s+from\s+[`"'\[]?([A-Za-z0-9_$]+)[`"'\]]?(?:\s+where\s+([\s\S]+))?$/i.exec(text);
+  if (remove) {
+    const table = sqliteEnsureTable(vm, db, remove[1]);
+    if (table) {
+      const matches = sqliteWhereMatcher(remove[2], bindings, state);
+      const kept = (table.rows || []).filter((row) => !matches(row));
+      result.changes = (table.rows?.length || 0) - kept.length;
+      table.rows = kept;
+    }
+    db.changes = result.changes;
+    db.totalChanges = (Number(db.totalChanges) || 0) + result.changes;
+    return result;
+  }
+  db.changes = 0;
+  return result;
+}
+
+/** 拼装 SQLiteDatabase.query(...) 各重载对应的 SELECT 语句。 */
+function sqliteBuildQuery(distinct, table, columns, selection, groupBy, having, orderBy, limit) {
+  const names = sqliteArgsArray(columns).map((column) => jsString(column)).filter(Boolean);
+  const projection = names.length ? names.join(',') : '*';
+  let text = `SELECT ${distinct ? 'DISTINCT ' : ''}${projection} FROM ${jsString(table)}`;
+  const where = jsString(selection);
+  if (where) text += ` WHERE ${where}`;
+  const group = jsString(groupBy);
+  if (group) text += ` GROUP BY ${group}`;
+  const havingText = jsString(having);
+  if (havingText) text += ` HAVING ${havingText}`;
+  const order = jsString(orderBy);
+  if (order) text += ` ORDER BY ${order}`;
+  const limitText = jsString(limit);
+  if (limitText) text += ` LIMIT ${limitText}`;
+  return text;
+}
+
+function sqliteQueryCursor(vm, db, sql, bindings = [null]) {
   const text = String(sql ?? '');
   const scalar = /^\s*select\s+(changes|total_changes|last_insert_rowid)\s*\(\s*\)/i.exec(text);
   if (scalar) {
@@ -18796,10 +18985,46 @@ function sqliteQueryCursor(vm, db, sql) {
     if (wantSql) return sqliteCursorWithRows(vm, ['sql'], filtered.map((item) => [db.tableSql?.[item] ?? null]));
     return sqliteCursorWithRows(vm, ['name'], filtered.map((item) => [item]));
   }
-  const select = /select\s+([\s\S]*?)\s+from\s+[`"'\[]?([A-Za-z0-9_$]+)/i.exec(text);
+  const select = /^\s*select\s+([\s\S]*?)\s+from\s+[`"'\[]?([A-Za-z0-9_$]+)[`"'\]]?([\s\S]*)$/i.exec(text);
   if (select) {
-    const columns = sqliteProjectionColumns(vm, db, select[1], select[2]);
-    return sqliteCursorWithRows(vm, columns, []);
+    const projection = select[1].trim();
+    const tableName = select[2];
+    const rest = select[3] || '';
+    const table = sqliteEnsureTable(vm, db, tableName);
+    if (!table) return sqliteCursorWithRows(vm, [], []);
+    const whereMatch = /\bwhere\s+([\s\S]*?)(?=\border\s+by\b|\bgroup\s+by\b|\blimit\b|$)/i.exec(rest);
+    const orderMatch = /\border\s+by\s+[`"'\[]?([A-Za-z_][A-Za-z0-9_$.]*)[`"'\]]?(?:\s+collate\s+([A-Za-z_]+))?(?:\s+(asc|desc))?/i.exec(rest);
+    const limitMatch = /\blimit\s+(\d+)/i.exec(rest);
+    const state = { index: 0 };
+    const matches = sqliteWhereMatcher(whereMatch?.[1] || '', bindings, state);
+    const rows = (table.rows || []).filter(matches);
+    if (DBG.exc) console.error('SQL-SELECT', tableName, 'projection=' + projection, 'where=' + (whereMatch?.[1] || ''), 'rows=' + rows.length, 'bind=' + JSON.stringify((bindings || []).slice(1)), 'ids=' + JSON.stringify((table.rows || []).map((row) => row.id)));
+    if (/count\s*\(/i.test(projection)) {
+      return sqliteCursorWithRows(vm, ['count(*)'], [[rows.length]]);
+    }
+    let ordered = rows;
+    if (orderMatch) {
+      const column = orderMatch[1].split('.').pop();
+      const nocase = /nocase/i.test(orderMatch[2] || '');
+      const direction = /desc/i.test(orderMatch[3] || '') ? -1 : 1;
+      ordered = rows.slice().sort((left, right) => {
+        const a = left[column];
+        const b = right[column];
+        if (a === b) return 0;
+        if (a === null || a === undefined) return -1;
+        if (b === null || b === undefined) return 1;
+        if (typeof a === 'number' || typeof b === 'number' || typeof a === 'bigint' || typeof b === 'bigint') {
+          return (Number(a) - Number(b)) * direction;
+        }
+        const sa = nocase ? String(a).toLowerCase() : String(a);
+        const sb = nocase ? String(b).toLowerCase() : String(b);
+        return sa.localeCompare(sb) * direction;
+      });
+    }
+    if (limitMatch) ordered = ordered.slice(0, Number(limitMatch[1]) || 0);
+    const columns = sqliteProjectionColumns(vm, db, projection, tableName);
+    const data = ordered.map((row) => columns.map((column) => (column in row ? row[column] : null)));
+    return sqliteCursorWithRows(vm, columns, data);
   }
   return sqliteCursorWithRows(vm, [], []);
 }
@@ -18939,11 +19164,27 @@ JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteProgram;'] = nativeDef('Landro
 JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteStatement;'] = nativeDef('Landroid/database/sqlite/SQLiteStatement;', {
   super: 'Landroid/database/sqlite/SQLiteProgram;',
   methods: {
-    'execute()V': () => undefined,
-    'executeInsert()J': () => 1n,
-    'executeUpdateDelete()I': () => 0,
-    'simpleQueryForLong()J': () => 0n,
-    'simpleQueryForString()Ljava/lang/String;': () => null,
+    'execute()V': (self, _args, vm) => { sqliteExecuteStatement(self.db, self.sql, self.bindings || [], vm); },
+    'executeInsert()J': (self, _args, vm) => BigInt(sqliteExecuteStatement(self.db, self.sql, self.bindings || [], vm).lastInsertRowId),
+    'executeUpdateDelete()I': (self, _args, vm) => sqliteExecuteStatement(self.db, self.sql, self.bindings || [], vm).changes,
+    'simpleQueryForLong()J': (self, _args, vm) => {
+      const cursor = sqliteQueryCursor(vm, self.db, self.sql, self.bindings || [null]);
+      return toLong(cursor.$peer?.rows?.[0]?.[0] ?? 0);
+    },
+    'simpleQueryForString()Ljava/lang/String;': (self, _args, vm) => {
+      const cursor = sqliteQueryCursor(vm, self.db, self.sql, self.bindings || [null]);
+      const value = cursor.$peer?.rows?.[0]?.[0];
+      return value === null || value === undefined ? null : String(value);
+    },
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteQuery;'] = nativeDef('Landroid/database/sqlite/SQLiteQuery;', {
+  super: 'Landroid/database/sqlite/SQLiteProgram;',
+  methods: {
+    'bindAllArgsAsStrings([Ljava/lang/String;)V': (self, [args]) => {
+      self.bindings = [null, ...sqliteArgsArray(args)];
+    },
   },
 });
 
@@ -18982,10 +19223,26 @@ JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteDatabase;'] = nativeDef('Landr
       statement.$peer = { vm, db: self, sql: jsString(sql), bindings: [], closed: false };
       return statement;
     },
-    'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;': (self, [sql], vm) => sqliteQueryCursor(vm, self, sql),
-    'rawQueryWithFactory(Landroid/database/sqlite/SQLiteDatabase$CursorFactory;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [_factory, sql], vm) => sqliteQueryCursor(vm, self, sql),
-    'query(ZLjava/lang/String;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [_distinct, sql], vm) => sqliteQueryCursor(vm, self, sql),
-    'query(Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [sql], vm) => sqliteQueryCursor(vm, self, sql),
+    'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;': (self, [sql, args], vm) => sqliteQueryCursor(vm, self, sql, sqliteBindingsFromArgs(args)),
+    'rawQueryWithFactory(Landroid/database/sqlite/SQLiteDatabase$CursorFactory;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [factory, sql, args, _editTable], vm) => {
+      const query = vm.allocateRawObject('Landroid/database/sqlite/SQLiteQuery;');
+      query.$peer = { vm, sql: jsString(sql), bindings: [null, ...sqliteArgsArray(args)], closed: false };
+      if (factory) {
+        const database = vm.allocateRawObject('Landroid/database/sqlite/SQLiteDatabase;');
+        const driver = vm.allocateRawObject('Landroid/database/sqlite/SQLiteCursorDriver;');
+        try {
+          vm.invokeInterface(factory, 'newCursor', '(Landroid/database/sqlite/SQLiteDatabase;Landroid/database/sqlite/SQLiteCursorDriver;Ljava/lang/String;Landroid/database/sqlite/SQLiteQuery;)Landroid/database/Cursor;', [database, driver, _editTable ?? null, query]);
+        } catch (error) {
+          // CursorFactory 负责把 SupportSQLiteQuery 的绑定参数写入 SQLiteQuery；
+          // 其内部构造 SQLiteCursor 失败不影响我们用宿主游标返回结果。
+          if (error?.javaException) { /* 忽略游标对象构造失败 */ } else if (error?.name !== 'VMRuntimeError') throw error;
+        }
+      }
+      return sqliteQueryCursor(vm, self, sql, query.$peer.bindings);
+    },
+    'query(ZLjava/lang/String;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [distinct, table, columns, selection, args, groupBy, having, orderBy, limit], vm) => sqliteQueryCursor(vm, self, sqliteBuildQuery(distinct, table, columns, selection, groupBy, having, orderBy, limit), sqliteBindingsFromArgs(args)),
+    'query(Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [table, columns, selection, args, groupBy, having, orderBy], vm) => sqliteQueryCursor(vm, self, sqliteBuildQuery(false, table, columns, selection, groupBy, having, orderBy, null), sqliteBindingsFromArgs(args)),
+    'queryWithFactory(Landroid/database/sqlite/SQLiteDatabase$CursorFactory;ZLjava/lang/String;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [_factory, distinct, table, columns, selection, args, groupBy, having, orderBy, limit], vm) => sqliteQueryCursor(vm, self, sqliteBuildQuery(distinct, table, columns, selection, groupBy, having, orderBy, limit), sqliteBindingsFromArgs(args)),
     'insert(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;)J': () => 1n,
     'insertOrThrow(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;)J': () => 1n,
     'insertWithOnConflict(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;I)J': () => 1n,
