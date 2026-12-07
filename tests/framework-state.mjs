@@ -8670,6 +8670,50 @@ assert.equal(cfg.locales, null);
   const pick = (night) => ResourceTable.prototype.pickVariant.call({ locale: 'zh-CN', density: 2, night }, variants, 1);
   assert.equal(pick(false).config.uiMode, 0x11);
   assert.equal(pick(true).config.uiMode, 0x21);
+
+  // new String(char[]) / new String(char[], int, int) 必须产出真正可当作字符串使用的值。
+  // Gson 的 JsonReader.nextName 走这条路径，否则 Map<String, BoundField> 查找会全部落空。
+  const chars = vm.newArray('[C', 2, [0x61, 0x62]);
+  const direct = {};
+  call('Ljava/lang/String;', '<init>([C)V', direct, [chars]);
+  assert.equal(direct.value, 'ab');
+  assert.equal(direct.$string, 'ab');
+  const sliced = {};
+  call('Ljava/lang/String;', '<init>([CII)V', sliced, [vm.newArray('[C', 3, [0x78, 0x79, 0x7a]), 1, 2]);
+  assert.equal(sliced.value, 'yz');
+  assert.equal(sliced.$string, 'yz');
+  const classPeer = vm.getClassObject('Ljava/lang/String;');
+  assert.equal(stat('Ljava/lang/String;', 'valueOf(Ljava/lang/Object;)Ljava/lang/String;', [classPeer]),
+    'class java.lang.String');
+
+  // Class.forName 对不存在的类必须抛 ClassNotFoundException，否则 androidx.lifecycle 会把
+  // <Observer>_LifecycleAdapter 当成空壳类，在 getDeclaredConstructor 处炸成 RuntimeException。
+  const FOR_NAME = 'forName(Ljava/lang/String;)Ljava/lang/Class;';
+  assert.throws(() => stat('Ljava/lang/Class;', FOR_NAME, ['android.app.Application_LifecycleAdapter']),
+    (error) => error?.javaException?.$nativeClass === 'Ljava/lang/ClassNotFoundException;'
+      || /ClassNotFoundException/.test(error?.message || ''));
+  assert.equal(stat('Ljava/lang/Class;', FOR_NAME, ['android.app.Application']).$name, 'android.app.Application');
+
+  // Object.getClass 必须返回实例的真实运行时类，而不是宿主 peer 注册时的父类。
+  const appObject = vm.allocateObject(vm.registry.resolve('Landroid/app/Application;'));
+  assert.equal(call('Ljava/lang/Object;', 'getClass()Ljava/lang/Class;', appObject).$name, 'android.app.Application');
+  const peerBacked = { $object: appObject };
+  assert.equal(call('Ljava/lang/Object;', 'getClass()Ljava/lang/Class;', peerBacked).$name, 'android.app.Application');
+
+  // SQLiteCursor 构造器必须按 SQLiteQuery 真实执行查询，Room 的 DAO 行映射依赖它。
+  const cursorDb = { tables: {}, changes: 0, totalChanges: 0, version: 1 };
+  cursorDb.tables.timers = {
+    columns: [{ name: 'id', type: 'INTEGER', pk: true }, { name: 'state', type: 'TEXT' }],
+    rows: [{ id: 1n, state: '{"a":{"type":"Idle"}}' }],
+  };
+  const cursorPeer = {};
+  const query = { $peer: { vm, db: cursorDb, sql: 'select * from timers', bindings: [] } };
+  call('Landroid/database/sqlite/SQLiteCursor;',
+    '<init>(Landroid/database/sqlite/SQLiteCursorDriver;Ljava/lang/String;Landroid/database/sqlite/SQLiteQuery;)V',
+    cursorPeer, [null, 'timers', query]);
+  assert.deepEqual(cursorPeer.columns, ['id', 'state']);
+  assert.equal(cursorPeer.rows.length, 1);
+  assert.equal(cursorPeer.rows[0][1], '{"a":{"type":"Idle"}}');
   }
 }
 

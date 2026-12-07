@@ -552,7 +552,7 @@ function findSetIndex(self, value, vm) {
 
 /**
  * Class.forName：不存在的类必须抛 ClassNotFoundException。否则依赖「反射探测可选类」的库
- * （如 androidx.lifecycle 的 `<Observer>_LifecycleAdapter`、RxJava/AutoDispose 的反射适配器）
+ * （如生命周期库生成的 `<Observer>_LifecycleAdapter`、RxJava/AutoDispose 的反射适配器）
  * 会把不存在的类当成空壳类，随后在 getDeclaredConstructor 处拿到 NoSuchMethodException，
  * 被库包装成 RuntimeException 抛出。数组类型直接按描述符返回。
  */
@@ -19374,12 +19374,15 @@ JAVA_CORE_CLASSES['Landroid/database/sqlite/SQLiteDatabase;'] = nativeDef('Landr
     'rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;': (self, [sql, args], vm) => sqliteQueryCursor(vm, self, sql, sqliteBindingsFromArgs(args)),
     'rawQueryWithFactory(Landroid/database/sqlite/SQLiteDatabase$CursorFactory;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;': (self, [factory, sql, args, _editTable], vm) => {
       const query = vm.allocateRawObject('Landroid/database/sqlite/SQLiteQuery;');
-      query.$peer = { vm, sql: jsString(sql), bindings: [null, ...sqliteArgsArray(args)], closed: false };
+      query.$peer = { vm, db: self, sql: jsString(sql), bindings: [null, ...sqliteArgsArray(args)], closed: false };
       if (factory) {
         const database = vm.allocateRawObject('Landroid/database/sqlite/SQLiteDatabase;');
+        database.$peer = { vm, ...self };
         const driver = vm.allocateRawObject('Landroid/database/sqlite/SQLiteCursorDriver;');
+        driver.$peer = { vm, db: self };
         try {
-          vm.invokeInterface(factory, 'newCursor', '(Landroid/database/sqlite/SQLiteDatabase;Landroid/database/sqlite/SQLiteCursorDriver;Ljava/lang/String;Landroid/database/sqlite/SQLiteQuery;)Landroid/database/Cursor;', [database, driver, _editTable ?? null, query]);
+          const built = vm.invokeInterface(factory, 'newCursor', '(Landroid/database/sqlite/SQLiteDatabase;Landroid/database/sqlite/SQLiteCursorDriver;Ljava/lang/String;Landroid/database/sqlite/SQLiteQuery;)Landroid/database/Cursor;', [database, driver, _editTable ?? null, query]);
+          if (built) return built;
         } catch (error) {
           // CursorFactory 负责把 SupportSQLiteQuery 的绑定参数写入 SQLiteQuery；
           // 其内部构造 SQLiteCursor 失败不影响我们用宿主游标返回结果。
