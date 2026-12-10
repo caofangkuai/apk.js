@@ -8923,6 +8923,60 @@ assert.equal(cfg.locales, null);
   call(DRM, '<init>(Ljava/util/UUID;)V', drmPeer, [widevine]);
   assert.equal(call(DRM, 'getPropertyString(Ljava/lang/String;)Ljava/lang/String;', drmPeer, ['vendor']), 'Google');
   assert.equal(call(DRM, 'getPropertyByteArray(Ljava/lang/String;)[B', drmPeer, ['deviceUniqueId']).$data.length > 0, true);
+
+  // AnimationUtils / AnimatorInflater：按 XML 节点生成真实内插器与状态列表动画。
+  const previousResources = vm.resources;
+  vm.resources = {
+    getLayout: (id) => (id === 1
+      ? {
+        root: {
+          name: 'pathInterpolator',
+          attrs: [
+            { name: 'controlX1', value: 0.4 }, { name: 'controlY1', value: 0 },
+            { name: 'controlX2', value: 0.2 }, { name: 'controlY2', value: 1 },
+          ],
+        },
+      }
+      : {
+        root: {
+          name: 'selector',
+          children: [
+            {
+              type: 'element', name: 'item', attrs: [{ name: 'state_pressed', value: true }],
+              children: [{ type: 'element', name: 'objectAnimator' }],
+            },
+            {
+              type: 'element', name: 'item', attrs: [],
+              children: [{ type: 'element', name: 'objectAnimator' }],
+            },
+          ],
+        },
+      }),
+    table: { getEntry: (id) => (id === 0x010100a7 ? { key: 'state_pressed' } : null) },
+  };
+  const interpolator = stat('Landroid/view/animation/AnimationUtils;',
+    'loadInterpolator(Landroid/content/Context;I)Landroid/view/animation/Interpolator;', [null, 1]);
+  assert.equal(interpolator.$peer.x1, 0.4);
+  assert.equal(interpolator.$peer.y2, 1);
+  const middle = Number(call('Landroid/view/animation/PathInterpolator;', 'getInterpolation(F)F',
+    interpolator.$peer, [0.5]));
+  assert.ok(middle > 0 && middle < 1);
+  const stateAnimator = stat('Landroid/animation/AnimatorInflater;',
+    'loadStateListAnimator(Landroid/content/Context;I)Landroid/animation/StateListAnimator;', [null, 2]);
+  assert.equal(stateAnimator.$peer.items.length, 2);
+  call('Landroid/animation/StateListAnimator;', 'setState([I)V', stateAnimator.$peer, [intArray([0x010100a7])]);
+  assert.equal(stateAnimator.$peer.current.states.state_pressed, true);
+  call('Landroid/animation/StateListAnimator;', 'jumpToCurrentState()V', stateAnimator.$peer, []);
+  assert.equal(stateAnimator.$peer.jumped, true);
+  vm.resources = previousResources;
+  const fallback = stat('Landroid/view/animation/AnimationUtils;',
+    'loadInterpolator(Landroid/content/Context;I)Landroid/view/animation/Interpolator;', [null, 0x7f999999]);
+  assert.equal(vm.registry.classNameOf(fallback), 'Landroid/view/animation/AccelerateDecelerateInterpolator;');
+
+  const observerPeer = {};
+  call('Landroid/database/ContentObserver;', '<init>(Landroid/os/Handler;)V', observerPeer,
+    [{ $nativeClass: 'Landroid/os/Handler;' }]);
+  assert.equal(observerPeer.handler.$nativeClass, 'Landroid/os/Handler;');
 }
 
 console.log('framework state OK');

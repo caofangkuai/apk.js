@@ -14960,6 +14960,54 @@ JAVA_CORE_CLASSES['Landroid/view/animation/CycleInterpolator;'] = nativeDef('Lan
   },
 });
 
+/** 三次贝塞尔内插器：按 x(t) 求参数再取 y(t)，与 AOSP PathInterpolator 一致。 */
+function cubicBezierInterpolation(x1, y1, x2, y2, input) {
+  const value = Math.max(0, Math.min(1, input));
+  const sample = (t, p1, p2) => {
+    const inv = 1 - t;
+    return 3 * inv * inv * t * p1 + 3 * inv * t * t * p2 + t * t * t;
+  };
+  let low = 0;
+  let high = 1;
+  let t = value;
+  for (let i = 0; i < 24; i += 1) {
+    const x = sample(t, x1, x2);
+    if (Math.abs(x - value) < 1e-6) break;
+    if (x < value) low = t;
+    else high = t;
+    t = (low + high) / 2;
+  }
+  return sample(t, y1, y2);
+}
+
+JAVA_CORE_CLASSES['Landroid/view/animation/PathInterpolator;'] = nativeDef('Landroid/view/animation/PathInterpolator;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Landroid/view/animation/Interpolator;', 'Landroid/animation/TimeInterpolator;'],
+  ctor: peerClass(function () { this.x1 = 0; this.y1 = 0; this.x2 = 1; this.y2 = 1; }, {}),
+  methods: {
+    '<init>(FF)V': (self, [x1, y1]) => { self.x1 = Number(x1) || 0; self.y1 = Number(y1) || 0; self.x2 = 1; self.y2 = 1; },
+    '<init>(FFFF)V': (self, [x1, y1, x2, y2]) => {
+      self.x1 = Number(x1) || 0;
+      self.y1 = Number(y1) || 0;
+      self.x2 = Number(x2) || 0;
+      self.y2 = Number(y2) || 0;
+    },
+    '<init>(Landroid/graphics/Path;)V': (self) => { self.x1 = 0; self.y1 = 0; self.x2 = 1; self.y2 = 1; },
+    '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self, [_context, attrs]) => {
+      self.x1 = interpolatorAttributeFloat(attrs, 'controlX1', 0);
+      self.y1 = interpolatorAttributeFloat(attrs, 'controlY1', 0);
+      self.x2 = interpolatorAttributeFloat(attrs, 'controlX2', 1);
+      self.y2 = interpolatorAttributeFloat(attrs, 'controlY2', 1);
+    },
+    'getInterpolation(F)F': (self, [input]) =>
+      cubicBezierInterpolation(
+        Number(self.x1) || 0, Number(self.y1) || 0,
+        Number(self.x2) || 0, Number(self.y2) || 0,
+        Number(input) || 0,
+      ),
+  },
+});
+
 /* ==========================================================================
  * 文件 IO 补全：RandomAccessFile 原始类型读写、File 元数据/过滤/临时文件、
  * PrintWriter 文件构造与格式化、Matcher 区域/替换语义。

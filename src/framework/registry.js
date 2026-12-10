@@ -34190,6 +34190,199 @@ function resolveArrayItems(vm, resId) {
     })
   );
 
+  function nodeAttr(node, name) {
+    for (const attr of node?.attrs || []) {
+      const attrName = String(attr?.name || '');
+      if (attrName === name || attrName.endsWith(`:${name}`)) return attr;
+    }
+    return null;
+  }
+
+  function nodeAttrFloat(node, name, fallback) {
+    const attr = nodeAttr(node, name);
+    if (!attr) return fallback;
+    const value = Number(attr.value ?? attr.data);
+    return Number.isFinite(value) ? value : fallback;
+  }
+
+  function nodeAttrBool(node, name) {
+    const attr = nodeAttr(node, name);
+    if (!attr) return false;
+    const value = attr.value ?? attr.data;
+    return value === true || value === 1 || value === 'true';
+  }
+
+  function resourceXmlRoot(vm, resId) {
+    try {
+      return vm?.resources?.getLayout?.(resId >>> 0)?.root ?? null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function interpolatorObject(vm, name, peer) {
+    const object = vm.allocateRawObject(`Landroid/view/animation/${name};`);
+    object.$peer = { ...peer };
+    return object;
+  }
+
+  /** 按 res/anim 或 res/interpolator 里的 XML 节点创建真实内插器。 */
+  function loadInterpolatorObject(vm, resId) {
+    const root = resourceXmlRoot(vm, resId);
+    const tag = String(root?.name || '');
+    switch (tag) {
+      case 'linearInterpolator':
+        return interpolatorObject(vm, 'LinearInterpolator', {});
+      case 'accelerateInterpolator':
+        return interpolatorObject(vm, 'AccelerateInterpolator', { factor: nodeAttrFloat(root, 'factor', 1) });
+      case 'decelerateInterpolator':
+        return interpolatorObject(vm, 'DecelerateInterpolator', { factor: nodeAttrFloat(root, 'factor', 1) });
+      case 'accelerateDecelerateInterpolator':
+        return interpolatorObject(vm, 'AccelerateDecelerateInterpolator', {});
+      case 'overshootInterpolator':
+        return interpolatorObject(vm, 'OvershootInterpolator', { tension: nodeAttrFloat(root, 'tension', 2) });
+      case 'anticipateInterpolator':
+        return interpolatorObject(vm, 'AnticipateInterpolator', { tension: nodeAttrFloat(root, 'tension', 2) });
+      case 'cycleInterpolator':
+        return interpolatorObject(vm, 'CycleInterpolator', { cycles: nodeAttrFloat(root, 'cycles', 1) });
+      case 'pathInterpolator':
+        return interpolatorObject(vm, 'PathInterpolator', {
+          x1: nodeAttrFloat(root, 'controlX1', 0),
+          y1: nodeAttrFloat(root, 'controlY1', 0),
+          x2: nodeAttrFloat(root, 'controlX2', 1),
+          y2: nodeAttrFloat(root, 'controlY2', 1),
+        });
+      default:
+        return interpolatorObject(vm, 'AccelerateDecelerateInterpolator', {});
+    }
+  }
+
+  /** 解析 res/anim 下的 selector，保留每条 state 规则与对应 animator 节点名。 */
+  function loadStateListAnimatorObject(vm, resId) {
+    const root = resourceXmlRoot(vm, resId);
+    const items = [];
+    for (const child of root?.children || []) {
+      if (child.type !== 'element' || child.name !== 'item') continue;
+      const states = {};
+      for (const attr of child.attrs || []) {
+        const name = String(attr?.name || '');
+        const index = name.lastIndexOf('state_');
+        if (index < 0) continue;
+        const value = attr.value ?? attr.data;
+        states[name.slice(index)] = value === true || value === 1 || value === 'true';
+      }
+      const animatorNode = (child.children || []).find((entry) => entry.type === 'element');
+      items.push({ states, animator: animatorNode?.name ?? null });
+    }
+    const object = vm.allocateRawObject('Landroid/animation/StateListAnimator;');
+    object.$peer = { items, current: null, jumped: false };
+    return object;
+  }
+
+  defs.push(
+    nativeDef('Landroid/view/animation/AnimationUtils;', {
+      super: 'Ljava/lang/Object;',
+      staticMethods: {
+        'loadInterpolator(Landroid/content/Context;I)Landroid/view/animation/Interpolator;': (_self, [_context, resId], vm) =>
+          loadInterpolatorObject(vm, toInt(resId)),
+        'currentAnimationTimeMillis()J': () => BigInt(Date.now()),
+      },
+    }),
+    nativeDef('Landroid/animation/AnimatorInflater;', {
+      super: 'Ljava/lang/Object;',
+      staticMethods: {
+        'loadStateListAnimator(Landroid/content/Context;I)Landroid/animation/StateListAnimator;': (_self, [_context, resId], vm) =>
+          loadStateListAnimatorObject(vm, toInt(resId)),
+      },
+    }),
+    nativeDef('Landroid/database/ContentObserver;', {
+      super: 'Ljava/lang/Object;',
+      ctor: class ContentObserverPeer {
+        static $descriptor = 'Landroid/database/ContentObserver;';
+        constructor() {
+          this.handler = null;
+        }
+      },
+      methods: {
+        '<init>()V': (self) => { self.handler = null; },
+        '<init>(Landroid/os/Handler;)V': (self, [handler]) => { self.handler = handler ?? null; },
+        'onChange(Z)V': () => undefined,
+        'onChange(ZLandroid/net/Uri;)V': (self, [flag], vm) => {
+          const object = self.$object ?? self;
+          try {
+            vm.invokeByName('onChange', '(Z)V', object, [flag]);
+          } catch (_error) {
+            // 默认实现是一个空回调，子类未覆写时保持静默。
+          }
+        },
+        'deliverSelfNotifications()Z': () => 0,
+        'dispatchChange(Z)V': (self, [flag], vm) => {
+          const object = self.$object ?? self;
+          try {
+            vm.invokeByName('onChange', '(Z)V', object, [flag]);
+          } catch (_error) {
+            // 观察者未覆写 onChange 时忽略。
+          }
+        },
+        'dispatchChange(ZLandroid/net/Uri;)V': (self, [flag, uri], vm) => {
+          const object = self.$object ?? self;
+          try {
+            vm.invokeByName('onChange', '(ZLandroid/net/Uri;)V', object, [flag, uri]);
+          } catch (_error) {
+            // 观察者未覆写 onChange 时忽略。
+          }
+        },
+      },
+    }),
+    nativeDef('Landroid/animation/StateListAnimator;', {
+      super: 'Ljava/lang/Object;',
+      ctor: class StateListAnimatorPeer {
+        static $descriptor = 'Landroid/animation/StateListAnimator;';
+        constructor() {
+          this.items = [];
+          this.current = null;
+          this.jumped = false;
+        }
+      },
+      methods: {
+        'addStateItem(Landroid/animation/StateListAnimator$Item;)V': (self, [item]) => {
+          if (item) (self.items || (self.items = [])).push(item);
+        },
+        'setState([I)V': (self, [state], vm) => {
+          const names = new Set();
+          for (const raw of state?.$data || []) {
+            const id = Number(raw) || 0;
+            const key = vm?.resources?.table?.getEntry?.(Math.abs(id))?.key;
+            if (!key) continue;
+            if (id >= 0) names.add(key);
+            else names.delete(key);
+          }
+          let best = null;
+          let bestScore = -1;
+          for (const item of self.items || []) {
+            const states = item?.$peer?.states ?? item?.states ?? {};
+            let score = 0;
+            let matched = true;
+            for (const [name, wanted] of Object.entries(states)) {
+              if (names.has(name) === wanted) score += 1;
+              else {
+                matched = false;
+                break;
+              }
+            }
+            if (matched && score > bestScore) {
+              best = item;
+              bestScore = score;
+            }
+          }
+          self.current = best;
+        },
+        'jumpToCurrentState()V': (self) => { self.jumped = true; },
+        'isRunning()Z': (self) => (self.current ? 1 : 0),
+      },
+    })
+  );
+
   applyCompatMethods(defs);
   return defs;
 }
