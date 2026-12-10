@@ -3502,6 +3502,138 @@ JAVA_CORE_CLASSES['Landroid/text/SpannableString;'] = nativeDef('Landroid/text/S
   },
 });
 
+JAVA_CORE_CLASSES['Landroid/text/SpannableStringBuilder;'] = nativeDef('Landroid/text/SpannableStringBuilder;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Landroid/text/Spannable;', 'Landroid/text/Editable;', 'Ljava/lang/CharSequence;', 'Ljava/lang/Appendable;'],
+  ctor: peerClass(function (vm, object, source) {
+    this.text = jsString(source ?? '');
+    this.spans = [];
+  }, { text: '', spans: [] }),
+  methods: {
+    '<init>()V': (self) => { self.text = ''; self.spans = []; },
+    '<init>(Ljava/lang/CharSequence;)V': (self, [source]) => {
+      self.text = jsString(source ?? '');
+      self.spans = [];
+    },
+    'toString()Ljava/lang/String;': (self) => self.text || '',
+    'length()I': (self) => (self.text || '').length,
+    'charAt(I)C': (self, [index]) => (self.text || '').charCodeAt(toInt(index) | 0) || 0,
+    'subSequence(II)Ljava/lang/CharSequence;': (self, [start, end], vm) => {
+      const text = self.text || '';
+      const from = Math.max(0, Math.min(text.length, toInt(start)));
+      const to = Math.max(from, Math.min(text.length, toInt(end)));
+      const object = vm.allocateRawObject('Landroid/text/SpannableString;');
+      object.$peer = {
+        text: text.slice(from, to),
+        spans: (self.spans || [])
+          .filter((entry) => entry.end > from && entry.start < to)
+          .map((entry) => ({
+            ...entry,
+            start: Math.max(0, entry.start - from),
+            end: Math.min(to - from, entry.end - from),
+          })),
+      };
+      return object;
+    },
+    'append(Ljava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;': (self, [value]) => {
+      self.text = (self.text || '') + jsString(value ?? '');
+      return self.$object ?? self;
+    },
+    'append(Ljava/lang/CharSequence;II)Landroid/text/SpannableStringBuilder;': (self, [value, start, end]) => {
+      const text = jsString(value ?? '');
+      self.text = (self.text || '') + text.slice(toInt(start), toInt(end));
+      return self.$object ?? self;
+    },
+    'append(C)Landroid/text/SpannableStringBuilder;': (self, [code]) => {
+      self.text = (self.text || '') + String.fromCharCode(toInt(code));
+      return self.$object ?? self;
+    },
+    'insert(ILjava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;': (self, [where, value]) => {
+      const text = self.text || '';
+      const index = Math.max(0, Math.min(text.length, toInt(where)));
+      self.text = text.slice(0, index) + jsString(value ?? '') + text.slice(index);
+      return self.$object ?? self;
+    },
+    'replace(IILjava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;': (self, [start, end, value]) => {
+      const text = self.text || '';
+      const from = Math.max(0, Math.min(text.length, toInt(start)));
+      const to = Math.max(from, Math.min(text.length, toInt(end)));
+      self.text = text.slice(0, from) + jsString(value ?? '') + text.slice(to);
+      return self.$object ?? self;
+    },
+    'delete(II)Landroid/text/SpannableStringBuilder;': (self, [start, end]) => {
+      const text = self.text || '';
+      const from = Math.max(0, Math.min(text.length, toInt(start)));
+      const to = Math.max(from, Math.min(text.length, toInt(end)));
+      self.text = text.slice(0, from) + text.slice(to);
+      return self.$object ?? self;
+    },
+    'clear()V': (self) => { self.text = ''; self.spans = []; },
+    'clearSpans()V': (self) => { self.spans = []; },
+    'setSpan(Ljava/lang/Object;III)V': (self, [span, start, end, flags]) => {
+      self.spans = (self.spans || []).filter((entry) => entry.span !== span);
+      self.spans.push({ span, start: toInt(start), end: toInt(end), flags: toInt(flags) });
+    },
+    'removeSpan(Ljava/lang/Object;)V': (self, [span]) => {
+      self.spans = (self.spans || []).filter((entry) => entry.span !== span);
+    },
+    'getSpanStart(Ljava/lang/Object;)I': (self, [span]) => self.spans?.find((s) => s.span === span)?.start ?? -1,
+    'getSpanEnd(Ljava/lang/Object;)I': (self, [span]) => self.spans?.find((s) => s.span === span)?.end ?? -1,
+    'getSpanFlags(Ljava/lang/Object;)I': (self, [span]) => self.spans?.find((s) => s.span === span)?.flags ?? 0,
+    'getSpans(IILjava/lang/Class;)[Ljava/lang/Object;': (self, [start, end], vm) => {
+      const from = toInt(start);
+      const to = toInt(end);
+      const items = (self.spans || [])
+        .filter((entry) => entry.end > from && entry.start < to)
+        .sort((left, right) => (left.start - right.start) || (right.end - left.end))
+        .map((entry) => entry.span);
+      return vm.newArray('[Ljava/lang/Object;', items.length, items);
+    },
+    'nextSpanTransition(IILjava/lang/Class;)I': (self, [start, limit]) => {
+      const from = toInt(start);
+      const to = toInt(limit);
+      let next = to;
+      for (const entry of self.spans || []) {
+        if (entry.start > from && entry.start < next) next = entry.start;
+        if (entry.end > from && entry.end < next) next = entry.end;
+      }
+      return next;
+    },
+    'getChars(II[CI)V': (self, [start, end, dest, destStart]) => {
+      const text = self.text || '';
+      const from = Math.max(0, Math.min(text.length, toInt(start)));
+      const to = Math.max(from, Math.min(text.length, toInt(end)));
+      const target = dest?.$data || dest || [];
+      let index = toInt(destStart);
+      for (let i = from; i < to; i += 1) target[index++] = text.charCodeAt(i);
+    },
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/text/style/ImageSpan;'] = nativeDef('Landroid/text/style/ImageSpan;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function (vm, object, drawable) {
+    this.drawable = drawable ?? null;
+    this.source = null;
+  }, { drawable: null, source: null }),
+  methods: {
+    '<init>(Landroid/graphics/drawable/Drawable;)V': (self, [drawable]) => {
+      self.drawable = drawable ?? null;
+      self.source = null;
+    },
+    '<init>(Landroid/graphics/drawable/Drawable;Ljava/lang/String;)V': (self, [drawable, source]) => {
+      self.drawable = drawable ?? null;
+      self.source = jsString(source);
+    },
+    '<init>(Landroid/graphics/drawable/Drawable;I)V': (self, [drawable]) => {
+      self.drawable = drawable ?? null;
+    },
+    'getDrawable()Landroid/graphics/drawable/Drawable;': (self) => self.drawable ?? null,
+    'getSource()Ljava/lang/String;': (self) => self.source ?? null,
+    'toString()Ljava/lang/String;': (self) => `ImageSpan{${self.source ?? ''}}`,
+  },
+});
+
 /** NoCopySpan 标记判断（宿主按描述符识别，避免依赖具体 span 实现）。 */
 function spannableIsNoCopySpan(span) {
   const descriptor = span?.$descriptor || span?.$peer?.descriptor || span?.$dexClass?.descriptor || '';
@@ -5195,6 +5327,63 @@ JAVA_CORE_CLASSES['Ljava/io/FileReader;'] = nativeDef('Ljava/io/FileReader;', {
       const before = self.cursor;
       self.cursor = Math.min(self.text.length, self.cursor + step);
       return self.cursor - before;
+    },
+    'close()V': (self) => { self.closed = true; },
+  },
+});
+
+/** 按字符集解码字节流；未指定时按 UTF-8。 */
+function decodeStreamBytes(bytes, charset) {
+  const view = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes || []);
+  const name = charset === null || charset === undefined ? 'UTF-8' : String(jsString(charset)).toUpperCase();
+  if (name.includes('ASCII') || name.includes('ISO-8859') || name.includes('LATIN')) {
+    return Array.from(view).map((byte) => String.fromCharCode(byte)).join('');
+  }
+  try {
+    return new TextDecoder(name.toLowerCase()).decode(view);
+  } catch (_error) {
+    return new TextDecoder('utf-8').decode(view);
+  }
+}
+
+/** InputStreamReader 构造：读取 InputStream 剩余字节并转成 Reader 的字符缓冲。 */
+function readInputStreamAsText(self, stream, charset) {
+  const source = stream?.$peer ?? stream ?? {};
+  const data = inputStreamData(source);
+  const cursor = inputStreamCursor(source);
+  const remaining = data.subarray ? data.subarray(cursor) : Array.from(data).slice(cursor);
+  source.$streamCursor = data.length;
+  self.text = decodeStreamBytes(remaining, charset);
+  self.cursor = 0;
+  self.closed = false;
+}
+
+JAVA_CORE_CLASSES['Ljava/io/InputStreamReader;'] = nativeDef('Ljava/io/InputStreamReader;', {
+  super: 'Ljava/io/Reader;',
+  ctor: peerClass(function () {
+    this.text = '';
+    this.cursor = 0;
+    this.closed = false;
+  }, { text: '', cursor: 0, closed: false }),
+  methods: {
+    '<init>(Ljava/io/InputStream;)V': (self, [stream]) => {
+      readInputStreamAsText(self, stream, null);
+    },
+    '<init>(Ljava/io/InputStream;Ljava/lang/String;)V': (self, [stream, charset]) => {
+      readInputStreamAsText(self, stream, charset);
+    },
+    '<init>(Ljava/io/InputStream;Ljava/nio/charset/Charset;)V': (self, [stream, charset]) => {
+      readInputStreamAsText(self, stream, charset ? jsString(charset) : null);
+    },
+    'read()I': (self) => (self.closed || self.cursor >= self.text.length ? -1 : self.text.charCodeAt(self.cursor++)),
+    'read([C)I': (self, [buffer]) => readCharsInto(self, buffer, 0, 0),
+    'read([CII)I': (self, [buffer, offset, length]) => readCharsInto(self, buffer, offset, length),
+    'ready()Z': (self) => !self.closed && self.cursor < self.text.length,
+    'skip(J)J': (self, [count]) => {
+      const step = Math.max(0, Number(count) || 0);
+      const before = self.cursor;
+      self.cursor = Math.min(self.text.length, self.cursor + step);
+      return BigInt(self.cursor - before);
     },
     'close()V': (self) => { self.closed = true; },
   },
@@ -9558,6 +9747,258 @@ function bigIntegerValue(value) {
   return peer?.value ?? 0n;
 }
 
+function makeBigInteger(vm, value) {
+  const object = vm.allocateRawObject('Ljava/math/BigInteger;');
+  object.$peer = { value: BigInt(value) };
+  return object;
+}
+
+function javaByteValues(value) {
+  const data = value?.$data || (Array.isArray(value) ? value : []);
+  return Array.from(data).map((byte) => toInt(byte) & 0xff);
+}
+
+/** 大端二进制补码 → BigInt。 */
+function bigIntFromTwosComplement(bytes) {
+  if (!bytes.length) return 0n;
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  if ((bytes[0] & 0x80) !== 0) value -= 1n << BigInt(bytes.length * 8);
+  return value;
+}
+
+/** BigInt → 大端二进制补码（AOSP BigInteger.toByteArray 语义）。 */
+function bigIntToTwosComplement(value) {
+  const number = BigInt(value);
+  if (number === 0n) return [0];
+  const negative = number < 0n;
+  let magnitude = negative ? -number : number;
+  const bytes = [];
+  while (magnitude > 0n) {
+    bytes.unshift(Number(magnitude & 0xffn));
+    magnitude >>= 8n;
+  }
+  if (negative) {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = 0xff - bytes[i];
+    let carry = 1;
+    for (let i = bytes.length - 1; i >= 0 && carry; i -= 1) {
+      const sum = bytes[i] + carry;
+      bytes[i] = sum & 0xff;
+      carry = sum >> 8;
+    }
+    if ((bytes[0] & 0x80) === 0) bytes.unshift(0xff);
+  } else if ((bytes[0] & 0x80) !== 0) {
+    bytes.unshift(0);
+  }
+  return bytes;
+}
+
+function bigIntBitLength(value) {
+  if (value === 0n) return 0;
+  let current = value < 0n ? ~value : value;
+  let bits = 0;
+  while (current > 0n) {
+    current >>= 1n;
+    bits += 1;
+  }
+  return bits;
+}
+
+function bigIntBitCount(value) {
+  let current = value < 0n ? ~value : value;
+  let count = 0;
+  while (current > 0n) {
+    count += Number(current & 1n);
+    current >>= 1n;
+  }
+  return count;
+}
+
+function bigIntModPow(base, exponent, modulus) {
+  if (modulus === 0n) throw new Error('BigInteger: modulus not positive');
+  let result = 1n;
+  let value = ((base % modulus) + modulus) % modulus;
+  let power = exponent;
+  while (power > 0n) {
+    if ((power & 1n) === 1n) result = (result * value) % modulus;
+    value = (value * value) % modulus;
+    power >>= 1n;
+  }
+  return result;
+}
+
+function bigIntIsProbablePrime(value) {
+  if (value < 2n) return false;
+  const smallPrimes = [2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n, 31n, 37n];
+  for (const prime of smallPrimes) {
+    if (value === prime) return true;
+    if (value % prime === 0n) return false;
+  }
+  let d = value - 1n;
+  let s = 0n;
+  while ((d & 1n) === 0n) {
+    d >>= 1n;
+    s += 1n;
+  }
+  for (const base of smallPrimes) {
+    let x = bigIntModPow(base, d, value);
+    if (x === 1n || x === value - 1n) continue;
+    let composite = true;
+    for (let r = 1n; r < s; r += 1n) {
+      x = (x * x) % value;
+      if (x === value - 1n) {
+        composite = false;
+        break;
+      }
+    }
+    if (composite) return false;
+  }
+  return true;
+}
+
+function bigIntegerDivide(self, other, vm, modulo) {
+  const divisor = bigIntegerValue(other);
+  if (divisor === 0n) {
+    vm?.throwException('Ljava/lang/ArithmeticException;', 'BigInteger divide by zero');
+  }
+  const value = bigIntegerValue(self);
+  return modulo ? value % divisor : value / divisor;
+}
+
+JAVA_CORE_CLASSES['Ljava/math/BigInteger;'] = nativeDef('Ljava/math/BigInteger;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Ljava/lang/Comparable;'],
+  ctor: peerClass(function () {
+    this.value = 0n;
+  }, { value: 0n }),
+  methods: {
+    '<init>(Ljava/lang/String;)V': (self, [text]) => {
+      self.value = BigInt(String(jsString(text)).trim() || '0');
+    },
+    '<init>([B)V': (self, [bytes]) => {
+      self.value = bigIntFromTwosComplement(javaByteValues(bytes));
+    },
+    '<init>(ILjava/util/Random;)V': (self) => { self.value = 0n; },
+    'add(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) + bigIntegerValue(other)),
+    'subtract(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) - bigIntegerValue(other)),
+    'multiply(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) * bigIntegerValue(other)),
+    'divide(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) =>
+      makeBigInteger(vm, bigIntegerDivide(self, other, vm, false)),
+    'remainder(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) =>
+      makeBigInteger(vm, bigIntegerDivide(self, other, vm, true)),
+    'mod(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) => {
+      const divisor = bigIntegerValue(other);
+      if (divisor === 0n) vm?.throwException('Ljava/lang/ArithmeticException;', 'BigInteger: modulus not positive');
+      const value = bigIntegerValue(self);
+      return makeBigInteger(vm, ((value % divisor) + divisor) % divisor);
+    },
+    'pow(I)Ljava/math/BigInteger;': (self, [exponent], vm) => {
+      const power = toInt(exponent);
+      return makeBigInteger(vm, bigIntegerValue(self) ** BigInt(Math.max(0, power)));
+    },
+    'gcd(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) => {
+      let left = bigIntegerValue(self);
+      let right = bigIntegerValue(other);
+      if (left < 0n) left = -left;
+      if (right < 0n) right = -right;
+      while (right !== 0n) {
+        const next = left % right;
+        left = right;
+        right = next;
+      }
+      return makeBigInteger(vm, left);
+    },
+    'abs()Ljava/math/BigInteger;': (self, _args, vm) => {
+      const value = bigIntegerValue(self);
+      return makeBigInteger(vm, value < 0n ? -value : value);
+    },
+    'negate()Ljava/math/BigInteger;': (self, _args, vm) => makeBigInteger(vm, -bigIntegerValue(self)),
+    'signum()I': (self) => {
+      const value = bigIntegerValue(self);
+      return value === 0n ? 0 : (value < 0n ? -1 : 1);
+    },
+    'compareTo(Ljava/math/BigInteger;)I': (self, [other]) => {
+      const left = bigIntegerValue(self);
+      const right = bigIntegerValue(other);
+      return left < right ? -1 : (left > right ? 1 : 0);
+    },
+    'compareTo(Ljava/lang/Object;)I': (self, [other]) => {
+      const left = bigIntegerValue(self);
+      const right = bigIntegerValue(other);
+      return left < right ? -1 : (left > right ? 1 : 0);
+    },
+    'equals(Ljava/lang/Object;)Z': (self, [other]) => (bigIntegerValue(other) === bigIntegerValue(self) ? 1 : 0),
+    'hashCode()I': (self) => Number(BigInt.asIntN(32, bigIntegerValue(self))) | 0,
+    'toString()Ljava/lang/String;': (self) => bigIntegerValue(self).toString(),
+    'toString(I)Ljava/lang/String;': (self, [radix]) => bigIntegerValue(self).toString(Math.max(2, toInt(radix))),
+    'toByteArray()[B': (self, _args, vm) => {
+      const bytes = bigIntToTwosComplement(bigIntegerValue(self));
+      return vm.newArray('[B', bytes.length, bytes);
+    },
+    'intValue()I': (self) => Number(BigInt.asIntN(32, bigIntegerValue(self))),
+    'longValue()J': (self) => BigInt.asIntN(64, bigIntegerValue(self)),
+    'doubleValue()D': (self) => Number(bigIntegerValue(self)),
+    'floatValue()F': (self) => Number(bigIntegerValue(self)),
+    'shortValue()S': (self) => Number(BigInt.asIntN(16, bigIntegerValue(self))),
+    'byteValue()B': (self) => Number(BigInt.asIntN(8, bigIntegerValue(self))),
+    'bitLength()I': (self) => bigIntBitLength(bigIntegerValue(self)),
+    'bitCount()I': (self) => bigIntBitCount(bigIntegerValue(self)),
+    'shiftLeft(I)Ljava/math/BigInteger;': (self, [count], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) << BigInt(Math.max(0, toInt(count)))),
+    'shiftRight(I)Ljava/math/BigInteger;': (self, [count], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) >> BigInt(Math.max(0, toInt(count)))),
+    'and(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) & bigIntegerValue(other)),
+    'or(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) | bigIntegerValue(other)),
+    'xor(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) ^ bigIntegerValue(other)),
+    'not()Ljava/math/BigInteger;': (self, _args, vm) => makeBigInteger(vm, ~bigIntegerValue(self)),
+    'testBit(I)Z': (self, [index]) => ((bigIntegerValue(self) >> BigInt(toInt(index))) & 1n) !== 0n ? 1 : 0,
+    'setBit(I)Ljava/math/BigInteger;': (self, [index], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) | (1n << BigInt(toInt(index)))),
+    'clearBit(I)Ljava/math/BigInteger;': (self, [index], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) & ~(1n << BigInt(toInt(index)))),
+    'flipBit(I)Ljava/math/BigInteger;': (self, [index], vm) =>
+      makeBigInteger(vm, bigIntegerValue(self) ^ (1n << BigInt(toInt(index)))),
+    'min(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) => {
+      const left = bigIntegerValue(self);
+      const right = bigIntegerValue(other);
+      return makeBigInteger(vm, left < right ? left : right);
+    },
+    'max(Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [other], vm) => {
+      const left = bigIntegerValue(self);
+      const right = bigIntegerValue(other);
+      return makeBigInteger(vm, left > right ? left : right);
+    },
+    'modPow(Ljava/math/BigInteger;Ljava/math/BigInteger;)Ljava/math/BigInteger;': (self, [exponent, modulus], vm) =>
+      makeBigInteger(vm, bigIntModPow(bigIntegerValue(self), bigIntegerValue(exponent), bigIntegerValue(modulus))),
+    'isProbablePrime(I)Z': (self) => (bigIntIsProbablePrime(bigIntegerValue(self)) ? 1 : 0),
+    'nextProbablePrime()Ljava/math/BigInteger;': (self, _args, vm) => {
+      let current = bigIntegerValue(self) + 1n;
+      while (!bigIntIsProbablePrime(current)) current += 1n;
+      return makeBigInteger(vm, current);
+    },
+  },
+  staticMethods: {
+    'valueOf(J)Ljava/math/BigInteger;': (_self, [value], vm) => makeBigInteger(vm, BigInt(value)),
+    'probablePrime(ILjava/util/Random;)Ljava/math/BigInteger;': (_self, [bits], vm) => {
+      const width = Math.max(2, toInt(bits));
+      const candidate = (1n << BigInt(width - 1)) | 1n;
+      return makeBigInteger(vm, candidate);
+    },
+  },
+  staticFields: new Map([
+    ['ZERO:Ljava/math/BigInteger;', { lazy: (vm) => makeBigInteger(vm, 0n) }],
+    ['ONE:Ljava/math/BigInteger;', { lazy: (vm) => makeBigInteger(vm, 1n) }],
+    ['TWO:Ljava/math/BigInteger;', { lazy: (vm) => makeBigInteger(vm, 2n) }],
+    ['TEN:Ljava/math/BigInteger;', { lazy: (vm) => makeBigInteger(vm, 10n) }],
+  ]),
+});
+
 function formatBigDecimalText(value, scale) {
   if (!Number.isFinite(value)) return String(value);
   return Number(value).toFixed(Math.max(0, scale));
@@ -11163,6 +11604,343 @@ DATE_STATIC.set('from(Ljava/time/Instant;)Ljava/util/Date;', (_self, [instant], 
   const object = vm.allocateRawObject('Ljava/util/Date;');
   object.$peer = { time: Number(instant?.$peer?.epochMilli ?? 0) };
   return object;
+});
+
+/* ===== java.util.Timer / TimerTask 与 java.text.SimpleDateFormat 真实语义 ===== */
+
+function timerTaskPeerOf(task, vm) {
+  if (task === null || task === undefined) return null;
+  if (task.$peer) return task.$peer;
+  if (vm?.registry?.getPeer) {
+    try {
+      return vm.registry.getPeer(task);
+    } catch (_error) {
+      return task;
+    }
+  }
+  return task;
+}
+
+/** 把任务挂到 Timer 的调度表：period>0 时按固定间隔重复，否则单次执行。 */
+function scheduleTimerTask(self, task, delayMillis, periodMillis, fixedRate, vm) {
+  const peer = timerTaskPeerOf(task, vm);
+  if (!peer) {
+    vm?.throwException('Ljava/lang/IllegalArgumentException;', 'task is null');
+    return;
+  }
+  if (self.cancelled) {
+    vm?.throwException('Ljava/lang/IllegalStateException;', 'Timer already cancelled.');
+    return;
+  }
+  if (peer.cancelled || peer.$timer) {
+    vm?.throwException('Ljava/lang/IllegalStateException;', 'Task already scheduled or cancelled');
+    return;
+  }
+  const delay = Math.max(0, Number(delayMillis) || 0);
+  const period = Math.max(0, Number(periodMillis) || 0);
+  const entry = {
+    task,
+    peer,
+    period,
+    fixedRate: !!fixedRate,
+    cancelled: false,
+    timer: null,
+    executionTime: Date.now() + delay,
+  };
+  peer.$timer = self;
+  peer.scheduledExecutionTime = entry.executionTime;
+  self.scheduled = self.scheduled || [];
+  self.scheduled.push(entry);
+  const run = () => {
+    entry.timer = null;
+    if (entry.cancelled || self.cancelled || peer.cancelled) return;
+    peer.scheduledExecutionTime = entry.executionTime;
+    try {
+      vm?.runRunnable ? vm.runRunnable(task) : undefined;
+    } catch (error) {
+      vm?.log?.('warn', 'Timer', `TimerTask 未捕获异常: ${error?.message || error}`);
+    }
+    if (!peer.cancelled && !self.cancelled && period > 0) {
+      entry.executionTime = fixedRate
+        ? entry.executionTime + period
+        : Date.now() + period;
+      const wait = Math.max(0, entry.executionTime - Date.now());
+      entry.timer = scheduleTimerCallback(run, wait);
+    } else {
+      const index = self.scheduled?.indexOf(entry) ?? -1;
+      if (index >= 0 && self.scheduled) {
+        // 单次任务执行完即从调度表移除，purge 不再统计。
+        self.scheduled.splice(index, 1);
+      }
+      peer.$timer = null;
+    }
+  };
+  entry.timer = scheduleTimerCallback(run, delay);
+}
+
+/** Node CLI 下让线程池定时器不阻塞进程退出；浏览器里 setTimeout 返回数字，无 unref。 */
+function scheduleTimerCallback(callback, delay) {
+  const handle = setTimeout(callback, delay);
+  handle?.unref?.();
+  return handle;
+}
+
+JAVA_CORE_CLASSES['Ljava/util/TimerTask;'] = nativeDef('Ljava/util/TimerTask;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () {
+    this.cancelled = false;
+    this.$timer = null;
+    this.scheduledExecutionTime = 0;
+  }, { cancelled: false, $timer: null, scheduledExecutionTime: 0 }),
+  methods: {
+    'run()V': () => undefined,
+    'cancel()Z': (self) => {
+      const first = !self.cancelled;
+      self.cancelled = true;
+      if (self.$timer?.scheduled) {
+        const entry = self.$timer.scheduled.find((item) => item.peer === self);
+        if (entry && !entry.cancelled) {
+          entry.cancelled = true;
+          if (entry.timer) clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+      }
+      return first ? 1 : 0;
+    },
+    'scheduledExecutionTime()J': (self) => BigInt(self.scheduledExecutionTime || 0),
+  },
+});
+
+JAVA_CORE_CLASSES['Ljava/util/Timer;'] = nativeDef('Ljava/util/Timer;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () {
+    this.cancelled = false;
+    this.scheduled = [];
+  }, { cancelled: false, scheduled: [] }),
+  methods: {
+    '<init>()V': (self) => { self.cancelled = false; self.scheduled = []; },
+    '<init>(Z)V': (self) => { self.cancelled = false; self.scheduled = []; },
+    '<init>(Ljava/lang/String;)V': (self, [name]) => { self.name = jsString(name) || ''; self.cancelled = false; self.scheduled = []; },
+    '<init>(Ljava/lang/String;Z)V': (self, [name]) => { self.name = jsString(name) || ''; self.cancelled = false; self.scheduled = []; },
+    'schedule(Ljava/util/TimerTask;J)V': (self, [task, delay], vm) => {
+      scheduleTimerTask(self, task, delay, 0, false, vm);
+    },
+    'schedule(Ljava/util/TimerTask;JJ)V': (self, [task, delay, period], vm) => {
+      scheduleTimerTask(self, task, delay, period, false, vm);
+    },
+    'schedule(Ljava/util/TimerTask;Ljava/util/Date;)V': (self, [task, date], vm) => {
+      const target = Number(date?.$peer?.time ?? date?.time ?? Date.now());
+      scheduleTimerTask(self, task, target - Date.now(), 0, false, vm);
+    },
+    'schedule(Ljava/util/TimerTask;Ljava/util/Date;J)V': (self, [task, date, period], vm) => {
+      const target = Number(date?.$peer?.time ?? date?.time ?? Date.now());
+      scheduleTimerTask(self, task, target - Date.now(), period, false, vm);
+    },
+    'scheduleAtFixedRate(Ljava/util/TimerTask;JJ)V': (self, [task, delay, period], vm) => {
+      scheduleTimerTask(self, task, delay, period, true, vm);
+    },
+    'scheduleAtFixedRate(Ljava/util/TimerTask;Ljava/util/Date;J)V': (self, [task, date, period], vm) => {
+      const target = Number(date?.$peer?.time ?? date?.time ?? Date.now());
+      scheduleTimerTask(self, task, target - Date.now(), period, true, vm);
+    },
+    'cancel()V': (self) => {
+      self.cancelled = true;
+      for (const entry of self.scheduled || []) {
+        entry.cancelled = true;
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+    },
+    'purge()I': (self) => {
+      const kept = [];
+      let purged = 0;
+      for (const entry of self.scheduled || []) {
+        if (entry.cancelled || entry.peer?.cancelled) {
+          purged += 1;
+          if (entry.timer) clearTimeout(entry.timer);
+          entry.timer = null;
+          if (entry.peer) entry.peer.$timer = null;
+        } else {
+          kept.push(entry);
+        }
+      }
+      self.scheduled = kept;
+      return purged;
+    },
+  },
+});
+
+/** SimpleDateFormat 的 Locale → BCP-47 标签。 */
+function dateFormatLocaleTag(locale) {
+  const peer = locale?.$peer ?? locale;
+  if (!peer) return 'en-US';
+  const language = peer.language || 'en';
+  return peer.country ? `${language}-${peer.country}` : language;
+}
+
+function intlDatePart(date, localeTag, options, type) {
+  try {
+    const parts = new Intl.DateTimeFormat(localeTag, options).formatToParts(date);
+    return parts.find((part) => part.type === type)?.value ?? '';
+  } catch (_error) {
+    return '';
+  }
+}
+
+/** 按 Java SimpleDateFormat 的 pattern 语义格式化本地时间。 */
+function javaDateFormatText(pattern, date, locale) {
+  const text = String(pattern ?? '');
+  const localeTag = dateFormatLocaleTag(locale);
+  const pad = (value, width) => String(value).padStart(width, '0');
+  const hours24 = date.getHours();
+  const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+  const dayOfYear = Math.floor(
+    (Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) - Date.UTC(date.getFullYear(), 0, 1)) / 86400000,
+  ) + 1;
+  const offsetMinutes = -date.getTimezoneOffset();
+  const offsetSign = offsetMinutes < 0 ? '-' : '+';
+  const absOffset = Math.abs(offsetMinutes);
+  const offsetHours = pad(Math.floor(absOffset / 60), 2);
+  const offsetMins = pad(absOffset % 60, 2);
+  const dayOfWeek = ((date.getDay() + 6) % 7) + 1;
+  const weekOfYear = Math.ceil((dayOfYear + new Date(date.getFullYear(), 0, 1).getDay()) / 7);
+  const weekOfMonth = Math.ceil((date.getDate() + new Date(date.getFullYear(), date.getMonth(), 1).getDay()) / 7);
+  let out = '';
+  for (let i = 0; i < text.length;) {
+    const ch = text[i];
+    if (ch === "'") {
+      if (text[i + 1] === "'") {
+        out += "'";
+        i += 2;
+        continue;
+      }
+      let j = i + 1;
+      while (j < text.length && text[j] !== "'") out += text[j++];
+      i = j + 1;
+      continue;
+    }
+    if (!/[A-Za-z]/.test(ch)) {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    let run = 1;
+    while (text[i + run] === ch) run += 1;
+    switch (ch) {
+      case 'G':
+        out += run >= 4 ? (date.getFullYear() > 0 ? 'Anno Domini' : 'Before Christ') : (date.getFullYear() > 0 ? 'AD' : 'BC');
+        break;
+      case 'y': {
+        const year = date.getFullYear();
+        out += run === 2 ? pad(((year % 100) + 100) % 100, 2) : (run === 1 ? String(year) : pad(year, run));
+        break;
+      }
+      case 'M':
+      case 'L':
+        out += run >= 4
+          ? intlDatePart(date, localeTag, { month: 'long' }, 'month')
+          : (run === 3
+            ? intlDatePart(date, localeTag, { month: 'short' }, 'month')
+            : pad(date.getMonth() + 1, run));
+        break;
+      case 'd':
+        out += pad(date.getDate(), run);
+        break;
+      case 'D':
+        out += pad(dayOfYear, run >= 3 ? run : 3);
+        break;
+      case 'E':
+        out += intlDatePart(date, localeTag, { weekday: run >= 4 ? 'long' : 'short' }, 'weekday');
+        break;
+      case 'u':
+        out += pad(dayOfWeek, run);
+        break;
+      case 'a': {
+        const period = intlDatePart(date, localeTag, { hour: 'numeric', hour12: true }, 'dayPeriod');
+        out += period || (hours24 < 12 ? 'AM' : 'PM');
+        break;
+      }
+      case 'H':
+        out += pad(hours24, run);
+        break;
+      case 'k':
+        out += pad(hours24 === 0 ? 24 : hours24, run);
+        break;
+      case 'K':
+        out += pad(hours24 % 12, run);
+        break;
+      case 'h':
+        out += pad(hours12, run);
+        break;
+      case 'm':
+        out += pad(date.getMinutes(), run);
+        break;
+      case 's':
+        out += pad(date.getSeconds(), run);
+        break;
+      case 'S':
+        out += pad(date.getMilliseconds(), run >= 3 ? run : 3);
+        break;
+      case 'Q':
+        out += pad(Math.floor(date.getMonth() / 3) + 1, run);
+        break;
+      case 'w':
+        out += pad(weekOfYear, run);
+        break;
+      case 'W':
+        out += pad(weekOfMonth, run);
+        break;
+      case 'z': {
+        const zone = intlDatePart(date, localeTag, { timeZoneName: 'short' }, 'timeZoneName');
+        out += zone || `GMT${offsetSign}${offsetHours}:${offsetMins}`;
+        break;
+      }
+      case 'Z':
+        out += `${offsetSign}${offsetHours}${offsetMins}`;
+        break;
+      case 'X':
+        if (absOffset === 0) out += 'Z';
+        else if (run === 3) out += `${offsetSign}${offsetHours}:${offsetMins}`;
+        else out += `${offsetSign}${offsetHours}${run >= 4 ? offsetMins : ''}`;
+        break;
+      default:
+        out += text.slice(i, i + run);
+        break;
+    }
+    i += run;
+  }
+  return out;
+}
+
+JAVA_CORE_CLASSES['Ljava/text/SimpleDateFormat;'] = nativeDef('Ljava/text/SimpleDateFormat;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () {
+    this.pattern = 'yyyy-MM-dd HH:mm:ss';
+    this.locale = null;
+  }, { pattern: 'yyyy-MM-dd HH:mm:ss', locale: null }),
+  methods: {
+    '<init>()V': (self) => { self.pattern = 'yyyy-MM-dd HH:mm:ss'; self.locale = null; },
+    '<init>(Ljava/lang/String;)V': (self, [pattern]) => { self.pattern = jsString(pattern); self.locale = null; },
+    '<init>(Ljava/lang/String;Ljava/util/Locale;)V': (self, [pattern, locale]) => {
+      self.pattern = jsString(pattern);
+      self.locale = locale ?? null;
+    },
+    'format(Ljava/util/Date;)Ljava/lang/String;': (self, [value]) => {
+      const time = Number(value?.$peer?.time ?? value?.time ?? Date.now());
+      return javaDateFormatText(self.pattern, new Date(time), self.locale);
+    },
+    'format(Ljava/lang/Object;)Ljava/lang/String;': (self, [value]) => {
+      const time = Number(value?.$peer?.time ?? value?.time ?? Date.now());
+      return javaDateFormatText(self.pattern, new Date(time), self.locale);
+    },
+    'format(J)Ljava/lang/String;': (self, [value]) => javaDateFormatText(self.pattern, new Date(Number(value)), self.locale),
+    'applyPattern(Ljava/lang/String;)V': (self, [pattern]) => { self.pattern = jsString(pattern); },
+    'toPattern()Ljava/lang/String;': (self) => self.pattern || '',
+    'setLenient(Z)V': (self, [lenient]) => { self.lenient = !!lenient; },
+    'isLenient()Z': (self) => (self.lenient === false ? 0 : 1),
+    'setTimeZone(Ljava/util/TimeZone;)V': (self, [zone]) => { self.timeZone = zone ?? null; },
+    'getTimeZone()Ljava/util/TimeZone;': (self, _args, vm) => self.timeZone ?? vm.instantiate('Ljava/util/TimeZone;', []),
+  },
 });
 
 // ---- java.io.PrintStream 真实字节输出 ----

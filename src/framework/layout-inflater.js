@@ -473,7 +473,13 @@ export class LayoutInflater {
   }
 
   createView(node) {
-    const tag = node.name;
+    // AOSP 支持 <view class="fully.qualified.Name"/> 写法（SearchView 内部布局就依赖它）。
+    let tag = node.name;
+    if (tag === 'view' || tag === 'View') {
+      const classAttr = (node.attrs || []).find((attr) => attr.name === 'class');
+      const className = classAttr ? resolvedString(classAttr, this.resources) : '';
+      if (className) tag = className;
+    }
     const fullName = tag.includes('.') ? tag : `android.widget.${tag}`;
     if (fullName === 'android.view.ViewStub' || fullName === 'android.widget.ViewStub') {
       const stub = new ViewStub(this.context);

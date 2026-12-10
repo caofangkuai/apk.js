@@ -11,7 +11,8 @@ import { JAVA_CORE_CLASSES, VIRTUAL_FS } from '../src/framework/java-core.js';
 import { NativeClassDef } from '../src/runtime/class-registry.js';
 import { View } from '../src/framework/view.js';
 import { LinearLayout, RadioGroup } from '../src/framework/layouts.js';
-import { RadioButton } from '../src/framework/widgets.js';
+import { RadioButton, TextView } from '../src/framework/widgets.js';
+import { LayoutInflater } from '../src/framework/layout-inflater.js';
 import { MessageQueue } from '../src/framework/os.js';
 import { floatBitsToNumber, numberToFloatBits } from '../src/runtime/values.js';
 import { ANDROID_FRAMEWORK_COLORS } from '../src/framework/framework-colors.js';
@@ -8715,6 +8716,213 @@ assert.equal(cfg.locales, null);
   assert.equal(cursorPeer.rows.length, 1);
   assert.equal(cursorPeer.rows[0][1], '{"a":{"type":"Idle"}}');
   }
+}
+
+/* 第九十九轮：Timer / SimpleDateFormat / 网络 / 编解码等宿主真实语义 */
+{
+  const SDF = 'Ljava/text/SimpleDateFormat;';
+  const sdfPeer = {};
+  call(SDF, '<init>(Ljava/lang/String;Ljava/util/Locale;)V', sdfPeer, ['yyyy-MM-dd HH:mm:ss', null]);
+  const date = new Date(2024, 0, 2, 3, 4, 5, 6);
+  const pad = (value) => String(value).padStart(2, '0');
+  const expected = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  const dateArg = { $peer: { time: date.getTime() } };
+  assert.equal(call(SDF, 'format(Ljava/util/Date;)Ljava/lang/String;', sdfPeer, [dateArg]), expected);
+  call(SDF, 'applyPattern(Ljava/lang/String;)V', sdfPeer, ['yyyy年M月d日']);
+  assert.equal(call(SDF, 'toPattern()Ljava/lang/String;', sdfPeer), 'yyyy年M月d日');
+  assert.equal(call(SDF, 'format(Ljava/util/Date;)Ljava/lang/String;', sdfPeer, [dateArg]),
+    `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`);
+  const enPeer = {};
+  call(SDF, '<init>(Ljava/lang/String;Ljava/util/Locale;)V', enPeer,
+    ['MMMM d, yyyy', { $peer: { language: 'en', country: 'US', text: 'en_US' } }]);
+  assert.equal(call(SDF, 'format(Ljava/util/Date;)Ljava/lang/String;', enPeer, [dateArg]), 'January 2, 2024');
+
+  // Timer：单次、周期、cancel 与 purge 都作用在真实调度表上。
+  vm.registry.registerNative(new NativeClassDef('Ltest/TimerTick;', {
+    super: 'Ljava/util/TimerTask;',
+    methods: {
+      'run()V': (self) => { self.runs = (self.runs || 0) + 1; },
+    },
+  }));
+  const TIMER = 'Ljava/util/Timer;';
+  const TASK = 'Ljava/util/TimerTask;';
+  const timer = {};
+  call(TIMER, '<init>()V', timer, []);
+  const once = vm.allocateRawObject('Ltest/TimerTick;');
+  call(TIMER, 'schedule(Ljava/util/TimerTask;J)V', timer, [once, 5n]);
+  assert.equal(timer.scheduled.length, 1);
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  await wait(40);
+  assert.equal(vm.registry.getPeer(once).runs, 1);
+  assert.equal(timer.scheduled.length, 0);
+
+  const repeating = vm.allocateRawObject('Ltest/TimerTick;');
+  call(TIMER, 'schedule(Ljava/util/TimerTask;JJ)V', timer, [repeating, 5n, 15n]);
+  await wait(65);
+  const repeatPeer = vm.registry.getPeer(repeating);
+  assert.ok(repeatPeer.runs >= 2);
+  call(TIMER, 'cancel()V', timer, []);
+  const runsAfterCancel = repeatPeer.runs;
+  await wait(40);
+  assert.equal(repeatPeer.runs, runsAfterCancel);
+
+  const timer2 = {};
+  call(TIMER, '<init>()V', timer2, []);
+  const pending = vm.allocateRawObject('Ltest/TimerTick;');
+  call(TIMER, 'schedule(Ljava/util/TimerTask;J)V', timer2, [pending, 60000n]);
+  assert.equal(call(TASK, 'cancel()Z', vm.registry.getPeer(pending), []), 1);
+  assert.equal(call(TIMER, 'purge()I', timer2, []), 1);
+  assert.equal(timer2.scheduled.length, 0);
+  call(TIMER, 'cancel()V', timer2, []);
+
+  // InputStreamReader：字节流按字符集解码后参与 Reader 游标。
+  const READER = 'Ljava/io/InputStreamReader;';
+  const isrPeer = {};
+  const stream = { $peer: { $streamData: new Uint8Array([0xe4, 0xbd, 0xa0, 0xe5, 0xa5, 0xbd]), $streamCursor: 0 } };
+  call(READER, '<init>(Ljava/io/InputStream;)V', isrPeer, [stream]);
+  assert.equal(call(READER, 'read()I', isrPeer), 0x4f60);
+  const charBuffer = vm.newArray('[C', 2, []);
+  assert.equal(call(READER, 'read([C)I', isrPeer, [charBuffer]), 1);
+  assert.equal(charBuffer.$data[0], 0x597d);
+  assert.equal(call(READER, 'read()I', isrPeer), -1);
+  assert.equal(stream.$peer.$streamCursor, 6);
+  const latinPeer = {};
+  call(READER, '<init>(Ljava/io/InputStream;Ljava/lang/String;)V', latinPeer,
+    [{ $peer: { $streamData: new Uint8Array([0xe9]), $streamCursor: 0 } }, 'ISO-8859-1']);
+  assert.equal(call(READER, 'read()I', latinPeer), 0xe9);
+
+  // Animation：时长、填充与启动状态都持久化在实例上。
+  const ANIM = 'Landroid/view/animation/Animation;';
+  const anim = { duration: 0 };
+  call(ANIM, 'setDuration(J)V', anim, [300n]);
+  assert.equal(call(ANIM, 'getDuration()J', anim), 300n);
+  call(ANIM, 'setFillAfter(Z)V', anim, [1]);
+  assert.equal(call(ANIM, 'getFillAfter()Z', anim), 1);
+  call(ANIM, 'start()V', anim, []);
+  assert.equal(call(ANIM, 'hasStarted()Z', anim), 1);
+  call(ANIM, 'reset()V', anim, []);
+  assert.equal(call(ANIM, 'hasStarted()Z', anim), 0);
+
+  const VC = 'Landroid/view/ViewConfiguration;';
+  assert.equal(stat(VC, 'getTapTimeout()I'), 100);
+  assert.equal(stat(VC, 'getLongPressTimeout()I'), 500);
+  assert.equal(stat('Landroid/media/MediaCodecList;', 'getCodecCount()I'), 4);
+
+  // WifiManager / WifiInfo：虚拟网卡状态与 RSSI 换算。
+  const WIFI = 'Landroid/net/wifi/WifiManager;';
+  const WIFI_INFO = 'Landroid/net/wifi/WifiInfo;';
+  const wifi = { vm };
+  assert.equal(call(WIFI, 'isWifiEnabled()Z', wifi), 1);
+  const info = call(WIFI, 'getConnectionInfo()Landroid/net/wifi/WifiInfo;', wifi);
+  assert.equal(call(WIFI_INFO, 'getSSID()Ljava/lang/String;', info.$peer), '"apk.js"');
+  const expectedIp = ((192 & 0xff) | (168 << 8) | (1 << 16) | (100 << 24)) >>> 0;
+  assert.equal(call(WIFI_INFO, 'getIpAddress()I', info.$peer), expectedIp);
+  assert.equal(call(WIFI_INFO, 'getWifiStandard()I', info.$peer), 6);
+  assert.equal(stat(WIFI, 'calculateSignalLevel(II)I', [-50, 4]), 2);
+  assert.equal(stat(WIFI, 'calculateSignalLevel(II)I', [-30, 4]), 4);
+  assert.equal(stat(WIFI, 'calculateSignalLevel(II)I', [-100, 4]), 0);
+  assert.equal(call(WIFI, 'setWifiEnabled(Z)Z', wifi, [0]), 1);
+  assert.equal(call(WIFI, 'isWifiEnabled()Z', wifi), 0);
+  const offline = call(WIFI, 'getConnectionInfo()Landroid/net/wifi/WifiInfo;', wifi);
+  assert.equal(call(WIFI_INFO, 'getNetworkId()I', offline.$peer), -1);
+  call(WIFI, 'setWifiEnabled(Z)Z', wifi, [1]);
+  assert.equal(call(WIFI, 'isWifiEnabled()Z', wifi), 1);
+
+  // ByteOrder / Base64：字节序与编解码是真实计算。
+  const BO = 'Ljava/nio/ByteOrder;';
+  const nativeOrder = stat(BO, 'nativeOrder()Ljava/nio/ByteOrder;');
+  const expectedOrder = (() => {
+    const buffer = new ArrayBuffer(2);
+    new DataView(buffer).setInt16(0, 0x0102, true);
+    return new Int16Array(buffer)[0] === 0x0102 ? 'LITTLE_ENDIAN' : 'BIG_ENDIAN';
+  })();
+  assert.equal(call(BO, 'toString()Ljava/lang/String;', nativeOrder.$peer), expectedOrder);
+  const BASE64 = 'Landroid/util/Base64;';
+  assert.equal(stat(BASE64, 'encodeToString([BI)Ljava/lang/String;', [vm.newArray('[B', 3, [1, 2, 3]), 2]), 'AQID');
+  const decoded = stat(BASE64, 'decode(Ljava/lang/String;I)[B', ['AQID', 0]);
+  assert.deepEqual(decoded.$data, [1, 2, 3]);
+  const urlSafe = stat(BASE64, 'encodeToString([BI)Ljava/lang/String;',
+    [vm.newArray('[B', 3, [0xfb, 0xff, 0xbf]), 10]);
+  assert.deepEqual(stat(BASE64, 'decode(Ljava/lang/String;I)[B', [urlSafe, 8]).$data, [0xfb, 0xff, 0xbf]);
+
+  // NetworkInterface：wlan0 / lo 与 MAC、IP 都来自同一份虚拟网卡状态。
+  const NI = 'Ljava/net/NetworkInterface;';
+  const enumeration = stat(NI, 'getNetworkInterfaces()Ljava/util/Enumeration;');
+  const first = call('Ljava/util/Enumeration;', 'nextElement()Ljava/lang/Object;', enumeration.$peer);
+  assert.equal(call(NI, 'getName()Ljava/lang/String;', first.$peer), 'wlan0');
+  assert.equal(call(NI, 'getMTU()I', first.$peer), 1500);
+  const mac = call(NI, 'getHardwareAddress()[B', first.$peer);
+  assert.deepEqual(mac.$data, [0x02, 0, 0, 0, 0, 1]);
+  const addresses = call(NI, 'getInetAddresses()Ljava/util/Enumeration;', first.$peer);
+  const inet = call('Ljava/util/Enumeration;', 'nextElement()Ljava/lang/Object;', addresses.$peer);
+  assert.equal(call('Ljava/net/InetAddress;', 'getHostAddress()Ljava/lang/String;', inet.$peer), '192.168.1.100');
+  assert.equal(call(NI, 'isUp()Z', first.$peer), 1);
+  const second = call('Ljava/util/Enumeration;', 'nextElement()Ljava/lang/Object;', enumeration.$peer);
+  assert.equal(call(NI, 'getName()Ljava/lang/String;', second.$peer), 'lo');
+  assert.equal(call(NI, 'isLoopback()Z', second.$peer), 1);
+
+  // BigInteger：valueOf/toByteArray 走二进制补码。
+  const BIG = 'Ljava/math/BigInteger;';
+  const big = stat(BIG, 'valueOf(J)Ljava/math/BigInteger;', [123456789012345n]);
+  assert.equal(call(BIG, 'toString()Ljava/lang/String;', big.$peer), '123456789012345');
+  const roundTrip = {};
+  call(BIG, '<init>([B)V', roundTrip, [call(BIG, 'toByteArray()[B', big.$peer)]);
+  assert.equal(roundTrip.value, 123456789012345n);
+  assert.deepEqual(call(BIG, 'toByteArray()[B', stat(BIG, 'valueOf(J)Ljava/math/BigInteger;', [128n]).$peer).$data,
+    [0, 128]);
+  assert.deepEqual(call(BIG, 'toByteArray()[B', stat(BIG, 'valueOf(J)Ljava/math/BigInteger;', [-128n]).$peer).$data,
+    [128]);
+  const sum = call(BIG, 'add(Ljava/math/BigInteger;)Ljava/math/BigInteger;', big.$peer,
+    [stat(BIG, 'valueOf(J)Ljava/math/BigInteger;', [1n])]);
+  assert.equal(call(BIG, 'toString()Ljava/lang/String;', sum.$peer), '123456789012346');
+
+  // SpannableStringBuilder / ImageSpan：文本与 span 区间是真实状态。
+  const SSB = 'Landroid/text/SpannableStringBuilder;';
+  const builder = {};
+  call(SSB, '<init>(Ljava/lang/CharSequence;)V', builder, ['hello']);
+  call(SSB, 'append(Ljava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;', builder, [' world']);
+  assert.equal(call(SSB, 'toString()Ljava/lang/String;', builder), 'hello world');
+  assert.equal(call(SSB, 'length()I', builder), 11);
+  const span = { $nativeClass: 'Landroid/text/style/StyleSpan;' };
+  call(SSB, 'setSpan(Ljava/lang/Object;III)V', builder, [span, 0, 5, 33]);
+  assert.equal(call(SSB, 'getSpanStart(Ljava/lang/Object;)I', builder, [span]), 0);
+  assert.equal(call(SSB, 'getSpanEnd(Ljava/lang/Object;)I', builder, [span]), 5);
+  assert.equal(call(SSB, 'getSpans(IILjava/lang/Class;)[Ljava/lang/Object;', builder, [0, 5, null]).$data.length, 1);
+  call(SSB, 'replace(IILjava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;', builder, [6, 11, 'there']);
+  assert.equal(call(SSB, 'toString()Ljava/lang/String;', builder), 'hello there');
+  const imageSpan = {};
+  const drawable = { $nativeClass: 'Landroid/graphics/drawable/ColorDrawable;' };
+  call('Landroid/text/style/ImageSpan;', '<init>(Landroid/graphics/drawable/Drawable;)V', imageSpan, [drawable]);
+  assert.equal(call('Landroid/text/style/ImageSpan;', 'getDrawable()Landroid/graphics/drawable/Drawable;', imageSpan), drawable);
+
+  // <view class="..."> 必须按 class 属性实例化，而不是当成 android.widget.view。
+  const inflater = new LayoutInflater({ vm, getResources: () => ({}) });
+  const inflated = inflater.createView({
+    name: 'view',
+    attrs: [{ name: 'class', value: 'android.widget.TextView', rawValue: 'android.widget.TextView' }],
+  });
+  assert.ok(inflated instanceof TextView);
+
+  // Settings 的静态读取 API 与写入存储共享同一份状态。
+  const SECURE = 'Landroid/provider/Settings$Secure;';
+  call(SECURE, 'putString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z', {},
+    [null, 'round99_key', 'round99_value']);
+  assert.equal(stat(SECURE, 'getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;',
+    [null, 'round99_key']), 'round99_value');
+  assert.equal(stat(SECURE, 'getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I',
+    [null, 'round99_missing', 42]), 42);
+
+  // MediaDrm：支持的方案可以查询能力，未知方案返回 false。
+  const DRM = 'Landroid/media/MediaDrm;';
+  const widevine = { $peer: { text: 'edef8ba9-79d6-4ace-a3c8-27dcd51d21ed' } };
+  assert.equal(stat(DRM, 'isCryptoSchemeSupported(Ljava/util/UUID;)Z', [widevine]), 1);
+  assert.equal(stat(DRM, 'isCryptoSchemeSupported(Ljava/util/UUID;)Z',
+    [{ $peer: { text: '00000000-0000-0000-0000-000000000000' } }]), 0);
+  const drmPeer = {};
+  call(DRM, '<init>(Ljava/util/UUID;)V', drmPeer, [widevine]);
+  assert.equal(call(DRM, 'getPropertyString(Ljava/lang/String;)Ljava/lang/String;', drmPeer, ['vendor']), 'Google');
+  assert.equal(call(DRM, 'getPropertyByteArray(Ljava/lang/String;)[B', drmPeer, ['deviceUniqueId']).$data.length > 0, true);
 }
 
 console.log('framework state OK');

@@ -203,11 +203,34 @@ export function systemFeatureNames() {
 /** 把 Throwable 展开成 message + stack 文本（对应 Log.getStackTraceString）。 */
 function logThrowableText(throwable) {
   if (!throwable) return '';
-  const peer = throwable.$peer ?? throwable;
-  const message = jsString(peer.message ?? peer.$message ?? '') ?? '';
-  const stack = peer.stack ?? peer.$stack ?? '';
-  if (stack) return `${message}\n${stack}`;
-  return message || String(throwable);
+  const lines = [];
+  const seen = new Set();
+  let current = throwable;
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const peer = current.$peer ?? current;
+    const type = peer.$nativeClass || current.$nativeClass || '';
+    const message = current.$exceptionMessage ?? peer.$exceptionMessage
+      ?? peer.message ?? peer.$message ?? '';
+    const text = [type, message].filter(Boolean).join(': ');
+    if (text) lines.push(text);
+    const stack = peer.stack ?? peer.$stack;
+    if (stack) lines.push(stack);
+    let cause = peer.cause ?? peer.$cause ?? current.cause ?? current.$cause ?? null;
+    const fields = current.$fields ?? peer.$fields;
+    if (!cause && fields?.get) {
+      cause = fields.get('Ljava/lang/Throwable;->cause:Ljava/lang/Throwable;') ?? null;
+    }
+    current = cause;
+  }
+  return lines.length ? lines.join('\n') : String(throwable);
+}
+
+/** 三参数 Log 调用要把 Throwable 的 message/stack 一起写进日志。 */
+function logMessageWithThrowable(message, throwable) {
+  const text = jsString(message);
+  const detail = logThrowableText(throwable);
+  return detail ? `${text}\n${detail}` : text;
 }
 
 /** 按 AOSP 优先级写日志并返回写入字节数 0。 */
@@ -10465,6 +10488,10 @@ function osStructObject(vm, descriptor, fields) {
       },
       staticMethods: {
         '<init>()V': () => undefined,
+        // AOSP 把 tap/longPress 超时声明在静态侧，调用方常直接走静态方法。
+        'getTapTimeout()I': () => 100,
+        'getLongPressTimeout()I': () => 500,
+        'getDoubleTapTimeout()I': () => 300,
         'getDoubleTapMinTime()I': () => 40,
         'getHoverTapTimeout()I': () => 150,
         'getHoverTapSlop()I': () => 20,
@@ -25434,24 +25461,24 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           vm.log('error', jsString(tag), jsString(message));
           return 0;
         },
-        'e(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message], vm) => {
-          vm.log('error', jsString(tag), jsString(message));
+        'e(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message, throwable], vm) => {
+          vm.log('error', jsString(tag), logMessageWithThrowable(message, throwable));
           return 0;
         },
-        'w(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message], vm) => {
-          vm.log('warn', jsString(tag), jsString(message));
+        'w(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message, throwable], vm) => {
+          vm.log('warn', jsString(tag), logMessageWithThrowable(message, throwable));
           return 0;
         },
-        'i(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message], vm) => {
-          vm.log('info', jsString(tag), jsString(message));
+        'i(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message, throwable], vm) => {
+          vm.log('info', jsString(tag), logMessageWithThrowable(message, throwable));
           return 0;
         },
-        'd(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message], vm) => {
-          vm.log('debug', jsString(tag), jsString(message));
+        'd(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message, throwable], vm) => {
+          vm.log('debug', jsString(tag), logMessageWithThrowable(message, throwable));
           return 0;
         },
-        'v(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message], vm) => {
-          vm.log('debug', jsString(tag), jsString(message));
+        'v(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, message, throwable], vm) => {
+          vm.log('debug', jsString(tag), logMessageWithThrowable(message, throwable));
           return 0;
         },
         'w(Ljava/lang/String;Ljava/lang/Throwable;)I': (_self, [tag, throwable], vm) => {
@@ -33668,9 +33695,510 @@ function resolveArrayItems(vm, resId) {
   defs.push(...settingsDefs());
   defs.push(...audioDefs());
   defs.push(...ringtoneDefs());
+  defs.push(
+    nativeDef('Landroid/view/animation/Animation;', {
+      super: 'Ljava/lang/Object;',
+      ctor: class AnimationPeer {
+        static $descriptor = 'Landroid/view/animation/Animation;';
+        constructor() {
+          this.duration = 0;
+          this.startOffset = 0;
+          this.fillBefore = true;
+          this.fillAfter = false;
+          this.repeatCount = 0;
+          this.repeatMode = 1;
+          this.started = false;
+          this.ended = false;
+          this.interpolator = null;
+          this.listener = null;
+        }
+      },
+      methods: {
+        '<init>()V': (self) => {
+          self.duration = 0;
+          self.startOffset = 0;
+          self.fillBefore = true;
+          self.fillAfter = false;
+          self.started = false;
+          self.ended = false;
+        },
+        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self) => {
+          self.duration = 0;
+          self.startOffset = 0;
+          self.fillBefore = true;
+          self.fillAfter = false;
+          self.started = false;
+          self.ended = false;
+        },
+        'setDuration(J)V': (self, [duration]) => { self.duration = Math.max(0, Number(duration) || 0); },
+        'getDuration()J': (self) => BigInt(self.duration || 0),
+        'setStartOffset(J)V': (self, [offset]) => { self.startOffset = Number(offset) || 0; },
+        'getStartOffset()J': (self) => BigInt(self.startOffset || 0),
+        'setFillAfter(Z)V': (self, [value]) => { self.fillAfter = !!value; },
+        'getFillAfter()Z': (self) => (self.fillAfter ? 1 : 0),
+        'setFillBefore(Z)V': (self, [value]) => { self.fillBefore = !!value; },
+        'getFillBefore()Z': (self) => (self.fillBefore !== false ? 1 : 0),
+        'setRepeatCount(I)V': (self, [count]) => { self.repeatCount = toInt(count); },
+        'getRepeatCount()I': (self) => self.repeatCount | 0,
+        'setRepeatMode(I)V': (self, [mode]) => { self.repeatMode = toInt(mode); },
+        'getRepeatMode()I': (self) => self.repeatMode | 0,
+        'setInterpolator(Landroid/view/animation/Interpolator;)V': (self, [interpolator]) => { self.interpolator = interpolator ?? null; },
+        'getInterpolator()Landroid/view/animation/Interpolator;': (self) => self.interpolator ?? null,
+        'setAnimationListener(Landroid/view/animation/Animation$AnimationListener;)V': (self, [listener]) => {
+          self.listener = listener ?? null;
+        },
+        'start()V': (self) => { self.started = true; self.ended = false; },
+        'startNow()V': (self) => { self.started = true; self.ended = false; },
+        'cancel()V': (self) => { self.started = false; },
+        'reset()V': (self) => { self.started = false; self.ended = false; },
+        'hasStarted()Z': (self) => (self.started ? 1 : 0),
+        'hasEnded()Z': (self) => (self.ended ? 1 : 0),
+        'isInitialized()Z': (self) => (self.started || self.ended ? 1 : 0),
+        'willChangeTransformationMatrix()Z': () => 1,
+        'willChangeBounds()Z': () => 1,
+        'setDetachWallpaper(Z)V': (self, [value]) => { self.detachWallpaper = !!value; },
+        'setZAdjustment(I)V': (self, [value]) => { self.zAdjustment = toInt(value); },
+        'setBackgroundColor(I)V': (self, [value]) => { self.backgroundColor = toInt(value) >>> 0; },
+      },
+    })
+  );
+
+  /** 虚拟无线网卡状态：是否联网取浏览器实时值，其余字段是稳定的设备预置值。 */
+  function wifiState(vm) {
+    if (!vm) return { enabled: false, info: null };
+    if (!vm.$wifiState) {
+      const online = typeof navigator !== 'undefined' && navigator.onLine !== undefined ? !!navigator.onLine : true;
+      vm.$wifiState = {
+        enabled: online,
+        info: {
+          ssid: '"apk.js"',
+          bssid: '02:00:00:00:00:01',
+          macAddress: '02:00:00:00:00:01',
+          ipAddress: ((192 & 0xff) | (168 << 8) | (1 << 16) | (100 << 24)) >>> 0,
+          linkSpeed: 866,
+          rssi: -47,
+          frequency: 5180,
+          networkId: 1,
+        },
+      };
+    }
+    return vm.$wifiState;
+  }
+
+  defs.push(
+    nativeDef('Landroid/net/wifi/WifiInfo;', {
+      super: 'Ljava/lang/Object;',
+      ctor: class WifiInfoPeer {
+        static $descriptor = 'Landroid/net/wifi/WifiInfo;';
+        constructor() {
+          this.ssid = '';
+          this.bssid = null;
+          this.macAddress = null;
+          this.ipAddress = 0;
+          this.linkSpeed = 0;
+          this.rssi = 0;
+          this.frequency = 0;
+          this.networkId = -1;
+        }
+      },
+      methods: {
+        'getSSID()Ljava/lang/String;': (self) => self.ssid ?? '',
+        'getBSSID()Ljava/lang/String;': (self) => self.bssid ?? null,
+        'getMacAddress()Ljava/lang/String;': (self) => self.macAddress ?? null,
+        'getIpAddress()I': (self) => toInt(self.ipAddress) | 0,
+        'getLinkSpeed()I': (self) => self.linkSpeed | 0,
+        'getRssi()I': (self) => self.rssi | 0,
+        'getFrequency()I': (self) => self.frequency | 0,
+        // WIFI_STANDARD_11AX = 6，与 5GHz/866Mbps 的虚拟网卡能力一致。
+        'getWifiStandard()I': (self) => (self.wifiStandard === undefined ? 6 : self.wifiStandard | 0),
+        'getNetworkId()I': (self) => (self.networkId === undefined ? -1 : self.networkId | 0),
+        'getHiddenSSID()Z': (self) => (self.hidden ? 1 : 0),
+        'getSupplicantState()Landroid/net/wifi/SupplicantState;': (self) => self.supplicantState ?? null,
+        'toString()Ljava/lang/String;': (self) =>
+          `SSID: ${self.ssid ?? ''}, BSSID: ${self.bssid ?? 'null'}, MAC: ${self.macAddress ?? 'null'}, `
+          + `Supplicant state: COMPLETED, RSSI: ${self.rssi | 0}, Link speed: ${self.linkSpeed | 0}Mbps, `
+          + `Frequency: ${self.frequency | 0}MHz, Net ID: ${self.networkId ?? -1}`,
+      },
+    }),
+    nativeDef('Landroid/net/wifi/WifiManager;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'isWifiEnabled()Z': (self) => (wifiState(self.vm).enabled ? 1 : 0),
+        'setWifiEnabled(Z)Z': (self, [enabled]) => {
+          const state = wifiState(self.vm);
+          const previous = state.enabled;
+          state.enabled = !!enabled;
+          return previous ? 1 : 0;
+        },
+        'getWifiState()I': (self) => (wifiState(self.vm).enabled ? 3 : 1),
+        'getConnectionInfo()Landroid/net/wifi/WifiInfo;': (self, _args, vm) => {
+          const state = wifiState(vm ?? self.vm);
+          const object = vm.allocateRawObject('Landroid/net/wifi/WifiInfo;');
+          object.$peer = state.enabled && state.info
+            ? { ...state.info }
+            : {
+              ssid: '<unknown ssid>', bssid: null, macAddress: null, ipAddress: 0,
+              linkSpeed: 0, rssi: -127, frequency: 0, networkId: -1,
+            };
+          return object;
+        },
+        'getScanResults()Ljava/util/List;': (self, _args, vm) => {
+          const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+          list.$peer = { items: [] };
+          return list;
+        },
+        'pingSupplicant()Z': (self) => (wifiState(self.vm).enabled ? 1 : 0),
+        'startScan()Z': (self) => (wifiState(self.vm).enabled ? 1 : 0),
+        'is5GHzBandSupported()Z': () => 1,
+        'is6GHzBandSupported()Z': () => 0,
+        'isWpa3SaeSupported()Z': () => 1,
+        'isWpa3SuiteBSupported()Z': () => 1,
+        'isEnhancedOpenSupported()Z': () => 1,
+        'isWapiSupported()Z': () => 0,
+      },
+      staticMethods: {
+        // AOSP 的 RSSI → 信号格换算：-100dBm 以下是 0 格，-30dBm 以上是满格。
+        'calculateSignalLevel(II)I': (_self, [rssi, levels]) => {
+          const value = toInt(rssi);
+          const total = Math.max(1, toInt(levels));
+          if (value <= -100) return 0;
+          if (value >= -30) return total;
+          return Math.floor(((value + 100) * total) / 70);
+        },
+        'calculateSignalLevel(I)I': (_self, [rssi]) => {
+          const value = toInt(rssi);
+          if (value <= -100) return 0;
+          if (value >= -30) return 4;
+          return Math.floor(((value + 100) * 4) / 70);
+        },
+      },
+    }),
+    nativeDef('Landroid/media/MediaDrm;', {
+      super: 'Ljava/lang/Object;',
+      ctor: class MediaDrmPeer {
+        static $descriptor = 'Landroid/media/MediaDrm;';
+        constructor() {
+          this.uuid = '';
+          this.released = false;
+        }
+      },
+      staticFields: new Map([
+        ['PROPERTY_VENDOR:Ljava/lang/String;', 'vendor'],
+        ['PROPERTY_VERSION:Ljava/lang/String;', 'version'],
+        ['PROPERTY_DESCRIPTION:Ljava/lang/String;', 'description'],
+        ['PROPERTY_ALGORITHMS:Ljava/lang/String;', 'algorithms'],
+        ['PROPERTY_DEVICE_UNIQUE_ID:Ljava/lang/String;', 'deviceUniqueId'],
+      ]),
+      methods: {
+        '<init>(Ljava/util/UUID;)V': (self, [uuid]) => {
+          const text = String(uuid?.$peer?.text ?? uuid?.text ?? uuid ?? '').toLowerCase();
+          if (!MEDIA_DRM_SCHEMES.has(text)) {
+            throw new Error(`Unsupported scheme: ${text}`);
+          }
+          self.uuid = text;
+          self.released = false;
+        },
+        'getPropertyString(Ljava/lang/String;)Ljava/lang/String;': (self, [name]) => {
+          const key = jsString(name);
+          const properties = {
+            vendor: 'Google',
+            version: '1.0',
+            description: 'Widevine CDM (apk.js virtual device)',
+            algorithms: 'AES/CBC/NoPadding,HmacSHA256',
+            deviceUniqueId: 'apkjs-virtual-device',
+          };
+          return properties[key] ?? '';
+        },
+        'getPropertyByteArray(Ljava/lang/String;)[B': (self, [name], vm) => {
+          const key = jsString(name);
+          const text = key === 'deviceUniqueId' ? 'apkjs-virtual-device' : '';
+          const bytes = Array.from(new TextEncoder().encode(text));
+          return vm.newArray('[B', bytes.length, bytes);
+        },
+        'release()V': (self) => { self.released = true; },
+        'close()V': (self) => { self.released = true; },
+      },
+      staticMethods: {
+        'getSecurityLevel(Ljava/util/UUID;)Ljava/lang/String;': (_self, [uuid]) => {
+          const text = String(uuid?.$peer?.text ?? uuid?.text ?? uuid ?? '').toLowerCase();
+          return MEDIA_DRM_SCHEMES.has(text) ? 'L3' : null;
+        },
+        'isCryptoSchemeSupported(Ljava/util/UUID;)Z': (_self, [uuid]) => {
+          const text = String(uuid?.$peer?.text ?? uuid?.text ?? uuid ?? '').toLowerCase();
+          return MEDIA_DRM_SCHEMES.has(text) ? 1 : 0;
+        },
+        'isCryptoSchemeSupported(Ljava/util/UUID;Ljava/lang/String;)Z': (_self, [uuid]) => {
+          const text = String(uuid?.$peer?.text ?? uuid?.text ?? uuid ?? '').toLowerCase();
+          return MEDIA_DRM_SCHEMES.has(text) ? 1 : 0;
+        },
+      },
+    })
+  );
+
+  const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  function base64EncodeBytes(bytes, flags) {
+    const urlSafe = (flags & 8) !== 0;
+    const noPadding = (flags & 1) !== 0;
+    const alphabet = urlSafe ? `${BASE64_ALPHABET.slice(0, 62)}-_` : BASE64_ALPHABET;
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 3) {
+      const b0 = bytes[i];
+      const b1 = bytes[i + 1];
+      const b2 = bytes[i + 2];
+      out += alphabet[b0 >> 2];
+      out += alphabet[((b0 & 3) << 4) | ((b1 ?? 0) >> 4)];
+      out += b1 === undefined ? (noPadding ? '' : '=') : alphabet[((b1 & 0x0f) << 2) | ((b2 ?? 0) >> 6)];
+      out += b2 === undefined ? (noPadding ? '' : '=') : alphabet[b2 & 0x3f];
+    }
+    if (flags & 2) return out;
+    const newline = flags & 4 ? '\r\n' : '\n';
+    const lines = [];
+    for (let i = 0; i < out.length; i += 76) lines.push(out.slice(i, i + 76));
+    return lines.join(newline);
+  }
+
+  function base64DecodeText(text, flags) {
+    const urlSafe = (flags & 8) !== 0;
+    const cleaned = String(text ?? '').replace(/\s+/g, '');
+    const normalized = urlSafe ? cleaned.replace(/-/g, '+').replace(/_/g, '/') : cleaned;
+    const output = [];
+    let buffer = 0;
+    let bits = 0;
+    for (const ch of normalized) {
+      if (ch === '=') break;
+      const index = BASE64_ALPHABET.indexOf(ch);
+      if (index < 0) continue;
+      buffer = (buffer << 6) | index;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        output.push((buffer >> bits) & 0xff);
+      }
+    }
+    return output;
+  }
+
+  function inetAddressObject(vm, host, loopback = false) {
+    const text = String(host ?? '127.0.0.1');
+    const object = vm.allocateRawObject('Ljava/net/InetAddress;');
+    object.$peer = {
+      vm,
+      host: text,
+      address: text,
+      hostAddress: text,
+      canonicalHostName: text,
+      loopback,
+    };
+    return object;
+  }
+
+  function networkInterfaceObject(vm, spec) {
+    const object = vm.allocateRawObject('Ljava/net/NetworkInterface;');
+    object.$peer = {
+      vm,
+      name: spec.name,
+      displayName: spec.displayName ?? spec.name,
+      addresses: (spec.addresses || []).map((address) => inetAddressObject(vm, address, spec.loopback)),
+      mac: spec.mac || [0, 0, 0, 0, 0, 0],
+      mtu: spec.mtu ?? 1500,
+      loopback: !!spec.loopback,
+    };
+    return object;
+  }
+
+  function networkEnumeration(vm, items) {
+    const object = vm.allocateRawObject('Ljava/util/Enumeration;');
+    object.$peer = { cursor: 0, items: [...items] };
+    return object;
+  }
+
+  function nativeByteOrderName() {
+    const buffer = new ArrayBuffer(2);
+    new DataView(buffer).setInt16(0, 0x0102, true);
+    return new Int16Array(buffer)[0] === 0x0102 ? 'LITTLE_ENDIAN' : 'BIG_ENDIAN';
+  }
+
+  function byteOrderObject(vm, name) {
+    const object = vm.allocateRawObject('Ljava/nio/ByteOrder;');
+    object.$peer = { vm, name };
+    return object;
+  }
+
+  defs.push(
+    nativeDef('Ljava/nio/ByteOrder;', {
+      super: 'Ljava/lang/Object;',
+      staticFields: new Map([
+        ['BIG_ENDIAN:Ljava/nio/ByteOrder;', { lazy: (vm) => byteOrderObject(vm, 'BIG_ENDIAN') }],
+        ['LITTLE_ENDIAN:Ljava/nio/ByteOrder;', { lazy: (vm) => byteOrderObject(vm, 'LITTLE_ENDIAN') }],
+      ]),
+      methods: {
+        'toString()Ljava/lang/String;': (self) => self.name || 'BIG_ENDIAN',
+      },
+      staticMethods: {
+        'nativeOrder()Ljava/nio/ByteOrder;': (_self, _args, vm) => byteOrderObject(vm, nativeByteOrderName()),
+      },
+    }),
+    nativeDef('Landroid/util/Base64;', {
+      super: 'Ljava/lang/Object;',
+      staticFields: new Map([
+        ['DEFAULT:I', 0],
+        ['NO_PADDING:I', 1],
+        ['NO_WRAP:I', 2],
+        ['CRLF:I', 4],
+        ['URL_SAFE:I', 8],
+      ]),
+      staticMethods: {
+        'encodeToString([BI)Ljava/lang/String;': (_self, [data, flags]) =>
+          base64EncodeBytes(bytesOfValue(data), toInt(flags)),
+        'encodeToString([B)Ljava/lang/String;': (_self, [data]) => base64EncodeBytes(bytesOfValue(data), 0),
+        'encode([BI)[B': (_self, [data, flags], vm) => {
+          const text = base64EncodeBytes(bytesOfValue(data), toInt(flags));
+          const bytes = Array.from(new TextEncoder().encode(text));
+          return vm.newArray('[B', bytes.length, bytes);
+        },
+        'encode([B)[B': (_self, [data], vm) => {
+          const bytes = Array.from(new TextEncoder().encode(base64EncodeBytes(bytesOfValue(data), 0)));
+          return vm.newArray('[B', bytes.length, bytes);
+        },
+        'decode(Ljava/lang/String;I)[B': (_self, [text, flags], vm) => {
+          const bytes = base64DecodeText(jsString(text), toInt(flags));
+          return vm.newArray('[B', bytes.length, bytes);
+        },
+        'decode(Ljava/lang/String;)[B': (_self, [text], vm) => {
+          const bytes = base64DecodeText(jsString(text), 0);
+          return vm.newArray('[B', bytes.length, bytes);
+        },
+      },
+    }),
+    nativeDef('Ljava/net/InetAddress;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'getHostAddress()Ljava/lang/String;': (self) => self.hostAddress ?? self.address ?? '',
+        'getHostName()Ljava/lang/String;': (self) => self.host ?? self.hostAddress ?? '',
+        'getCanonicalHostName()Ljava/lang/String;': (self) => self.canonicalHostName ?? self.hostAddress ?? '',
+        'isLoopbackAddress()Z': (self) => (self.loopback ? 1 : 0),
+        'isAnyLocalAddress()Z': (self) => (self.hostAddress === '0.0.0.0' ? 1 : 0),
+        'isLinkLocalAddress()Z': () => 0,
+        'isSiteLocalAddress()Z': (self) => {
+          const text = String(self.hostAddress ?? '');
+          return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(text) ? 1 : 0;
+        },
+        'isMulticastAddress()Z': (self) => (String(self.hostAddress ?? '').startsWith('2') ? 1 : 0),
+        'getAddress()[B': (self, _args, vm) => {
+          const parts = String(self.hostAddress ?? self.address ?? '0.0.0.0').split('.').map((part) => toInt(part) & 0xff);
+          return vm.newArray('[B', 4, parts.slice(0, 4));
+        },
+        'toString()Ljava/lang/String;': (self) =>
+          `${self.host ?? self.hostAddress ?? ''}/${self.hostAddress ?? self.address ?? ''}`,
+        'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+          const peer = other?.$peer ?? other;
+          return peer?.hostAddress === (self.hostAddress ?? self.address) ? 1 : 0;
+        },
+        'hashCode()I': (self) => {
+          const text = String(self.hostAddress ?? self.address ?? '');
+          let hash = 0;
+          for (let i = 0; i < text.length; i += 1) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0;
+          return hash;
+        },
+      },
+      staticMethods: {
+        'getByName(Ljava/lang/String;)Ljava/net/InetAddress;': (_self, [host], vm) => {
+          const text = jsString(host);
+          if (text === 'localhost') return inetAddressObject(vm, '127.0.0.1', true);
+          return inetAddressObject(vm, text || '127.0.0.1', text === '127.0.0.1');
+        },
+        'getAllByName(Ljava/lang/String;)[Ljava/net/InetAddress;': (_self, [host], vm) => {
+          const text = jsString(host);
+          const address = text === 'localhost' ? '127.0.0.1' : (text || '127.0.0.1');
+          return vm.newArray('[Ljava/net/InetAddress;', 1, [inetAddressObject(vm, address, text === 'localhost')]);
+        },
+        'getLocalHost()Ljava/net/InetAddress;': (_self, _args, vm) =>
+          inetAddressObject(vm, '127.0.0.1', true),
+        'getLoopbackAddress()Ljava/net/InetAddress;': (_self, _args, vm) =>
+          inetAddressObject(vm, '127.0.0.1', true),
+        'getByAddress([B)Ljava/net/InetAddress;': (_self, [address], vm) => {
+          const bytes = bytesOfValue(address);
+          const host = bytes.length === 4 ? bytes.join('.') : '0.0.0.0';
+          return inetAddressObject(vm, host, host === '127.0.0.1');
+        },
+      },
+    }),
+    nativeDef('Ljava/net/NetworkInterface;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'getName()Ljava/lang/String;': (self) => self.name ?? '',
+        'getDisplayName()Ljava/lang/String;': (self) => self.displayName ?? self.name ?? '',
+        'getInetAddresses()Ljava/util/Enumeration;': (self, _args, vm) =>
+          networkEnumeration(vm, self.addresses || []),
+        'getInterfaceAddresses()Ljava/util/List;': (self, _args, vm) => {
+          const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+          list.$peer = { items: [...(self.addresses || [])] };
+          return list;
+        },
+        'getHardwareAddress()[B': (self, _args, vm) => vm.newArray('[B', (self.mac || []).length, [...(self.mac || [])]),
+        'getMTU()I': (self) => self.mtu | 0,
+        'isUp()Z': (self) => (self.up === false ? 0 : 1),
+        'isLoopback()Z': (self) => (self.loopback ? 1 : 0),
+        'isPointToPoint()Z': () => 0,
+        'isVirtual()Z': () => 0,
+        'supportsMulticast()Z': (self) => (self.loopback ? 0 : 1),
+        'toString()Ljava/lang/String;': (self) => `name:${self.name ?? ''}`,
+      },
+      staticMethods: {
+        'getNetworkInterfaces()Ljava/util/Enumeration;': (_self, _args, vm) => {
+          const state = wifiState(vm);
+          const ip = state.enabled ? '192.168.1.100' : '0.0.0.0';
+          return networkEnumeration(vm, [
+            networkInterfaceObject(vm, {
+              name: 'wlan0',
+              displayName: 'wlan0',
+              addresses: [ip],
+              mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
+              mtu: 1500,
+            }),
+            networkInterfaceObject(vm, {
+              name: 'lo',
+              displayName: 'lo',
+              addresses: ['127.0.0.1'],
+              mac: [0, 0, 0, 0, 0, 0],
+              mtu: 16436,
+              loopback: true,
+            }),
+          ]);
+        },
+        'getByName(Ljava/lang/String;)Ljava/net/NetworkInterface;': (_self, [name], vm) => {
+          if (jsString(name) === 'lo') {
+            return networkInterfaceObject(vm, { name: 'lo', addresses: ['127.0.0.1'], loopback: true });
+          }
+          return networkInterfaceObject(vm, { name: jsString(name) || 'wlan0', addresses: ['192.168.1.100'] });
+        },
+        'getByIndex(I)Ljava/net/NetworkInterface;': (_self, [index], vm) => {
+          const number = toInt(index);
+          if (number === 1) return networkInterfaceObject(vm, { name: 'lo', addresses: ['127.0.0.1'], loopback: true });
+          return networkInterfaceObject(vm, { name: 'wlan0', addresses: ['192.168.1.100'] });
+        },
+        'getByInetAddress(Ljava/net/InetAddress;)Ljava/net/NetworkInterface;': (_self, [address], vm) => {
+          const host = address?.$peer?.hostAddress ?? '127.0.0.1';
+          const loopback = host === '127.0.0.1';
+          return networkInterfaceObject(vm, {
+            name: loopback ? 'lo' : 'wlan0',
+            addresses: [host],
+            loopback,
+          });
+        },
+      },
+    })
+  );
+
   applyCompatMethods(defs);
   return defs;
 }
+
+/** 虚拟设备声明支持的 DRM 方案（Widevine + ClearKey，与常见 Android 设备一致）。 */
+const MEDIA_DRM_SCHEMES = new Set([
+  'edef8ba9-79d6-4ace-a3c8-27dcd51d21ed',
+  '1077efec-c0b2-4d02-ace3-3c1e52e2fb4b',
+]);
 
 function bytesOfValue(value) {
   if (!value) return [];
@@ -35014,6 +35542,12 @@ function audioDefs() {
         'findEncoderForFormat(Landroid/media/MediaFormat;)Ljava/lang/String;': () => 'OMX.google.aac.encoder',
       },
       staticMethods: {
+        // AOSP 的 codec 枚举是静态 API；实例方法保留给历史调用方。
+        'getCodecCount()I': () => MEDIA_CODEC_ENTRIES.length,
+        'getCodecInfoAt(I)Landroid/media/MediaCodecInfo;': (_self, [index], vm) => {
+          const entry = MEDIA_CODEC_ENTRIES[toInt(index)] || MEDIA_CODEC_ENTRIES[0];
+          return makeMediaCodecInfoObject(vm, entry);
+        },
         'getInfoFor(Ljava/lang/String;)Landroid/media/MediaCodecInfo;': (_self, [name], vm) => {
           const codecName = jsString(name);
           const entry = MEDIA_CODEC_ENTRIES.find((candidate) => candidate.name === codecName);
@@ -35428,9 +35962,38 @@ function settingsDefs() {
         return null;
       },
     } : {};
+    // Settings 的读取 API 在 AOSP 里是静态方法，调用方直接走 Settings$Xxx.getString。
+    const staticGetters = {
+      'getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;': (_self, [_resolver, name]) =>
+        readSetting(descriptor, name),
+      'getString(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;': (_self, [_resolver, name, fallback]) => {
+        const value = readSetting(descriptor, name);
+        return value === null ? jsString(fallback) : value;
+      },
+      'getInt(Landroid/content/ContentResolver;Ljava/lang/String;)I': (_self, [_resolver, name]) => {
+        const value = readSetting(descriptor, name);
+        return value === null ? 0 : Number.parseInt(value, 10) || 0;
+      },
+      'getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I': (_self, [_resolver, name, fallback]) => {
+        const value = readSetting(descriptor, name);
+        return value === null ? toInt(fallback) : (Number.parseInt(value, 10) || 0);
+      },
+      'getLong(Landroid/content/ContentResolver;Ljava/lang/String;)J': (_self, [_resolver, name]) => {
+        const value = readSetting(descriptor, name);
+        return value === null ? 0n : BigInt(Number.parseInt(value, 10) || 0);
+      },
+      'getLong(Landroid/content/ContentResolver;Ljava/lang/String;J)J': (_self, [_resolver, name, fallback]) => {
+        const value = readSetting(descriptor, name);
+        return value === null ? BigInt(fallback ?? 0) : BigInt(Number.parseInt(value, 10) || 0);
+      },
+      'getFloat(Landroid/content/ContentResolver;Ljava/lang/String;)F': (_self, [_resolver, name]) => {
+        const value = readSetting(descriptor, name);
+        return value === null ? 0 : (Number.parseFloat(value) || 0);
+      },
+    };
     return nativeDef(descriptor, {
       super: 'Ljava/lang/Object;',
-      staticMethods: { ...baseStatics, ...globalStatics, ...secureStatics },
+      staticMethods: { ...staticGetters, ...baseStatics, ...globalStatics, ...secureStatics },
       staticFields: new Map([
         ['ACTION_ACCESSIBILITY_SETTINGS:Ljava/lang/String;', 'android.settings.ACCESSIBILITY_SETTINGS'],
         ['ACTION_SETTINGS:Ljava/lang/String;', 'android.settings.SETTINGS'],
@@ -39044,13 +39607,25 @@ function viewPropertyAnimatorMethods() {
   return methods;
 }
 
-function bridgeAnimatorListener(vm, listener) {
+/** 把宿主 ViewPropertyAnimator 包装成 Java Animator，供监听器回调读取。 */
+function animatorArgument(vm, animator) {
+  const object = vm.instantiate('Landroid/animation/Animator;', []);
+  const peer = vm.registry.getPeer(object, 'Landroid/animation/Animator;');
+  if (peer) {
+    peer.duration = Number(animator?.durationValue) || 0;
+    peer.startDelay = Number(animator?.delayValue) || 0;
+  }
+  return object;
+}
+
+function bridgeAnimatorListener(vm, animator, listener) {
   if (!listener) return null;
   if (typeof listener === 'function') return listener;
   if (typeof listener.onAnimationEnd === 'function') return listener;
+  // Android 的 AnimatorListener 回调签名都带 Animator 参数，必须按真实签名调用。
   const call = (name) => {
     try {
-      vm.invokeByName(name, '()V', listener, []);
+      vm.invokeByName(name, '(Landroid/animation/Animator;)V', listener, [animatorArgument(vm, animator)]);
     } catch {}
   };
   return {
@@ -39071,7 +39646,7 @@ function makeViewPropertyAnimator(vm, view) {
     setDuration: (d) => { animator.setDuration(Number(d) || 0); return object; },
     setStartDelay: (d) => { animator.setStartDelay(Number(d) || 0); return object; },
     setInterpolator: (value) => { object.$peer.interpolator = value ?? null; return object; },
-    setListener: (listener) => { animator.setListener?.(bridgeAnimatorListener(vm, listener)); return object; },
+    setListener: (listener) => { animator.setListener?.(bridgeAnimatorListener(vm, animator, listener)); return object; },
     setUpdateListener: () => object,
     withLayer: () => object,
     withStartAction: (action) => { animator.withStartAction?.(() => vm.runRunnable(action)); return object; },
