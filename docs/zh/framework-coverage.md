@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：21
-- 注册的 native 类：524
-- 方法/构造函数键（静态统计）：13650
+- 注册的 native 类：539
+- 方法/构造函数键（静态统计）：13877
 
 ## Native 类清单
 
@@ -143,8 +143,11 @@
 | `Landroid/media/AudioManager;` | registry.js |
 | `Landroid/media/MediaCodecInfo;` | registry.js |
 | `Landroid/media/MediaCodecList;` | registry.js |
+| `Landroid/media/MediaDrm;` | registry.js |
 | `Landroid/media/Ringtone;` | registry.js |
 | `Landroid/media/RingtoneManager;` | registry.js |
+| `Landroid/net/wifi/WifiInfo;` | registry.js |
+| `Landroid/net/wifi/WifiManager;` | registry.js |
 | `Landroid/opengl/GLSurfaceView;` | opengl.js |
 | `Landroid/opengl/GLSurfaceView$Renderer;` | opengl.js |
 | `Landroid/os/AsyncTask;` | registry.js |
@@ -200,13 +203,16 @@
 | `Landroid/text/Layout;` | registry.js |
 | `Landroid/text/method/LinkMovementMethod;` | java-core.js |
 | `Landroid/text/SpannableString;` | java-core.js |
+| `Landroid/text/SpannableStringBuilder;` | java-core.js |
 | `Landroid/text/StaticLayout;` | registry.js |
 | `Landroid/text/StaticLayout$Builder;` | registry.js |
 | `Landroid/text/style/BackgroundColorSpan;` | java-core.js |
 | `Landroid/text/style/ForegroundColorSpan;` | java-core.js |
+| `Landroid/text/style/ImageSpan;` | java-core.js |
 | `Landroid/text/TextPaint;` | registry.js |
 | `Landroid/text/TextUtils;` | registry.js |
 | `Landroid/util/AttributeSet;` | registry.js |
+| `Landroid/util/Base64;` | registry.js |
 | `Landroid/util/DisplayMetrics;` | registry.js |
 | `Landroid/util/Log;` | registry.js |
 | `Landroid/util/LongSparseArray;` | java-core.js |
@@ -223,6 +229,7 @@
 | `Landroid/view/accessibility/AccessibilityManager;` | registry.js |
 | `Landroid/view/accessibility/AccessibilityNodeInfo$AccessibilityAction;` | registry.js |
 | `Landroid/view/animation/AccelerateInterpolator;` | java-core.js |
+| `Landroid/view/animation/Animation;` | registry.js |
 | `Landroid/view/animation/CycleInterpolator;` | java-core.js |
 | `Landroid/view/animation/DecelerateInterpolator;` | registry.js |
 | `Landroid/view/animation/Interpolator;` | java-core.js |
@@ -370,6 +377,7 @@
 | `Ljava/io/FileWriter;` | java-core.js |
 | `Ljava/io/Flushable;` | java-core.js |
 | `Ljava/io/InputStream;` | registry.js |
+| `Ljava/io/InputStreamReader;` | java-core.js |
 | `Ljava/io/InterruptedIOException;` | java-core.js |
 | `Ljava/io/IOException;` | java-core.js |
 | `Ljava/io/OutputStream;` | java-core.js |
@@ -425,11 +433,14 @@
 | `Ljava/lang/Throwable;` | java-core.js |
 | `Ljava/lang/UnsupportedOperationException;` | java-core.js |
 | `Ljava/math/BigDecimal;` | java-core.js |
+| `Ljava/math/BigInteger;` | java-core.js |
 | `Ljava/math/MathContext;` | java-core.js |
 | `Ljava/net/ConnectException;` | java-core.js |
 | `Ljava/net/FileNameMap;` | java-core.js |
 | `Ljava/net/HttpURLConnection;` | java-core.js |
+| `Ljava/net/InetAddress;` | registry.js |
 | `Ljava/net/MalformedURLException;` | java-core.js |
+| `Ljava/net/NetworkInterface;` | registry.js |
 | `Ljava/net/SocketException;` | java-core.js |
 | `Ljava/net/SocketTimeoutException;` | java-core.js |
 | `Ljava/net/UnknownHostException;` | java-core.js |
@@ -437,6 +448,7 @@
 | `Ljava/net/URISyntaxException;` | java-core.js |
 | `Ljava/net/URL;` | java-core.js |
 | `Ljava/net/URLConnection;` | java-core.js |
+| `Ljava/nio/ByteOrder;` | registry.js |
 | `Ljava/nio/channels/FileChannel;` | java-core.js |
 | `Ljava/nio/channels/FileLock;` | java-core.js |
 | `Ljava/nio/charset/Charset;` | java-core.js |
@@ -451,6 +463,7 @@
 | `Ljava/text/DecimalFormatSymbols;` | java-core.js |
 | `Ljava/text/FieldPosition;` | java-core.js |
 | `Ljava/text/ParsePosition;` | java-core.js |
+| `Ljava/text/SimpleDateFormat;` | java-core.js |
 | `Ljava/time/DayOfWeek;` | java-core.js |
 | `Ljava/time/Instant;` | java-core.js |
 | `Ljava/time/temporal/ValueRange;` | java-core.js |
@@ -516,6 +529,8 @@
 | `Ljava/util/regex/Pattern;` | java-core.js |
 | `Ljava/util/Set;` | java-core.js |
 | `Ljava/util/Spliterator;` | java-core.js |
+| `Ljava/util/Timer;` | java-core.js |
+| `Ljava/util/TimerTask;` | java-core.js |
 | `Ljava/util/TimeZone;` | java-core.js |
 | `Ljava/util/UUID;` | java-core.js |
 | `Ljava/util/WeakHashMap;` | java-core.js |
