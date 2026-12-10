@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：21
-- 注册的 native 类：539
-- 方法/构造函数键（静态统计）：13877
+- 注册的 native 类：544
+- 方法/构造函数键（静态统计）：13896
 
 ## Native 类清单
 
@@ -13,6 +13,7 @@
 | `Landroid/animation/Animator;` | java-core.js |
 | `Landroid/animation/Animator$AnimatorListener;` | java-core.js |
 | `Landroid/animation/Animator$AnimatorPauseListener;` | java-core.js |
+| `Landroid/animation/AnimatorInflater;` | registry.js |
 | `Landroid/animation/AnimatorSet;` | java-core.js |
 | `Landroid/animation/AnimatorSet$Builder;` | java-core.js |
 | `Landroid/animation/ArgbEvaluator;` | java-core.js |
@@ -21,6 +22,7 @@
 | `Landroid/animation/Keyframe;` | java-core.js |
 | `Landroid/animation/ObjectAnimator;` | java-core.js |
 | `Landroid/animation/PropertyValuesHolder;` | java-core.js |
+| `Landroid/animation/StateListAnimator;` | registry.js |
 | `Landroid/animation/TimeInterpolator;` | java-core.js |
 | `Landroid/animation/TypeConverter;` | java-core.js |
 | `Landroid/animation/TypeEvaluator;` | java-core.js |
@@ -73,6 +75,7 @@
 | `Landroid/content/res/TypedArray;` | registry.js |
 | `Landroid/content/SharedPreferences;` | java-core.js |
 | `Landroid/content/SharedPreferences$Editor;` | java-core.js |
+| `Landroid/database/ContentObserver;` | registry.js |
 | `Landroid/database/Cursor;` | java-core.js |
 | `Landroid/database/Observable;` | registry.js |
 | `Landroid/database/sqlite/SQLiteClosable;` | java-core.js |
@@ -230,10 +233,12 @@
 | `Landroid/view/accessibility/AccessibilityNodeInfo$AccessibilityAction;` | registry.js |
 | `Landroid/view/animation/AccelerateInterpolator;` | java-core.js |
 | `Landroid/view/animation/Animation;` | registry.js |
+| `Landroid/view/animation/AnimationUtils;` | registry.js |
 | `Landroid/view/animation/CycleInterpolator;` | java-core.js |
 | `Landroid/view/animation/DecelerateInterpolator;` | registry.js |
 | `Landroid/view/animation/Interpolator;` | java-core.js |
 | `Landroid/view/animation/LinearInterpolator;` | java-core.js |
+| `Landroid/view/animation/PathInterpolator;` | java-core.js |
 | `Landroid/view/ContextThemeWrapper;` | registry.js |
 | `Landroid/view/Display;` | registry.js |
 | `Landroid/view/Display$Mode;` | registry.js |
