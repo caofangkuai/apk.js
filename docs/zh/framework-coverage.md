@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：21
-- 注册的 native 类：544
-- 方法/构造函数键（静态统计）：13896
+- 注册的 native 类：547
+- 方法/构造函数键（静态统计）：13909
 
 ## Native 类清单
 
@@ -407,6 +407,7 @@
 | `Ljava/lang/IllegalArgumentException;` | java-core.js |
 | `Ljava/lang/IllegalStateException;` | java-core.js |
 | `Ljava/lang/IndexOutOfBoundsException;` | java-core.js |
+| `Ljava/lang/Iterable;` | java-core.js |
 | `Ljava/lang/Math;` | java-core.js |
 | `Ljava/lang/NoSuchFieldException;` | java-core.js |
 | `Ljava/lang/NoSuchMethodException;` | java-core.js |
@@ -470,6 +471,7 @@
 | `Ljava/text/ParsePosition;` | java-core.js |
 | `Ljava/text/SimpleDateFormat;` | java-core.js |
 | `Ljava/time/DayOfWeek;` | java-core.js |
+| `Ljava/time/format/DateTimeFormatter;` | java-core.js |
 | `Ljava/time/Instant;` | java-core.js |
 | `Ljava/time/temporal/ValueRange;` | java-core.js |
 | `Ljava/time/temporal/WeekFields;` | java-core.js |
@@ -537,6 +539,7 @@
 | `Ljava/util/Timer;` | java-core.js |
 | `Ljava/util/TimerTask;` | java-core.js |
 | `Ljava/util/TimeZone;` | java-core.js |
+| `Ljava/util/TreeMap;` | java-core.js |
 | `Ljava/util/UUID;` | java-core.js |
 | `Ljava/util/WeakHashMap;` | java-core.js |
 | `Ljavax/crypto/Cipher;` | registry.js |
