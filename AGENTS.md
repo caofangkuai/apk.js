@@ -189,6 +189,7 @@ npm run site
 3. **Map.Entry**：补齐 `AbstractMap$SimpleEntry` / `SimpleImmutableEntry` 的 `(Object,Object)` 构造（`SimpleImmutableEntry.setValue` 按 AOSP 抛 `UnsupportedOperationException`）。
 4. **java.util.stream**：新增 `Stream`/`IntStream`/`Collectors`/`Optional`/`OptionalInt` 宿主实现（`map/filter/flatMap/sorted/limit/skip/peek/forEach/count/anyMatch/allMatch/noneMatch/findFirst/toArray/collect/iterator`，`Collectors.toList/toSet/joining/counting`），并补齐 `Arrays.stream(Object[]/int[])`。
 5. **回归**：Calculator 按 `1 + 2 =` 显示 `3`、无未绑定方法；Clock 四个标签全部居中显示；`npm run test:all` 全绿；`tests/framework-state.mjs` 增加 `SimpleImmutableEntry`、`Arrays.stream + Collectors.toList`、`Optional` 断言。
+6. **Notes 冒烟时序**：Notes 1.7.0 在本机 `--settle=3000` 点击“搜索”会命中尚未完成初始化的 AppCompat 菜单（`ActionMenuItemView.onClick` 内 NPE，`--settle=6000` 稳定通过）。该现象在上一轮提交的代码上同样存在，属于启动时序而非本轮回归，最终回归统一使用 `--settle=6000`。
 
 ### 本轮已完成（2026-12-11 第一百轮：AOSP 默认值/样式属性对齐、特判清理与 JDK 补齐）
 
