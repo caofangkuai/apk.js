@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：21
-- 注册的 native 类：547
-- 方法/构造函数键（静态统计）：13909
+- 注册的 native 类：554
+- 方法/构造函数键（静态统计）：13972
 
 ## Native 类清单
 
@@ -477,6 +477,8 @@
 | `Ljava/time/temporal/WeekFields;` | java-core.js |
 | `Ljava/time/ZoneId;` | java-core.js |
 | `Ljava/util/AbstractList;` | java-core.js |
+| `Ljava/util/AbstractMap$SimpleEntry;` | java-core.js |
+| `Ljava/util/AbstractMap$SimpleImmutableEntry;` | java-core.js |
 | `Ljava/util/ArrayDeque;` | java-core.js |
 | `Ljava/util/ArrayList;` | java-core.js |
 | `Ljava/util/Arrays;` | java-core.js |
@@ -529,6 +531,8 @@
 | `Ljava/util/Map;` | java-core.js |
 | `Ljava/util/Map$Entry;` | java-core.js |
 | `Ljava/util/Objects;` | java-core.js |
+| `Ljava/util/Optional;` | java-core.js |
+| `Ljava/util/OptionalInt;` | java-core.js |
 | `Ljava/util/Properties;` | java-core.js |
 | `Ljava/util/Random;` | java-core.js |
 | `Ljava/util/regex/Matcher;` | java-core.js |
@@ -536,6 +540,9 @@
 | `Ljava/util/regex/Pattern;` | java-core.js |
 | `Ljava/util/Set;` | java-core.js |
 | `Ljava/util/Spliterator;` | java-core.js |
+| `Ljava/util/stream/Collectors;` | java-core.js |
+| `Ljava/util/stream/IntStream;` | java-core.js |
+| `Ljava/util/stream/Stream;` | java-core.js |
 | `Ljava/util/Timer;` | java-core.js |
 | `Ljava/util/TimerTask;` | java-core.js |
 | `Ljava/util/TimeZone;` | java-core.js |
