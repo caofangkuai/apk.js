@@ -406,7 +406,6 @@ export class DexInterpreter {
             else if (op === 0x3b) take = value >= 0;
             else if (op === 0x3c) take = value > 0;
             else take = value <= 0;
-            if (DBG.npe && method.name === 'g') console.error('IFZ g vA=' + vA, 'raw=' + (raw === null ? 'null' : raw === undefined ? 'undef' : typeof raw), 'value=' + (typeof value === 'object' ? 'obj' : value), 'take=' + take, 'offset=' + signed);
             pc += take ? signed : 2;
             break;
           }
@@ -489,7 +488,6 @@ export class DexInterpreter {
             const receiver = mode === 'static' ? null : args2.shift();
             this.stats.invokes++;
             try {
-              if (DBG.npe && ref.name === 'longValue') console.error('INVOKE-longValue recv=' + (receiver === null ? 'NULL' : typeof receiver) + ' at ' + method.classDesc + '.' + method.name + ' pc=' + pc);
               this.vm.pendingResult = this.vm.invoke(ref, receiver, args2, mode, method);
 
             } catch (error) {

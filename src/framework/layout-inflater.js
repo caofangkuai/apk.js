@@ -591,6 +591,129 @@ export class LayoutInflater {
     }
   }
 
+  /**
+   * 应用 android:style 里的默认属性。
+   * AOSP 的 View 构造链路会先读 style/defStyle，再由标签上的直接属性覆盖；
+   * 这里按同样的优先级把 style 支持到的属性写入视图与 LayoutParams。
+   */
+  applyStyleDefaults(view, node, lp) {
+    const styleAttr = (node.attrs || []).find((attr) => attr.name === 'style');
+    if (!styleAttr) return;
+    const table = this.resources?.table;
+    if (!table?.getStyleAttributes) return;
+    let styleId = styleAttr.value;
+    if (styleId && typeof styleId === 'object' && styleId.reference !== undefined) styleId = styleId.reference;
+    else if (typeof styleId === 'string' && this.resources.resolveName) styleId = this.resources.resolveName(styleId);
+    if (typeof styleId !== 'number' || !styleId) return;
+    const attributes = table.getStyleAttributes(styleId >>> 0);
+    if (!attributes || !attributes.size) return;
+
+    const density = this.resources.density || 1;
+    const has = (id) => attributes.has(id >>> 0);
+    const raw = (id) => attributes.get(id >>> 0);
+    const resolveRaw = (value) => {
+      if (value && typeof value === 'object' && value.reference !== undefined) {
+        const resolved = this.resources.resolve?.(value.reference >>> 0);
+        return resolved === null || resolved === undefined ? value : resolved;
+      }
+      if (typeof value === 'string' && value.startsWith('@') && this.resources.resolveName) {
+        const resolved = this.resources.resolveName(value);
+        if (resolved !== null && resolved !== undefined && resolved !== value) {
+          return typeof resolved === 'number' ? (this.resources.resolve?.(resolved) ?? resolved) : resolved;
+        }
+      }
+      return value;
+    };
+    const asSize = (value) => convertDimension(resolveRaw(value), density);
+    const asInt = (value) => {
+      const resolved = resolveRaw(value);
+      return typeof resolved === 'number' ? resolved | 0 : Number(resolved) | 0;
+    };
+    const asBool = (value) => {
+      const resolved = resolveRaw(value);
+      return resolved === true || resolved === 'true' || Number(resolved) === 1 || Number(resolved) === -1;
+    };
+
+    // LayoutParams：style 里同样可以有 layout_* 属性。
+    if (has(ATTR_IDS.layout_width)) {
+      const value = raw(ATTR_IDS.layout_width);
+      const resolved = resolveRaw(value);
+      lp.width = typeof resolved === 'number' ? resolved | 0 : asSize(value);
+    }
+    if (has(ATTR_IDS.layout_height)) {
+      const value = raw(ATTR_IDS.layout_height);
+      const resolved = resolveRaw(value);
+      lp.height = typeof resolved === 'number' ? resolved | 0 : asSize(value);
+    }
+    if (has(ATTR_IDS.weight)) lp.weight = Number(resolveRaw(raw(ATTR_IDS.weight))) || 0;
+    if (has(ATTR_IDS.layout_gravity)) lp.gravity = asInt(raw(ATTR_IDS.layout_gravity));
+    const styleMargins = [
+      [ATTR_IDS.layout_margin, ['leftMargin', 'topMargin', 'rightMargin', 'bottomMargin']],
+      [ATTR_IDS.layout_marginLeft, ['leftMargin']],
+      [ATTR_IDS.layout_marginTop, ['topMargin']],
+      [ATTR_IDS.layout_marginRight, ['rightMargin']],
+      [ATTR_IDS.layout_marginBottom, ['bottomMargin']],
+    ];
+    for (const [id, targets] of styleMargins) {
+      if (!has(id)) continue;
+      const value = asSize(raw(id));
+      for (const target of targets) lp[target] = value;
+    }
+
+    if (has(ATTR_IDS.background)) {
+      const resolved = resolveRaw(raw(ATTR_IDS.background));
+      if (resolved === null || resolved === undefined) {
+        view.background = null;
+      } else if (typeof resolved === 'number') {
+        view.background = { type: 'color', color: resolved >>> 0 };
+      } else if (typeof resolved === 'string' && resolved.endsWith('.xml')) {
+        const reference = raw(ATTR_IDS.background)?.reference;
+        const drawable = typeof reference === 'number' ? this.resources.getDrawable(reference) : null;
+        if (drawable) view.background = drawable;
+      } else if (typeof resolved === 'string') {
+        const color = parseColorString(resolved);
+        if (color !== null) view.background = { type: 'color', color };
+      }
+    }
+    if (has(ATTR_IDS.backgroundTint)) view.backgroundTint = asInt(raw(ATTR_IDS.backgroundTint)) >>> 0;
+    if (has(ATTR_IDS.visibility)) view.visibility = asInt(raw(ATTR_IDS.visibility));
+
+    if (has(ATTR_IDS.padding)) {
+      const value = asSize(raw(ATTR_IDS.padding));
+      view.setPadding(value, value, value, value);
+    }
+    for (const [id, field] of [
+      [ATTR_IDS.paddingLeft, 'paddingLeft'],
+      [ATTR_IDS.paddingTop, 'paddingTop'],
+      [ATTR_IDS.paddingRight, 'paddingRight'],
+      [ATTR_IDS.paddingBottom, 'paddingBottom'],
+    ]) {
+      if (has(id)) view[field] = asSize(raw(id));
+    }
+
+    if (has(ATTR_IDS.textSize) && typeof view.setTextSize === 'function') view.setTextSize(asSize(raw(ATTR_IDS.textSize)));
+    if (has(ATTR_IDS.textColor) && typeof view.setTextColor === 'function') {
+      const resolved = resolveRaw(raw(ATTR_IDS.textColor));
+      if (typeof resolved === 'number') {
+        let color = resolved >>> 0;
+        if ((color >>> 24) < 0x80 && typeof this.resources.resolveColorValue === 'function') {
+          const mapped = this.resources.resolveColorValue(color);
+          if (typeof mapped === 'number') color = mapped >>> 0;
+        }
+        if ((color >>> 24) >= 0x80) view.setTextColor(color);
+      }
+    }
+    if (has(ATTR_IDS.textStyle) && typeof view.setTextStyle === 'function') view.setTextStyle(asInt(raw(ATTR_IDS.textStyle)));
+    if (has(ATTR_IDS.textAllCaps) && typeof view.setTextAllCaps === 'function') view.setTextAllCaps(asBool(raw(ATTR_IDS.textAllCaps)));
+    if (has(ATTR_IDS.gravity)) view.gravity = asInt(raw(ATTR_IDS.gravity));
+    if (has(ATTR_IDS.fontFamily) && typeof view.setTypeface === 'function') {
+      const family = resolveRaw(raw(ATTR_IDS.fontFamily));
+      if (typeof family === 'string' && family) view.setTypeface(family);
+    }
+    if (has(ATTR_IDS.minWidth)) view.minWidth = asSize(raw(ATTR_IDS.minWidth));
+    if (has(ATTR_IDS.minHeight)) view.minHeight = asSize(raw(ATTR_IDS.minHeight));
+  }
+
   applyAttributes(view, node) {
     const get = (id) => node.attrs.find((a) => a.resId === id) || null;
     const getByName = (name) => node.attrs.find((a) => a.name === name) || null;
@@ -666,6 +789,9 @@ export class LayoutInflater {
       const value = resolveDimensionAttr(attr, resources, density);
       for (const target of targets) lp[target] = value;
     }
+
+    // AOSP 在 View 构造时就把 style 里的属性当作默认值，标签上的直接属性随后覆盖。
+    this.applyStyleDefaults(view, node, lp);
 
     view.layoutParams = lp;
 
@@ -770,10 +896,25 @@ export class LayoutInflater {
       if (gravityAttr) view.gravity = Number(gravityAttr.value) | 0;
     }
 
-    if (view instanceof ViewGroup) {
-      const gravityAttr = get(ATTR_IDS.gravity);
-      if (gravityAttr && !(view instanceof LinearLayout)) view.foregroundGravity = Number(gravityAttr.value) | 0;
+    // android:foreground / foregroundGravity 属于 View，不是布局的子项 gravity。
+    const foregroundAttr = getByName('foreground');
+    if (foregroundAttr) {
+      const resolved = resolveAttrValue(foregroundAttr, resources);
+      if (typeof resolved === 'number') {
+        view.foreground = { type: 'color', color: resolved >>> 0 };
+      } else if (typeof resolved === 'string' && resolved.endsWith('.xml')) {
+        const reference = (foregroundAttr.value && typeof foregroundAttr.value === 'object'
+          ? foregroundAttr.value.reference
+          : foregroundAttr.data) >>> 0;
+        const drawable = resources.getDrawable(reference);
+        if (drawable) view.foreground = drawable;
+      } else if (typeof resolved === 'string') {
+        const color = parseColorString(resolved);
+        if (color !== null) view.foreground = { type: 'color', color };
+      }
     }
+    const foregroundGravityAttr = getByName('foregroundGravity');
+    if (foregroundGravityAttr) view.foregroundGravity = Number(foregroundGravityAttr.value) | 0;
 
     if (view instanceof TextView) {
       const textAttr = get(ATTR_IDS.text) || getByName('text');

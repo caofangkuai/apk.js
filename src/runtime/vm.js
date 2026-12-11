@@ -271,7 +271,6 @@ export class JavaVM {
 
   getField(object, field) {
     if (object === null || object === undefined) {
-      if (DBG.npe && field.name === 'layoutInDisplayCutoutMode') console.error('IPUT-NULL obj=' + (obj === undefined ? 'undef' : obj === null ? 'null' : '?') + ' from ' + (this.methodStack||[]).slice(-5).join(' <- '));
       if (DBG.npe) console.error('NPE_GETFIELD', field.name, 'owner=' + field.classDesc, 'pc=' + (this.currentPc>>>0).toString(16), 'cur=' + (this.interpreter?.currentMethod ? this.interpreter.currentMethod.classDesc + '.' + this.interpreter.currentMethod.name + (this.interpreter.currentMethod.proto?.descriptor||'') : '?'), (this.methodStack||[]).slice(-6).join(' <- '));
       this.throwException('Ljava/lang/NullPointerException;', `读取字段 ${field.name} 时对象为空`);
     }
@@ -651,20 +650,12 @@ export class JavaVM {
   }
 
   findVirtual(classDescriptor, name, proto, { includeThis = true } = {}) {
-    const overrideFor = (rc) => {
-      if (name === 'findViewById' && proto === '(I)Landroid/view/View;' && rc.nativeDef) {
-        return rc.nativeDef.findInstanceMethod(name, proto) || null;
-      }
-      return null;
-    };
     const visited = new Set();
     const walk = (descriptor) => {
       if (!descriptor || visited.has(descriptor)) return null;
       visited.add(descriptor);
       const rc = this.registry.resolve(descriptor);
       if (!rc) return null;
-      const ov = overrideFor(rc);
-      if (ov) return { kind: 'native', fn: ov, def: rc.nativeDef };
       if (rc.dexClass) {
         const found = rc.dexClass.findDeclaredMethod(name, proto);
         if (found && found.code) return { kind: 'dex', method: found };
@@ -755,7 +746,6 @@ export class JavaVM {
         if (!receiverDescriptor || receiverDescriptor === 'Ljava/lang/Object;') receiverDescriptor = ref.classDesc;
         resolution = this.findVirtual(receiverDescriptor, ref.name, ref.proto.descriptor);
         if (!resolution) {
-          if (this.debugCast && ref.name === 'iterator') console.error('IFACE-MISS ref=' + ref.classDesc + '.' + ref.name + ' recvDesc=' + receiverDescriptor + ' recvKeys=' + (receiver && typeof receiver === 'object' ? Object.keys(receiver).slice(0,6).join('|') : typeof receiver) + ' peer=' + (receiver?.$peer?.constructor?.$descriptor));
           resolution = this.findVirtual(ref.classDesc, ref.name, ref.proto.descriptor);
         }
         break;
@@ -785,13 +775,10 @@ export class JavaVM {
 
   /** 真正执行一个已解析的方法（dex 解释执行或 native 宿主实现）。 */
   _dispatchResolution(resolution, receiver, args, ref, mode) {
-    if (debugFlag('DBG_GLP') && ref.name === 'getLayoutParams') { console.error('INV-GLP recvDesc=', this.registry.classNameOf(receiver), 'resKind=', resolution.kind, 'def=', resolution.def?.descriptor, 'methodClass=', resolution.method?.classDesc); }
     if (resolution.kind === 'dex') {
       if (mode === 'static') this.ensureClassInitialized(this.registry.resolve(resolution.method.classDesc));
-      if (debugFlag('DBG_INV') && ref.name === 'newInstance') console.error('INV-DEX ' + ref.classDesc + ' method=' + resolution.method.classDesc);
       return this.executeMethod(resolution.method, mode === 'static' ? null : receiver, args);
     }
-    if (debugFlag('DBG_INV') && ref.name === 'newInstance') { const same = this.registry.nativeDefs && this.registry.nativeDefs.get ? this.registry.nativeDefs.get('Ljava/lang/reflect/Constructor;') : null; console.error('INV-NAT ' + ref.classDesc + ' def=' + resolution.def?.descriptor + ' defIsCtor=' + (resolution.def === same)); }
     return this.invokeNative(resolution, receiver, args, ref, mode);
   }
 
@@ -840,7 +827,6 @@ export class JavaVM {
         self = receiver;
       }
     }
-    if (debugFlag('DBG_INV') && ref.name === 'newInstance') console.error('INV-CALL ' + ref.classDesc + ' fnSrc=' + String(resolution.fn).slice(0,60).replace(/\n/g,' '));
     const themed = self?.$view?.$themeAttributes || self?.$themeAttributes || null;
     const swapTheme = themed && themed !== this.themeAttributes;
     const previousTheme = swapTheme ? this.themeAttributes : null;

@@ -227,7 +227,8 @@ export class View {
     this.alpha = 1;
     this.background = null;
     this.foreground = null;
-    this.foregroundGravity = 0x800033;
+    // AOSP View/FrameLayout 的默认前景重力是 Gravity.FILL。
+    this.foregroundGravity = 0x77;
     this.backgroundTint = null;
     this.backgroundTintList = null;
     this.backgroundTintMode = null;
@@ -381,7 +382,7 @@ export class View {
   }
 
   getForegroundGravity() {
-    return this.foregroundGravity ?? 0x800033;
+    return this.foregroundGravity ?? 0x77;
   }
 
   setBackgroundTintList(color) {
@@ -600,6 +601,28 @@ export class View {
 
   getMinimumHeight() {
     return this.minHeight;
+  }
+
+  drawableIntrinsicWidth(drawable) {
+    if (!drawable || typeof drawable !== 'object') return -1;
+    const value = Number(drawable.bitmap?.width ?? drawable.$peer?.intrinsicWidth ?? drawable.intrinsicWidth);
+    return Number.isFinite(value) && value > 0 ? value : -1;
+  }
+
+  drawableIntrinsicHeight(drawable) {
+    if (!drawable || typeof drawable !== 'object') return -1;
+    const value = Number(drawable.bitmap?.height ?? drawable.$peer?.intrinsicHeight ?? drawable.intrinsicHeight);
+    return Number.isFinite(value) && value > 0 ? value : -1;
+  }
+
+  /** AOSP getSuggestedMinimumWidth：minWidth 与背景 intrinsic 宽取较大者。 */
+  getSuggestedMinimumWidth() {
+    return Math.max(Number(this.minWidth) || 0, this.drawableIntrinsicWidth(this.background));
+  }
+
+  /** AOSP getSuggestedMinimumHeight：minHeight 与背景 intrinsic 高取较大者。 */
+  getSuggestedMinimumHeight() {
+    return Math.max(Number(this.minHeight) || 0, this.drawableIntrinsicHeight(this.background));
   }
 
   setLayoutParams(params) {
@@ -1711,8 +1734,8 @@ export class View {
 
   onMeasure(widthSpec, heightSpec) {
     this.setMeasuredDimension(
-      getDefaultSize(this.minWidth, widthSpec),
-      getDefaultSize(this.minHeight, heightSpec)
+      getDefaultSize(this.getSuggestedMinimumWidth(), widthSpec),
+      getDefaultSize(this.getSuggestedMinimumHeight(), heightSpec)
     );
   }
 
@@ -2127,19 +2150,44 @@ export class View {
     ctx.restore();
   }
 
+  /** AOSP Gravity.apply 的宿主子集：padding 容器内按前景重力摆放。 */
+  applyForegroundGravity(gravity, intrinsicWidth, intrinsicHeight, container) {
+    const containerWidth = Math.max(0, container.right - container.left);
+    const containerHeight = Math.max(0, container.bottom - container.top);
+    let width = intrinsicWidth > 0 ? intrinsicWidth : containerWidth;
+    let height = intrinsicHeight > 0 ? intrinsicHeight : containerHeight;
+    if ((gravity & 0x07) === 0x07) width = containerWidth;
+    else width = Math.min(width, containerWidth);
+    if ((gravity & 0x70) === 0x70) height = containerHeight;
+    else height = Math.min(height, containerHeight);
+    let left = container.left;
+    let top = container.top;
+    if ((gravity & 0x01) === 0x01) left = container.left + Math.floor((containerWidth - width) / 2);
+    else if ((gravity & 0x05) === 0x05) left = container.right - width;
+    if ((gravity & 0x10) === 0x10) top = container.top + Math.floor((containerHeight - height) / 2);
+    else if ((gravity & 0x50) === 0x50) top = container.bottom - height;
+    return { left, top, right: left + width, bottom: top + height };
+  }
+
   drawForeground(canvas) {
-    const fg = this.foreground;
-    if (fg) {
-      const width = this.getWidth();
-      const height = this.getHeight();
-      if (width > 0 && height > 0) {
-        const options = this.drawableOptions({
-          tint: this.foregroundTintList ?? null,
-        });
-        drawDrawable(canvas.context, fg, { left: 0, top: 0, right: width, bottom: height }, options);
-      }
-    }
+    // AOSP 先画滚动条，再画前景，保证前景覆盖在滚动条之上。
     this.drawScrollBars(canvas);
+    const fg = this.foreground;
+    if (!fg) return;
+    const width = this.getWidth();
+    const height = this.getHeight();
+    if (width <= 0 || height <= 0) return;
+    const gravity = this.foregroundGravity ?? 0x77;
+    const bounds = (gravity & 0x77) === 0x77
+      ? { left: 0, top: 0, right: width, bottom: height }
+      : this.applyForegroundGravity(gravity, this.drawableIntrinsicWidth(fg), this.drawableIntrinsicHeight(fg), {
+        left: this.paddingLeft,
+        top: this.paddingTop,
+        right: Math.max(this.paddingLeft, width - this.paddingRight),
+        bottom: Math.max(this.paddingTop, height - this.paddingBottom),
+      });
+    const options = this.drawableOptions({ tint: this.foregroundTintList ?? null });
+    drawDrawable(canvas.context, fg, bounds, options);
   }
 
   drawableOptions(extra = {}) {

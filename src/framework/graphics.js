@@ -6,7 +6,8 @@ export class Paint {
     this.strokeWidth = 1;
     this.style = 'fill';
     this.textAlign = 'left';
-    this.typeface = 'Noto Sans CJK SC';
+    this.typeface = 'sans-serif';
+    this.fontStyle = 'normal';
     this.letterSpacing = 0;
     this.textScaleX = 1;
     this.textSkewX = 0;
@@ -604,7 +605,25 @@ function measureContext() {
   return textMeasureContext;
 }
 
-export function measureTextWidth(text, textSize, typeface = 'Noto Sans CJK SC') {
+/**
+ * AOSP 的 Typeface 字体族映射到浏览器/Canvas 的 CSS 栈。
+ * Android 默认 sans-serif 实际是 Roboto，中文由 Noto Sans CJK 回退。
+ */
+export function fontFamilyStack(family) {
+  const name = String(family || 'sans-serif').trim();
+  if (name.includes(',')) return name;
+  const generic = name.toLowerCase();
+  if (!name || generic === 'sans-serif' || generic === 'roboto' || generic === 'normal') {
+    return 'Roboto, "Noto Sans CJK SC", sans-serif';
+  }
+  if (generic === 'serif') return '"Noto Serif", "Noto Serif CJK SC", serif';
+  if (generic === 'monospace') return '"Droid Sans Mono", "Noto Sans Mono", monospace';
+  if (generic === 'sans-serif-condensed') return '"Roboto Condensed", "Noto Sans CJK SC", sans-serif';
+  if (generic === 'cursive' || generic === 'casual') return 'cursive';
+  return `${name}, "Noto Sans CJK SC", sans-serif`;
+}
+
+export function measureTextWidth(text, textSize, typeface = 'sans-serif') {
   if (!text) return 0;
   const cacheable = text.length <= 512;
   const cacheKey = cacheable ? `${Number(textSize) || 14}\u0000${typeface}\u0000${text}` : '';
@@ -615,7 +634,7 @@ export function measureTextWidth(text, textSize, typeface = 'Noto Sans CJK SC') 
   const ctx = measureContext();
   if (ctx) {
     try {
-      const fontSpec = (Number(textSize) || 14) + 'px ' + (typeface || 'Noto Sans CJK SC');
+      const fontSpec = (Number(textSize) || 14) + 'px ' + fontFamilyStack(typeface);
       if (fontSpec !== lastMeasureFont) { ctx.font = fontSpec; lastMeasureFont = fontSpec; }
       const measured = ctx.measureText(String(text)).width;
       if (Number.isFinite(measured) && measured > 0) return measured;
@@ -641,7 +660,7 @@ export function measureTextWidth(text, textSize, typeface = 'Noto Sans CJK SC') 
   return width;
 }
 
-export function wrapText(text, textSize, maxWidth, typeface = 'Noto Sans CJK SC') {
+export function wrapText(text, textSize, maxWidth, typeface = 'sans-serif') {
   const lines = [];
   for (const paragraph of String(text ?? '').split('\n')) {
     if (!paragraph) {
@@ -768,7 +787,7 @@ function applyPaint(ctx, paint) {
   ctx.lineWidth = p.strokeWidth || 1;
   if (p.strokeJoin) ctx.lineJoin = p.strokeJoin;
   if (p.strokeCap) ctx.lineCap = p.strokeCap;
-  ctx.font = `${p.fontWeight || 'normal'} ${p.textSize}px ${p.typeface || 'Noto Sans CJK SC'}`;
+  ctx.font = `${p.fontStyle || 'normal'} ${p.fontWeight || 'normal'} ${p.textSize}px ${fontFamilyStack(p.typeface)}`;
   ctx.textAlign = p.textAlign || 'left';
   ctx.globalAlpha = p.alpha ?? 1;
   if (p.letterSpacing) ctx.letterSpacing = `${p.letterSpacing}px`;

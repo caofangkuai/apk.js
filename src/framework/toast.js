@@ -1,4 +1,5 @@
 import { createCanvasAdapter } from './window.js';
+import { fontFamilyStack } from './graphics.js';
 import { MeasureSpec } from './view.js';
 
 const DURATION_MS = [2000, 3500];
@@ -115,7 +116,7 @@ class ToastOverlay {
     const textSize = 14 * density;
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, this.alpha)) * 0.9;
-    ctx.font = `500 ${textSize}px 'Noto Sans CJK SC'`;
+    ctx.font = `500 ${textSize}px ${fontFamilyStack('sans-serif')}`;
     const metrics = ctx.measureText(this.text);
     const paddingX = 20 * density;
     const paddingY = 12 * density;

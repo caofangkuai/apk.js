@@ -10,7 +10,7 @@ import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
 import { JAVA_CORE_CLASSES, VIRTUAL_FS } from '../src/framework/java-core.js';
 import { NativeClassDef } from '../src/runtime/class-registry.js';
 import { View } from '../src/framework/view.js';
-import { LinearLayout, RadioGroup } from '../src/framework/layouts.js';
+import { FrameLayout, LinearLayout, RadioGroup } from '../src/framework/layouts.js';
 import { RadioButton, TextView } from '../src/framework/widgets.js';
 import { LayoutInflater } from '../src/framework/layout-inflater.js';
 import { MessageQueue } from '../src/framework/os.js';
@@ -8977,6 +8977,45 @@ assert.equal(cfg.locales, null);
   call('Landroid/database/ContentObserver;', '<init>(Landroid/os/Handler;)V', observerPeer,
     [{ $nativeClass: 'Landroid/os/Handler;' }]);
   assert.equal(observerPeer.handler.$nativeClass, 'Landroid/os/Handler;');
+}
+
+/* 末尾：AOSP 默认值、JDK 集合/格式化器回归 */
+{
+  // AOSP 默认 gravity：TextView/LinearLayout 为 TOP|START，FrameLayout 前景重力为 FILL
+  assert.equal(new TextView(null).gravity, 0x800033, 'TextView 默认 Gravity.TOP|START');
+  assert.equal(new LinearLayout(null).gravity, 0x800033, 'LinearLayout 默认 Gravity.TOP|START');
+  assert.equal(new FrameLayout(null).foregroundGravity, 0x77, 'FrameLayout 默认 foregroundGravity = Gravity.FILL');
+
+  // getSuggestedMinimum* 取 minWidth/minHeight 与背景 intrinsic 的较大者
+  const suggested = new View(null);
+  suggested.minWidth = 10;
+  suggested.minHeight = 20;
+  suggested.background = { bitmap: { width: 42, height: 64 } };
+  assert.equal(suggested.getSuggestedMinimumWidth(), 42);
+  assert.equal(suggested.getSuggestedMinimumHeight(), 64);
+
+  // Collection 继承 Iterable：for-each 依赖 ArrayList → Iterable 的可赋值性
+  assert.equal(vm.registry.isAssignable('Ljava/util/ArrayList;', 'Ljava/lang/Iterable;'), true);
+
+  // Pattern.split：limit 0 去掉尾部空串，负数保留
+  const PAT = 'Ljava/util/regex/Pattern;';
+  const comma = stat(PAT, 'compile(Ljava/lang/String;)Ljava/util/regex/Pattern;', [',']);
+  assert.deepEqual(call(PAT, 'split(Ljava/lang/CharSequence;I)[Ljava/lang/String;', comma.$peer, ['a,b,', 0]).$data, ['a', 'b']);
+  assert.deepEqual(call(PAT, 'split(Ljava/lang/CharSequence;I)[Ljava/lang/String;', comma.$peer, ['a,b,', -1]).$data, ['a', 'b', '']);
+
+  // TreeMap：自然序 firstKey/lastKey
+  const TREE = 'Ljava/util/TreeMap;';
+  const tree = new (defOf(TREE).ctor)(vm, vm.allocateRawObject(TREE));
+  call(TREE, 'put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;', tree, ['b', 2]);
+  call(TREE, 'put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;', tree, ['a', 1]);
+  assert.equal(call(TREE, 'firstKey()Ljava/lang/Object;', tree), 'a');
+  assert.equal(call(TREE, 'lastKey()Ljava/lang/Object;', tree), 'b');
+
+  // DateTimeFormatter ISO 常量必须非空（表达式库静态初始化会 requireNonNull）
+  const DTF = 'Ljava/time/format/DateTimeFormatter;';
+  const formatterFields = defOf(DTF).staticFields;
+  assert.ok(formatterFields.has('ISO_DATE_TIME:Ljava/time/format/DateTimeFormatter;'));
+  assert.ok(formatterFields.has('RFC_1123_DATE_TIME:Ljava/time/format/DateTimeFormatter;'));
 }
 
 console.log('framework state OK');

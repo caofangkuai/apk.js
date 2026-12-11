@@ -1,4 +1,4 @@
-import { Paint, cssColor, measureTextWidth, wrapText } from './graphics.js';
+import { Paint, cssColor, fontFamilyStack, measureTextWidth, wrapText } from './graphics.js';
 import {
   MeasureSpec,
   VISIBILITY,
@@ -142,7 +142,8 @@ export class TextView extends View {
     this.$textColorStateList = null;
     this.hintText = null;
     this.hintColor = 0x80808080;
-    this.gravity = 0x800003;
+    // AOSP TextView 默认 Gravity.TOP | Gravity.START。
+    this.gravity = 0x800033;
     this.maxLines = 0;
     this.ellipsize = null;
     this.includeFontPadding = true;
@@ -153,7 +154,7 @@ export class TextView extends View {
     this.letterSpacing = 0;
     this.textScaleX = 1;
     this.textSkewX = 0;
-    this.typeface = 'Noto Sans CJK SC';
+    this.typeface = 'sans-serif';
     this.textStyle = 0;
     this.paddingLeft = 0;
     this.paddingTop = 0;
@@ -185,8 +186,8 @@ export class TextView extends View {
   }
 
   fontSpec() {
-    const style = this.textStyle | 0;
-    return (style & 2 ? 'italic ' : '') + (style & 1 ? 'bold ' : '') + (this.typeface || 'Noto Sans CJK SC');
+    // Paint.typeface 只保存字体族；粗体/斜体由 Paint.fontWeight 等属性表达。
+    return fontFamilyStack(this.typeface);
   }
 
   measureText(text, size = this.textSize) {
@@ -300,7 +301,7 @@ export class TextView extends View {
 
   getBaseline() {
     const { firstBaseline } = this.textLineMetrics();
-    return Math.round(this.paddingTop + (this.includeFontPadding ? firstBaseline : firstBaseline));
+    return Math.round(this.paddingTop + firstBaseline);
   }
 
   getLineHeight() {
@@ -376,7 +377,7 @@ export class TextView extends View {
   }
 
   setTypeface(typeface, style) {
-    this.typeface = typeface || 'Noto Sans CJK SC';
+    this.typeface = typeface || 'sans-serif';
     this.textPaint.typeface = this.typeface;
     if (style !== undefined) this.setTextStyle(style);
     return this;
@@ -465,22 +466,17 @@ export class TextView extends View {
     const textMetrics = this.textLineMetrics();
     const widthMode = MeasureSpec.getMode(widthSpec);
     const heightMode = MeasureSpec.getMode(heightSpec);
-    // MATCH_PARENT 的子项在 AT_MOST 下要撑满可用宽度：
-    // 否则空输入的 EditText 会量出 0 宽，整个输入框直接不可见。
-    const matchParentWidth = (this.layoutParams?.width ?? -2) === -1;
     let width = desiredWidth;
     if (widthMode === MeasureSpec.EXACTLY) width = MeasureSpec.getSize(widthSpec);
-    else if (widthMode === MeasureSpec.AT_MOST) {
-      width = matchParentWidth ? MeasureSpec.getSize(widthSpec) : Math.min(desiredWidth, MeasureSpec.getSize(widthSpec));
-    }
-    width = Math.max(width, this.minWidth + this.paddingLeft + this.paddingRight);
+    else if (widthMode === MeasureSpec.AT_MOST) width = Math.min(desiredWidth, MeasureSpec.getSize(widthSpec));
+    width = Math.max(width, this.getSuggestedMinimumWidth());
     this.ensureTextLayout(width);
     const lines = Math.max(1, this.lines.length);
     const textHeight = (this.includeFontPadding ? textMetrics.bottom - textMetrics.top : textMetrics.descent - textMetrics.ascent) + (lines - 1) * textMetrics.pitch;
     let height = Math.ceil(Math.max(textMetrics.pitch, textHeight)) + compoundPadding.top + compoundPadding.bottom;
     if (heightMode === MeasureSpec.EXACTLY) height = MeasureSpec.getSize(heightSpec);
     else if (heightMode === MeasureSpec.AT_MOST) height = Math.min(height, MeasureSpec.getSize(heightSpec));
-    height = Math.max(height, this.minHeight + compoundPadding.top + compoundPadding.bottom);
+    height = Math.max(height, this.getSuggestedMinimumHeight());
     this.setMeasuredDimension(width, height);
   }
 
@@ -1426,9 +1422,17 @@ export class ScrollView extends View {
     const width = MeasureSpec.getSize(widthSpec);
     const height = MeasureSpec.getSize(heightSpec);
     if (this.child) {
+      // AOSP ScrollView.measureChild：宽度按 getChildMeasureSpec（MATCH_PARENT → EXACTLY），
+      // 高度始终用 UNSPECIFIED，让子项按内容自由伸展。
+      const lp = this.child.layoutParams || {};
+      const childWidthSpec = getChildMeasureSpec(
+        widthSpec,
+        this.paddingLeft + this.paddingRight,
+        typeof lp.width === 'number' ? lp.width : -2
+      );
       this.child.measure(
-        MeasureSpec.makeMeasureSpec(Math.max(0, width - this.paddingLeft - this.paddingRight), MeasureSpec.AT_MOST),
-        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        childWidthSpec,
+        MeasureSpec.makeMeasureSpec(height, MeasureSpec.UNSPECIFIED)
       );
     }
     this.setMeasuredDimension(width, height);

@@ -2042,6 +2042,26 @@ export const JAVA_CORE_CLASSES = {
     }, { map: new Map() }),
     methods: mapMethods(),
   }),
+  // AOSP 的 TreeMap 按键排序；计算器等应用用它保存符号表。
+  'Ljava/util/TreeMap;': nativeDef('Ljava/util/TreeMap;', {
+    super: 'Ljava/lang/Object;',
+    interfaces: ['Ljava/util/Map;'],
+    ctor: peerClass(function () {
+      this.map = new Map();
+    }, { map: new Map() }),
+    methods: Object.assign(mapMethods(), {
+      '<init>(Ljava/util/Comparator;)V': (self, [comparator]) => {
+        self.map = new Map();
+        self.comparator = comparator ?? null;
+      },
+      'comparator()Ljava/util/Comparator;': (self) => self.comparator ?? null,
+      'firstKey()Ljava/lang/Object;': (self, _args, vm) => treeKeys(self, vm)[0] ?? null,
+      'lastKey()Ljava/lang/Object;': (self, _args, vm) => {
+        const keys = treeKeys(self, vm);
+        return keys.length ? keys[keys.length - 1] : null;
+      },
+    }),
+  }),
   'Ljava/util/Map;': nativeDef('Ljava/util/Map;', { super: null }),
 };
 
@@ -2106,8 +2126,16 @@ JAVA_CORE_CLASSES['Ljava/util/List;'] = nativeDef('Ljava/util/List;', {
   },
 });
 JAVA_CORE_CLASSES['Ljava/util/Set;'] = nativeDef('Ljava/util/Set;', { super: 'Ljava/util/Collection;' });
+// AOSP 的 Collection 继承 Iterable；集合实例必须能转成 Iterable 才能被 for-each 消费。
+JAVA_CORE_CLASSES['Ljava/lang/Iterable;'] = nativeDef('Ljava/lang/Iterable;', {
+  super: 'Ljava/lang/Object;',
+  methods: {
+    'iterator()Ljava/util/Iterator;': (self, _args, vm) => makeIterator(vm, self.items || self.setItems || []),
+  },
+});
 JAVA_CORE_CLASSES['Ljava/util/Collection;'] = nativeDef('Ljava/util/Collection;', {
   super: null,
+  interfaces: ['Ljava/lang/Iterable;'],
   methods: {
     'iterator()Ljava/util/Iterator;': (self, _args, vm) => makeIterator(vm, self.items || self.setItems || []),
     'size()I': (self) => (self.items || self.setItems || []).length,
@@ -7308,6 +7336,30 @@ function listMethods() {
   };
 }
 
+/** TreeMap 的键按 Comparator（若有）或自然序排序，返回可回查的规范键。 */
+function treeKeys(self, vm) {
+  const raw = (key) => (self.rawKeys && self.rawKeys.has(key) ? self.rawKeys.get(key) : key);
+  const keys = [...self.map.keys()];
+  const comparator = self.comparator;
+  keys.sort((a, b) => {
+    const left = raw(a);
+    const right = raw(b);
+    if (comparator && vm?.invokeByName) {
+      try {
+        const result = vm.invokeByName('compare', '(Ljava/lang/Object;Ljava/lang/Object;)I', comparator, [left, right]);
+        if (typeof result === 'number') return result | 0;
+      } catch {
+        // 回退到自然序
+      }
+    }
+    if (typeof left === 'number' && typeof right === 'number') return left - right;
+    const l = String(mapKey(left));
+    const r = String(mapKey(right));
+    return l < r ? -1 : l > r ? 1 : 0;
+  });
+  return keys.map(raw);
+}
+
 function mapMethods() {
   return {
     '<init>()V': (self) => {
@@ -9009,6 +9061,14 @@ JAVA_CORE_CLASSES['Ljava/util/regex/Pattern;'] = nativeDef('Ljava/util/regex/Pat
   },
   methods: {
     'matcher(Ljava/lang/CharSequence;)Ljava/util/regex/Matcher;': (self, [input], vm) => makeRegexMatcher(vm, self.regex, jsString(input)),
+    'split(Ljava/lang/CharSequence;)[Ljava/lang/String;': (self, [input], vm) => {
+      const parts = javaSplit(jsString(input), self.regex || '', 0);
+      return vm.newArray('[Ljava/lang/String;', parts.length, parts);
+    },
+    'split(Ljava/lang/CharSequence;I)[Ljava/lang/String;': (self, [input, limit], vm) => {
+      const parts = javaSplit(jsString(input), self.regex || '', toInt(limit));
+      return vm.newArray('[Ljava/lang/String;', parts.length, parts);
+    },
     'pattern()Ljava/lang/String;': (self) => self.regex || '',
     'toString()Ljava/lang/String;': (self) => self.regex || '',
     'flags()I': (self) => self.flags | 0,
@@ -11524,6 +11584,68 @@ JAVA_CORE_CLASSES['Ljava/time/Instant;'] = nativeDef('Ljava/time/Instant;', {
       object.$peer = { epochMilli: BigInt(seconds) * 1000n };
       return object;
     },
+  },
+});
+
+// ---- java.time.format.DateTimeFormatter ----
+// EvalEx 等表达式库在静态初始化里直接引用 ISO_* 常量，宿主必须给出非空实例。
+function makeDateTimeFormatter(vm, pattern, kind = 'pattern') {
+  const object = vm.allocateRawObject('Ljava/time/format/DateTimeFormatter;');
+  object.$peer = { pattern: String(pattern ?? ''), kind };
+  return object;
+}
+
+function temporalEpochMilli(value) {
+  if (value === null || value === undefined) return null;
+  const peer = value.$peer || value;
+  if (peer.epochMilli !== undefined && peer.epochMilli !== null) return Number(peer.epochMilli);
+  if (peer.time !== undefined && peer.time !== null) return Number(peer.time);
+  if (peer.date instanceof Date) return peer.date.getTime();
+  if (typeof peer.$formatted === 'string') {
+    const parsed = Date.parse(peer.$formatted);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
+JAVA_CORE_CLASSES['Ljava/time/format/DateTimeFormatter;'] = nativeDef('Ljava/time/format/DateTimeFormatter;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () {
+    this.pattern = '';
+    this.kind = 'pattern';
+  }, { pattern: '', kind: 'pattern' }),
+  staticFields: new Map([
+    ['ISO_DATE_TIME:Ljava/time/format/DateTimeFormatter;', { lazy: (vm) => makeDateTimeFormatter(vm, 'iso-date-time', 'iso') }],
+    ['ISO_DATE:Ljava/time/format/DateTimeFormatter;', { lazy: (vm) => makeDateTimeFormatter(vm, 'iso-date', 'iso') }],
+    ['ISO_LOCAL_DATE_TIME:Ljava/time/format/DateTimeFormatter;', { lazy: (vm) => makeDateTimeFormatter(vm, 'iso-local-date-time', 'iso') }],
+    ['ISO_LOCAL_DATE:Ljava/time/format/DateTimeFormatter;', { lazy: (vm) => makeDateTimeFormatter(vm, 'iso-local-date', 'iso') }],
+    ['RFC_1123_DATE_TIME:Ljava/time/format/DateTimeFormatter;', { lazy: (vm) => makeDateTimeFormatter(vm, 'rfc-1123', 'rfc1123') }],
+  ]),
+  staticMethods: {
+    'ofPattern(Ljava/lang/String;)Ljava/time/format/DateTimeFormatter;': (_self, [pattern], vm) => makeDateTimeFormatter(vm, jsString(pattern)),
+    'ofPattern(Ljava/lang/String;Ljava/util/Locale;)Ljava/time/format/DateTimeFormatter;': (_self, [pattern], vm) => makeDateTimeFormatter(vm, jsString(pattern)),
+  },
+  methods: {
+    'format(Ljava/time/temporal/TemporalAccessor;)Ljava/lang/String;': (self, [value]) => {
+      const formatted = value?.$peer?.$formatted;
+      const milli = temporalEpochMilli(value);
+      if (milli === null) return typeof formatted === 'string' ? formatted : '';
+      const date = new Date(milli);
+      return self.kind === 'rfc1123' ? date.toUTCString() : date.toISOString();
+    },
+    'parse(Ljava/lang/CharSequence;)Ljava/time/temporal/TemporalAccessor;': (self, [text], vm) => {
+      const raw = jsString(text);
+      const parsed = Date.parse(raw);
+      const object = vm.allocateRawObject('Ljava/time/temporal/TemporalAccessor;');
+      object.$peer = { $formatted: raw, epochMilli: Number.isNaN(parsed) ? 0 : parsed, kind: self.kind };
+      return object;
+    },
+    'withZone(Ljava/time/ZoneId;)Ljava/time/format/DateTimeFormatter;': (self, [_zone], vm) => {
+      const copy = vm.allocateRawObject('Ljava/time/format/DateTimeFormatter;');
+      copy.$peer = { pattern: self.pattern, kind: self.kind };
+      return copy;
+    },
+    'toString()Ljava/lang/String;': (self) => self.pattern || '',
   },
 });
 
@@ -14452,9 +14574,8 @@ const ANIMATOR_SET_METHODS = {
 
 function descriptorForClone(vm, animator) {
   const descriptor = vm.registry.classNameOf?.(animator) || animator?.$nativeClass || 'Landroid/animation/Animator;';
-  if (descriptor === 'Landroid/animation/ObjectAnimator;') return '()Landroid/animation/ObjectAnimator;';
-  if (descriptor === 'Landroid/animation/AnimatorSet;') return '()Landroid/animation/AnimatorSet;';
-  return '()Landroid/animation/Animator;';
+  // Animator 子类的 clone() 都是协变返回自身类型，按运行时类型生成签名即可。
+  return descriptor.startsWith('Landroid/') ? `()${descriptor}` : '()Landroid/animation/Animator;';
 }
 
 JAVA_CORE_CLASSES['Landroid/animation/AnimatorSet;'] = nativeDef('Landroid/animation/AnimatorSet;', {

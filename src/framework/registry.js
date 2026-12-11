@@ -28,7 +28,7 @@ import { Toast } from './toast.js';
 import { installSensorSources, readSensorValues } from './sensors.js';
 import { ActivityHost } from './app.js';
 import { viewObject, unwrapView } from './bridge.js';
-import { Paint, Canvas, Bitmap, Rect, RectF, Point, cssColor } from './graphics.js';
+import { Paint, Canvas, Bitmap, Rect, RectF, Point, cssColor, fontFamilyStack } from './graphics.js';
 import {
   MeasureSpec,
   VISIBILITY,
@@ -2867,7 +2867,7 @@ function drawDialogProgress(ctx, layout, peer, theme) {
       .replace(/%1\$[ds]/g, String(Math.round(progress)))
       .replace(/%2\$[ds]/g, String(Math.round(max)));
     ctx.fillStyle = theme.onSurfaceCss;
-    ctx.font = `${Math.round(12 * density)}px sans-serif`;
+    ctx.font = `${Math.round(12 * density)}px ${fontFamilyStack('sans-serif')}`;
     ctx.textAlign = 'center';
     ctx.fillText(text, left + width / 2, barTop + barHeight + 16 * density);
     ctx.textAlign = 'left';
@@ -2903,9 +2903,9 @@ function dialogShow(peer) {
       ctx.fill();
       ctx.restore();
       ctx.fillStyle = theme.onSurfaceCss;
-      ctx.font = 'bold ' + Math.round(20 * (layout.density || 1)) + 'px sans-serif';
+      ctx.font = 'bold ' + Math.round(20 * (layout.density || 1)) + 'px ' + fontFamilyStack('sans-serif');
       if (peer.title) ctx.fillText(String(peer.title), layout.left + 24 * (layout.density || 1), layout.top + 38 * (layout.density || 1));
-      ctx.font = Math.round(14 * (layout.density || 1)) + 'px sans-serif';
+      ctx.font = Math.round(14 * (layout.density || 1)) + 'px ' + fontFamilyStack('sans-serif');
       const message = String(peer.message ?? '');
       const words = message.split(/\s+/);
       let line = '';
@@ -11525,7 +11525,6 @@ function inputMethodManagerInstance(vm) {
           }
         },
         'addViewInLayout(Landroid/view/View;ILandroid/view/ViewGroup$LayoutParams;)Z': (self, [view, index, params]) => {
-          if (globalThis.DBG_AVIL) console.error('AVIL self.view=', !!self?.view, 'child=', !!view, 'idx=', index);
           const child = view?.$view || view;
           if (!child || !self.view) return false;
           const lp = adoptLayoutParams(self.vm, self, params);
@@ -23620,7 +23619,7 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         'setTextScaleX(F)V': (self, [scale]) => { self.paint.textScaleX = Number(scale) || 1; },
         'setTextSkewX(F)V': (self, [skew]) => { self.paint.textSkewX = Number(skew) || 0; },
         'setTypeface(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;': (self, [typeface]) => {
-          self.paint.typeface = typeface?.family || 'Noto Sans CJK SC';
+          self.paint.typeface = typeface?.family || 'sans-serif';
           return typeface ?? null;
         },
         'getTypeface()Landroid/graphics/Typeface;': (self) => ({ $descriptor: 'Landroid/graphics/Typeface;', family: self.paint?.typeface || null, style: 0 }),

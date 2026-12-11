@@ -1,14 +1,16 @@
 /**
- * 测量链路回归：MATCH_PARENT 子项在 AT_MOST 下必须撑满。
+ * 测量链路回归：MATCH_PARENT 子项经父容器 getChildMeasureSpec 得到 EXACTLY 后撑满。
  *
- * 之前 TextView.onMeasure 完全不看 layoutParams.width，AT_MOST 下一律取
- * min(desiredWidth, size)。空输入的 EditText desiredWidth 约等于 0，
- * 于是整个输入框量出 0 宽、界面上直接看不见。
+ * AOSP 语义：View.onMeasure 不看自身 layoutParams，MATCH_PARENT 的撑满由父容器
+ * getChildMeasureSpec 把 AT_MOST/EXACTLY 规格转成 EXACTLY 实现；直接对 TextView
+ * 用 AT_MOST 测量时按 resolveSize 取 min(desiredWidth, size)。
+ * 空输入的 EditText desiredWidth 约等于 0，若父容器不按 AOSP 转规格就会量出 0 宽。
  * 另外 ViewGroup 缺 generateDefaultLayoutParams 时 layoutParams 会是空，
  * 测量同样会塌成 0。
  */
 import assert from 'node:assert/strict';
-import { TextView } from '../src/framework/widgets.js';
+import { EditText, TextView } from '../src/framework/widgets.js';
+import { FrameLayout } from '../src/framework/layouts.js';
 import { View, ViewGroup, MeasureSpec } from '../src/framework/view.js';
 import { JavaVM } from '../src/runtime/vm.js';
 import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
@@ -16,12 +18,22 @@ import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
 const AT_MOST = (size) => MeasureSpec.makeMeasureSpec(size, MeasureSpec.AT_MOST);
 const EXACTLY = (size) => MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY);
 
-/* MATCH_PARENT 在 AT_MOST 下撑满 */
-const matchParent = new TextView(null);
+/* MATCH_PARENT 子项：父容器传 EXACTLY 后撑满可用宽度（AOSP getChildMeasureSpec） */
+const parentLayout = new FrameLayout(null);
+const matchParent = new EditText(null);
 matchParent.layoutParams = { width: -1, height: -2 };
-matchParent.text = '';
-matchParent.measure(AT_MOST(624), AT_MOST(100));
-assert.equal(matchParent.measuredWidth, 624, 'MATCH_PARENT 的 EditText 应撑满可用宽度');
+parentLayout.children = [matchParent];
+matchParent.parent = parentLayout;
+parentLayout.measure(EXACTLY(624), AT_MOST(400));
+parentLayout.layout(0, 0, 624, parentLayout.measuredHeight);
+assert.equal(matchParent.measuredWidth, 624, 'MATCH_PARENT 的 EditText 经父容器后应撑满可用宽度');
+
+/* 直接 AT_MOST 测量按 AOSP resolveSize 语义：不因 MATCH_PARENT 而无脑撑满 */
+const direct = new TextView(null);
+direct.layoutParams = { width: -1, height: -2 };
+direct.text = '';
+direct.measure(AT_MOST(624), AT_MOST(100));
+assert.ok(direct.measuredWidth <= 624, 'AT_MOST 下不得超过可用宽度');
 
 /* WRAP_CONTENT 仍按内容宽度，不无脑撑满 */
 const wrap = new TextView(null);

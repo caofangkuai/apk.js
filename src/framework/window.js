@@ -1,6 +1,6 @@
 import { ViewGroup, VISIBILITY, MeasureSpec, getChildMeasureSpec, resolveSize } from './view.js';
 import { FrameLayout } from './layouts.js';
-import { applyColorFilter, cssColor, Paint, drawVectorRaw, paintGradient } from './graphics.js';
+import { applyColorFilter, cssColor, fontFamilyStack, Paint, drawVectorRaw, paintGradient } from './graphics.js';
 
 export function createCanvasAdapter(ctx, screen) {
   return {
@@ -730,7 +730,7 @@ function applyPaintRaw(ctx, paint) {
   ctx.fillStyle = gradient || cssColor(paintColor);
   ctx.strokeStyle = gradient || cssColor(paintColor);
   ctx.lineWidth = p.strokeWidth || 1;
-  ctx.font = `${p.fontWeight || 'normal'} ${p.textSize}px ${p.typeface || 'Noto Sans CJK SC'}`;
+  ctx.font = `${p.fontStyle || 'normal'} ${p.fontWeight || 'normal'} ${p.textSize}px ${fontFamilyStack(p.typeface)}`;
   ctx.textAlign = p.textAlign || 'left';
   if (p.alpha !== undefined) ctx.globalAlpha = p.alpha;
 }

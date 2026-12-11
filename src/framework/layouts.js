@@ -1,4 +1,5 @@
 import { drawDrawable } from './drawables.js';
+import { fontFamilyStack } from './graphics.js';
 import {
   HORIZONTAL,
   MeasureSpec,
@@ -16,7 +17,7 @@ import {
 export class FrameLayout extends ViewGroup {
   constructor(context = null) {
     super(context);
-    this.foregroundGravity = 0x11;
+    this.foregroundGravity = 0x77;
     this.measureAllChildren = false;
   }
 
@@ -90,7 +91,7 @@ export class FrameLayout extends ViewGroup {
       const lp = child.layoutParams || this.generateDefaultLayoutParams();
       const width = child.getMeasuredWidth();
       const height = child.getMeasuredHeight();
-      let gravity = (lp.gravity ?? -1) === -1 ? 0x03 : lp.gravity;
+      let gravity = (lp.gravity ?? -1) === -1 ? 0x800033 : lp.gravity;
       let x = parentLeft + (lp.leftMargin || 0);
       let y = parentTop + (lp.topMargin || 0);
       if ((gravity & 0x01) === 0x01) {
@@ -176,8 +177,10 @@ export class HorizontalScrollView extends FrameLayout {
 
 export class LinearLayout extends ViewGroup {
   constructor(context = null) {
-    super(context);    this.orientation = HORIZONTAL;
-    this.gravity = 0x800003;
+    super(context);
+    this.orientation = HORIZONTAL;
+    // AOSP LinearLayout 默认 Gravity.START | Gravity.TOP。
+    this.gravity = 0x800033;
     this.baselineAligned = true;
     this.showDividers = 0;
     this.dividerDrawable = null;
@@ -1055,7 +1058,7 @@ export class Toolbar extends FrameLayout {
         const titleColor = theme?.titleTextColor;
         ctx.fillStyle = colorToCss(typeof titleColor === 'number' ? titleColor >>> 0 : 0xffffffff);
         const size = 20;
-        ctx.font = `${size}px 'Noto Sans CJK SC'`;
+        ctx.font = `${size}px ${fontFamilyStack('sans-serif')}`;
         ctx.textBaseline = 'middle';
         ctx.fillText(title, 16, height / 2);
       }
