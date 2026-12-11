@@ -9016,6 +9016,30 @@ assert.equal(cfg.locales, null);
   const formatterFields = defOf(DTF).staticFields;
   assert.ok(formatterFields.has('ISO_DATE_TIME:Ljava/time/format/DateTimeFormatter;'));
   assert.ok(formatterFields.has('RFC_1123_DATE_TIME:Ljava/time/format/DateTimeFormatter;'));
+
+  // AbstractMap.SimpleImmutableEntry：Map 遍历与 EvalEx 词典都依赖
+  const ENTRY = 'Ljava/util/AbstractMap$SimpleImmutableEntry;';
+  const ENTRY_IFACE = 'Ljava/util/Map$Entry;';
+  const entry = new (defOf(ENTRY).ctor)(vm, vm.allocateRawObject(ENTRY));
+  call(ENTRY, '<init>(Ljava/lang/Object;Ljava/lang/Object;)V', entry, ['k', 1]);
+  assert.equal(call(ENTRY_IFACE, 'getKey()Ljava/lang/Object;', entry), 'k');
+  assert.equal(call(ENTRY_IFACE, 'getValue()Ljava/lang/Object;', entry), 1);
+
+  // Arrays.stream + Collectors.toList：流式收集保持顺序
+  const ARR = 'Ljava/util/Arrays;';
+  const STREAM = 'Ljava/util/stream/Stream;';
+  const items = vm.newArray('[Ljava/lang/Object;', 3, ['a', 'b', 'c']);
+  const stream = stat(ARR, 'stream([Ljava/lang/Object;)Ljava/util/stream/Stream;', [items]);
+  const collector = stat('Ljava/util/stream/Collectors;', 'toList()Ljava/util/stream/Collector;', []);
+  const collected = call(STREAM, 'collect(Ljava/util/stream/Collector;)Ljava/lang/Object;', stream.$peer, [collector]);
+  assert.deepEqual((collected.$peer ?? collected).items, ['a', 'b', 'c']);
+  assert.equal(call(STREAM, 'count()J', stream.$peer), 3);
+
+  // Optional.of/orElse
+  const OPT = 'Ljava/util/Optional;';
+  const present = stat(OPT, 'of(Ljava/lang/Object;)Ljava/util/Optional;', ['x']);
+  assert.equal(call(OPT, 'isPresent()Z', present.$peer), 1);
+  assert.equal(call(OPT, 'orElse(Ljava/lang/Object;)Ljava/lang/Object;', present.$peer, ['y']), 'x');
 }
 
 console.log('framework state OK');

@@ -586,7 +586,6 @@ let textMeasureContext;
 let textMeasureProbed = false;
 const textMeasureCache = new Map();
 const TEXT_MEASURE_CACHE_LIMIT = 4096;
-let lastMeasureFont = '';
 
 function measureContext() {
   if (textMeasureProbed) return textMeasureContext;
@@ -635,7 +634,9 @@ export function measureTextWidth(text, textSize, typeface = 'sans-serif') {
   if (ctx) {
     try {
       const fontSpec = (Number(textSize) || 14) + 'px ' + fontFamilyStack(typeface);
-      if (fontSpec !== lastMeasureFont) { ctx.font = fontSpec; lastMeasureFont = fontSpec; }
+      // 共享的测量画布可能同时被绘制路径改过 font，这里每次都显式设置，
+      // 避免用上一次绘制遗留的字号量出错误宽度（会把宽度缓存成错值）。
+      ctx.font = fontSpec;
       const measured = ctx.measureText(String(text)).width;
       if (Number.isFinite(measured) && measured > 0) return measured;
     } catch (_error) {

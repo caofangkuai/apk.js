@@ -6206,6 +6206,40 @@ JAVA_CORE_CLASSES['Ljava/util/Map$Entry;'] = nativeDef('Ljava/util/Map$Entry;', 
   },
 });
 
+function setMapEntryFields(self, key, value) {
+  const peer = self?.$peer ?? self;
+  if (!peer) return;
+  peer.key = key ?? null;
+  peer.value = value ?? null;
+}
+
+// AOSP 的 AbstractMap.SimpleEntry / SimpleImmutableEntry：dex 里常直接 new 它们。
+JAVA_CORE_CLASSES['Ljava/util/AbstractMap$SimpleEntry;'] = nativeDef('Ljava/util/AbstractMap$SimpleEntry;', {
+  super: 'Ljava/util/Map$Entry;',
+  ctor: peerClass(function () {
+    this.key = null;
+    this.value = null;
+  }, { key: null, value: null }),
+  methods: {
+    '<init>(Ljava/lang/Object;Ljava/lang/Object;)V': (self, [key, value]) => setMapEntryFields(self, key, value),
+  },
+});
+
+JAVA_CORE_CLASSES['Ljava/util/AbstractMap$SimpleImmutableEntry;'] = nativeDef('Ljava/util/AbstractMap$SimpleImmutableEntry;', {
+  super: 'Ljava/util/Map$Entry;',
+  ctor: peerClass(function () {
+    this.key = null;
+    this.value = null;
+  }, { key: null, value: null }),
+  methods: {
+    '<init>(Ljava/lang/Object;Ljava/lang/Object;)V': (self, [key, value]) => setMapEntryFields(self, key, value),
+    'setValue(Ljava/lang/Object;)Ljava/lang/Object;': (self, _args, vm) => {
+      vm.throwException('Ljava/lang/UnsupportedOperationException;', 'SimpleImmutableEntry 不支持 setValue');
+      return null;
+    },
+  },
+});
+
 JAVA_CORE_CLASSES['Ljava/util/Map;'] = nativeDef('Ljava/util/Map;', {
   super: null,
   methods: {
@@ -6882,6 +6916,259 @@ function makeList(vm, items) {
   object.$peer = { items: [...items] };
   return object;
 }
+
+// ---- java.util.stream：EvalEx 等库用 Arrays.stream + Collectors 组装词典 ----
+function streamItems(self) {
+  const peer = self?.$peer ?? self;
+  return Array.isArray(peer?.items) ? peer.items : [];
+}
+
+function makeStream(vm, items, descriptor = 'Ljava/util/stream/Stream;') {
+  const object = vm.allocateRawObject(descriptor);
+  object.$peer = { items: [...items] };
+  return object;
+}
+
+function makeCollector(vm, kind, extra = {}) {
+  const object = vm.allocateRawObject('Ljava/util/stream/Collector;');
+  object.$peer = { kind, ...extra };
+  return object;
+}
+
+function collectorPeer(self) {
+  return self?.$peer ?? self;
+}
+
+const STREAM_METHODS = {
+  'map(Ljava/util/function/Function;)Ljava/util/stream/Stream;': (self, [mapper], vm) =>
+    makeStream(vm, streamItems(self).map((item) => vm.invokeByName('apply', '(Ljava/lang/Object;)Ljava/lang/Object;', mapper, [item]))),
+  'mapToObj(Ljava/util/function/IntFunction;)Ljava/util/stream/Stream;': (self, [mapper], vm) =>
+    makeStream(vm, streamItems(self).map((item) => vm.invokeByName('apply', '(I)Ljava/lang/Object;', mapper, [Number(item) | 0]))),
+  'mapToInt(Ljava/util/function/ToIntFunction;)Ljava/util/stream/IntStream;': (self, [mapper], vm) =>
+    makeStream(vm, streamItems(self).map((item) => Number(vm.invokeByName('applyAsInt', '(Ljava/lang/Object;)I', mapper, [item])) | 0), 'Ljava/util/stream/IntStream;'),
+  'flatMap(Ljava/util/function/Function;)Ljava/util/stream/Stream;': (self, [mapper], vm) => {
+    const result = [];
+    for (const item of streamItems(self)) {
+      const nested = vm.invokeByName('apply', '(Ljava/lang/Object;)Ljava/lang/Object;', mapper, [item]);
+      result.push(...streamItems(nested));
+    }
+    return makeStream(vm, result);
+  },
+  'filter(Ljava/util/function/Predicate;)Ljava/util/stream/Stream;': (self, [predicate], vm) =>
+    makeStream(vm, streamItems(self).filter((item) => vm.invokeByName('test', '(Ljava/lang/Object;)Z', predicate, [item]))),
+  'distinct()Ljava/util/stream/Stream;': (self) => {
+    const seen = new Set();
+    const result = [];
+    for (const item of streamItems(self)) {
+      const key = mapKey(item);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(item);
+    }
+    return makeStream(self?.$vm || self?.vm, result);
+  },
+  'sorted()Ljava/util/stream/Stream;': (self, _args, vm) =>
+    makeStream(vm, [...streamItems(self)].sort((a, b) => defaultArrayCompare(a, b))),
+  'sorted(Ljava/util/Comparator;)Ljava/util/stream/Stream;': (self, [comparator], vm) => {
+    const compare = comparatorFor(comparator, vm);
+    return makeStream(vm, [...streamItems(self)].sort(compare));
+  },
+  'limit(J)Ljava/util/stream/Stream;': (self, [limit], vm) =>
+    makeStream(vm, streamItems(self).slice(0, Math.max(0, Number(limit) | 0))),
+  'skip(J)Ljava/util/stream/Stream;': (self, [count], vm) =>
+    makeStream(vm, streamItems(self).slice(Math.max(0, Number(count) | 0))),
+  'peek(Ljava/util/function/Consumer;)Ljava/util/stream/Stream;': (self, [consumer], vm) => {
+    streamItems(self).forEach((item) => vm.invokeByName('accept', '(Ljava/lang/Object;)V', consumer, [item]));
+    return self;
+  },
+  'forEach(Ljava/util/function/Consumer;)V': (self, [consumer], vm) => {
+    streamItems(self).forEach((item) => vm.invokeByName('accept', '(Ljava/lang/Object;)V', consumer, [item]));
+  },
+  'forEachOrdered(Ljava/util/function/Consumer;)V': (self, [consumer], vm) => {
+    streamItems(self).forEach((item) => vm.invokeByName('accept', '(Ljava/lang/Object;)V', consumer, [item]));
+  },
+  'count()J': (self) => streamItems(self).length,
+  'anyMatch(Ljava/util/function/Predicate;)Z': (self, [predicate], vm) =>
+    streamItems(self).some((item) => vm.invokeByName('test', '(Ljava/lang/Object;)Z', predicate, [item])) ? 1 : 0,
+  'allMatch(Ljava/util/function/Predicate;)Z': (self, [predicate], vm) =>
+    streamItems(self).every((item) => vm.invokeByName('test', '(Ljava/lang/Object;)Z', predicate, [item])) ? 1 : 0,
+  'noneMatch(Ljava/util/function/Predicate;)Z': (self, [predicate], vm) =>
+    streamItems(self).some((item) => vm.invokeByName('test', '(Ljava/lang/Object;)Z', predicate, [item])) ? 0 : 1,
+  'findFirst()Ljava/util/Optional;': (self, _args, vm) => makeOptional(vm, streamItems(self)[0] ?? null),
+  'findAny()Ljava/util/Optional;': (self, _args, vm) => makeOptional(vm, streamItems(self)[0] ?? null),
+  'toArray()[Ljava/lang/Object;': (self, _args, vm) => {
+    const items = streamItems(self);
+    return vm.newArray('[Ljava/lang/Object;', items.length, items.slice());
+  },
+  'toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;': (self, [generator], vm) => {
+    const items = streamItems(self);
+    const array = vm.invokeByName('apply', '(I)Ljava/lang/Object;', generator, [items.length]);
+    if (array && Array.isArray(array.$data)) {
+      items.forEach((item, index) => { array.$data[index] = item; });
+      return array;
+    }
+    return vm.newArray('[Ljava/lang/Object;', items.length, items.slice());
+  },
+  'iterator()Ljava/util/Iterator;': (self, _args, vm) => makeIterator(vm, streamItems(self).slice()),
+  'collect(Ljava/util/stream/Collector;)Ljava/lang/Object;': (self, [collector], vm) => {
+    const items = streamItems(self);
+    const peer = collectorPeer(collector);
+    switch (peer?.kind) {
+      case 'set':
+        return makeSet(vm, items);
+      case 'join':
+        return items.map((item) => String(item ?? '')).join(peer.prefix ?? '');
+      case 'join3':
+        return (peer.prefix ?? '') + items.map((item) => String(item ?? '')).join(peer.delimiter ?? '') + (peer.suffix ?? '');
+      case 'count':
+        return items.length;
+      default:
+        return makeList(vm, items);
+    }
+  },
+};
+
+JAVA_CORE_CLASSES['Ljava/util/stream/Stream;'] = nativeDef('Ljava/util/stream/Stream;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () { this.items = []; }, { items: [] }),
+  staticMethods: {
+    'empty()Ljava/util/stream/Stream;': (_self, _args, vm) => makeStream(vm, []),
+    'of([Ljava/lang/Object;)Ljava/util/stream/Stream;': (_self, [items], vm) =>
+      makeStream(vm, Array.isArray(items?.$data) ? items.$data : (Array.isArray(items) ? items : [])),
+    'of(Ljava/lang/Object;)Ljava/util/stream/Stream;': (_self, [item], vm) => makeStream(vm, [item]),
+    'of(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/stream/Stream;': (_self, [a, b], vm) => makeStream(vm, [a, b]),
+    'concat(Ljava/util/stream/Stream;Ljava/util/stream/Stream;)Ljava/util/stream/Stream;': (_self, [a, b], vm) =>
+      makeStream(vm, [...streamItems(a), ...streamItems(b)]),
+  },
+  methods: STREAM_METHODS,
+});
+
+JAVA_CORE_CLASSES['Ljava/util/stream/IntStream;'] = nativeDef('Ljava/util/stream/IntStream;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () { this.items = []; }, { items: [] }),
+  staticMethods: {
+    'of([I)Ljava/util/stream/IntStream;': (_self, [items], vm) =>
+      makeStream(vm, Array.isArray(items?.$data) ? items.$data : [], 'Ljava/util/stream/IntStream;'),
+    'range(II)Ljava/util/stream/IntStream;': (_self, [start, end], vm) => {
+      const result = [];
+      for (let value = Number(start) | 0; value < (Number(end) | 0); value += 1) result.push(value);
+      return makeStream(vm, result, 'Ljava/util/stream/IntStream;');
+    },
+  },
+  methods: {
+    ...STREAM_METHODS,
+    'map(Ljava/util/function/IntUnaryOperator;)Ljava/util/stream/IntStream;': (self, [mapper], vm) =>
+      makeStream(vm, streamItems(self).map((item) => Number(vm.invokeByName('applyAsInt', '(I)I', mapper, [item])) | 0), 'Ljava/util/stream/IntStream;'),
+    'boxed()Ljava/util/stream/Stream;': (self, _args, vm) => makeStream(vm, streamItems(self).slice()),
+    'sum()I': (self) => streamItems(self).reduce((sum, item) => sum + (Number(item) | 0), 0) | 0,
+    'max()Ljava/util/OptionalInt;': (self, _args, vm) =>
+      makeOptional(vm, streamItems(self).length ? Math.max(...streamItems(self).map(Number)) : null, 'Ljava/util/OptionalInt;'),
+    'min()Ljava/util/OptionalInt;': (self, _args, vm) =>
+      makeOptional(vm, streamItems(self).length ? Math.min(...streamItems(self).map(Number)) : null, 'Ljava/util/OptionalInt;'),
+    'toArray()[I': (self, _args, vm) => vm.newArray('[I', streamItems(self).length, streamItems(self).slice()),
+  },
+});
+
+JAVA_CORE_CLASSES['Ljava/util/stream/Collectors;'] = nativeDef('Ljava/util/stream/Collectors;', {
+  super: 'Ljava/lang/Object;',
+  staticMethods: {
+    'toList()Ljava/util/stream/Collector;': (_self, _args, vm) => makeCollector(vm, 'list'),
+    'toUnmodifiableList()Ljava/util/stream/Collector;': (_self, _args, vm) => makeCollector(vm, 'list'),
+    'toSet()Ljava/util/stream/Collector;': (_self, _args, vm) => makeCollector(vm, 'set'),
+    'toUnmodifiableSet()Ljava/util/stream/Collector;': (_self, _args, vm) => makeCollector(vm, 'set'),
+    'joining()Ljava/util/stream/Collector;': (_self, _args, vm) => makeCollector(vm, 'join'),
+    'joining(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;': (_self, [delimiter], vm) =>
+      makeCollector(vm, 'join', { prefix: String(delimiter ?? '') }),
+    'joining(Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/util/stream/Collector;': (_self, [delimiter, prefix, suffix], vm) =>
+      makeCollector(vm, 'join3', { delimiter: String(delimiter ?? ''), prefix: String(prefix ?? ''), suffix: String(suffix ?? '') }),
+    'counting()Ljava/util/stream/Collector;': (_self, _args, vm) => makeCollector(vm, 'count'),
+    'toMap(Ljava/util/function/Function;Ljava/util/function/Function;)Ljava/util/stream/Collector;': (_self, _args, vm) => makeCollector(vm, 'list'),
+  },
+});
+
+function optionalPeer(self) {
+  return self?.$peer ?? self;
+}
+
+function makeOptional(vm, value, descriptor = 'Ljava/util/Optional;') {
+  const object = vm.allocateRawObject(descriptor);
+  const present = value !== null && value !== undefined;
+  object.$peer = { present, value: present ? value : null };
+  return object;
+}
+
+function optionalMethods(numeric) {
+  const getter = numeric ? 'getAsInt()I' : 'get()Ljava/lang/Object;';
+  return {
+    'isPresent()Z': (self) => (optionalPeer(self)?.present ? 1 : 0),
+    'isEmpty()Z': (self) => (optionalPeer(self)?.present ? 0 : 1),
+    [getter]: (self) => optionalPeer(self)?.value ?? (numeric ? 0 : null),
+    'toString()Ljava/lang/String;': (self) => {
+      const peer = optionalPeer(self);
+      return peer?.present ? `Optional[${peer.value}]` : 'Optional.empty';
+    },
+  };
+}
+
+JAVA_CORE_CLASSES['Ljava/util/Optional;'] = nativeDef('Ljava/util/Optional;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () { this.present = false; this.value = null; }, { present: false, value: null }),
+  staticMethods: {
+    'empty()Ljava/util/Optional;': (_self, _args, vm) => makeOptional(vm, null),
+    'of(Ljava/lang/Object;)Ljava/util/Optional;': (_self, [value], vm) => makeOptional(vm, value),
+    'ofNullable(Ljava/lang/Object;)Ljava/util/Optional;': (_self, [value], vm) => makeOptional(vm, value),
+  },
+  methods: {
+    ...optionalMethods(false),
+    'orElse(Ljava/lang/Object;)Ljava/lang/Object;': (self, [fallback]) => {
+      const peer = optionalPeer(self);
+      return peer?.present ? peer.value : fallback;
+    },
+    'orElseGet(Ljava/util/function/Supplier;)Ljava/lang/Object;': (self, [supplier], vm) => {
+      const peer = optionalPeer(self);
+      return peer?.present ? peer.value : vm.invokeByName('get', '()Ljava/lang/Object;', supplier, []);
+    },
+    'orElseThrow()Ljava/lang/Object;': (self, _args, vm) => {
+      const peer = optionalPeer(self);
+      if (peer?.present) return peer.value;
+      vm.throwException('Ljava/util/NoSuchElementException;', 'Optional 为空');
+      return null;
+    },
+    'ifPresent(Ljava/util/function/Consumer;)V': (self, [consumer], vm) => {
+      const peer = optionalPeer(self);
+      if (peer?.present) vm.invokeByName('accept', '(Ljava/lang/Object;)V', consumer, [peer.value]);
+    },
+    'map(Ljava/util/function/Function;)Ljava/util/Optional;': (self, [mapper], vm) => {
+      const peer = optionalPeer(self);
+      return peer?.present
+        ? makeOptional(vm, vm.invokeByName('apply', '(Ljava/lang/Object;)Ljava/lang/Object;', mapper, [peer.value]))
+        : makeOptional(vm, null);
+    },
+    'filter(Ljava/util/function/Predicate;)Ljava/util/Optional;': (self, [predicate], vm) => {
+      const peer = optionalPeer(self);
+      if (!peer?.present) return makeOptional(vm, null);
+      return vm.invokeByName('test', '(Ljava/lang/Object;)Z', predicate, [peer.value]) ? makeOptional(vm, peer.value) : makeOptional(vm, null);
+    },
+  },
+});
+
+JAVA_CORE_CLASSES['Ljava/util/OptionalInt;'] = nativeDef('Ljava/util/OptionalInt;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () { this.present = false; this.value = 0; }, { present: false, value: 0 }),
+  staticMethods: {
+    'empty()Ljava/util/OptionalInt;': (_self, _args, vm) => makeOptional(vm, null, 'Ljava/util/OptionalInt;'),
+    'of(I)Ljava/util/OptionalInt;': (_self, [value], vm) => makeOptional(vm, Number(value) | 0, 'Ljava/util/OptionalInt;'),
+  },
+  methods: {
+    ...optionalMethods(true),
+    'orElse(I)I': (self, [fallback]) => {
+      const peer = optionalPeer(self);
+      return peer?.present ? peer.value : Number(fallback) | 0;
+    },
+  },
+});
+
+
 
 function getRuntimeSingleton(vm) {
   if (!vm.__runtimeSingleton) {
@@ -12495,15 +12782,38 @@ CLASS_METHODS.set('getEnumConstants()[Ljava/lang/Object;', (self, _args, vm) => 
   });
   return array;
 });
-CLASS_METHODS.set('getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;', () => null);
-CLASS_METHODS.set('isAnnotationPresent(Ljava/lang/Class;)Z', () => 0);
-CLASS_METHODS.set('getAnnotationsByType(Ljava/lang/Class;)[Ljava/lang/annotation/Annotation;', (_self, _args, vm) =>
-  vm.newArray('[Ljava/lang/annotation/Annotation;', 0, null));
-CLASS_METHODS.set('getAnnotations()[Ljava/lang/annotation/Annotation;', (_self, _args, vm) =>
-  vm.newArray('[Ljava/lang/annotation/Annotation;', 0, null));
-CLASS_METHODS.set('getDeclaredAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;', () => null);
-CLASS_METHODS.set('getDeclaredAnnotations()[Ljava/lang/annotation/Annotation;', (_self, _args, vm) =>
-  vm.newArray('[Ljava/lang/annotation/Annotation;', 0, null));
+// Class 的类级注解来自 dex annotations_directory，挂在 Class peer 的 annotations 上。
+function classAnnotationList(self) {
+  const peer = self?.$peer || self;
+  return Array.isArray(peer?.annotations) ? peer.annotations : [];
+}
+function classAnnotationDescriptor(type) {
+  return type?.$descriptor || type?.$peer?.$descriptor || type?.$peer?.descriptor;
+}
+function findClassAnnotation(self, type) {
+  const descriptor = classAnnotationDescriptor(type);
+  if (!descriptor) return null;
+  return classAnnotationList(self).find((entry) => entry.type === descriptor) || null;
+}
+CLASS_METHODS.set('getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;', (self, [type], vm) => {
+  const found = findClassAnnotation(self, type);
+  return found ? annotationObject(vm, found) : null;
+});
+CLASS_METHODS.set('getDeclaredAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;', (self, [type], vm) => {
+  const found = findClassAnnotation(self, type);
+  return found ? annotationObject(vm, found) : null;
+});
+CLASS_METHODS.set('isAnnotationPresent(Ljava/lang/Class;)Z', (self, [type]) => (findClassAnnotation(self, type) ? 1 : 0));
+CLASS_METHODS.set('getAnnotations()[Ljava/lang/annotation/Annotation;', (self, _args, vm) =>
+  vm.newArray('[Ljava/lang/annotation/Annotation;', classAnnotationList(self).length,
+    classAnnotationList(self).map((entry) => annotationObject(vm, entry))));
+CLASS_METHODS.set('getDeclaredAnnotations()[Ljava/lang/annotation/Annotation;', (self, _args, vm) =>
+  vm.newArray('[Ljava/lang/annotation/Annotation;', classAnnotationList(self).length,
+    classAnnotationList(self).map((entry) => annotationObject(vm, entry))));
+CLASS_METHODS.set('getAnnotationsByType(Ljava/lang/Class;)[Ljava/lang/annotation/Annotation;', (self, [type], vm) => {
+  const found = findClassAnnotation(self, type);
+  return vm.newArray('[Ljava/lang/annotation/Annotation;', found ? 1 : 0, found ? [annotationObject(vm, found)] : []);
+});
 
 // ---- android.app.ActivityManager 补全 ----
 const ACT_METHODS = JAVA_CORE_CLASSES['Landroid/app/ActivityManager;'].methods;
@@ -17163,6 +17473,10 @@ for (const signature of ['list(Ljava/io/PrintStream;)V', 'list(Ljava/io/PrintWri
 /* ===== Arrays 视图切分 / AbstractList / ThreadLocalRandom / 读写锁 / Instant ===== */
 
 const ARRAYS_STATIC = JAVA_CORE_CLASSES['Ljava/util/Arrays;'].staticMethods;
+ARRAYS_STATIC.set('stream([Ljava/lang/Object;)Ljava/util/stream/Stream;', (_self, [array], vm) =>
+  makeStream(vm, arrayValues(array).slice()));
+ARRAYS_STATIC.set('stream([I)Ljava/util/stream/IntStream;', (_self, [array], vm) =>
+  makeStream(vm, arrayValues(array).map((value) => Number(value) | 0), 'Ljava/util/stream/IntStream;'));
 
 function arraysSlice(array, from, to) {
   const data = array?.$data || [];

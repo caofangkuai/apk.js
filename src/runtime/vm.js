@@ -422,7 +422,14 @@ export class JavaVM {
     if (!this.classObjects) this.classObjects = new Map();
     if (!this.classObjects.has(descriptor)) {
       // Class 对象描述的是“另一个类”，自身类型固定是 java.lang.Class。
-      const peer = { $descriptor: descriptor, $nativeClass: 'Ljava/lang/Class;', $name: descriptorToName(descriptor) };
+      // dex 里解析出的类级注解要挂到 Class 对象上，Class.getAnnotation 依赖它。
+      const runtimeClass = this.registry.resolve(descriptor);
+      const peer = {
+        $descriptor: descriptor,
+        $nativeClass: 'Ljava/lang/Class;',
+        $name: descriptorToName(descriptor),
+        annotations: runtimeClass?.dexClass?.annotations || [],
+      };
       this.classObjects.set(descriptor, peer);
     }
     return this.classObjects.get(descriptor);
