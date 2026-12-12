@@ -185,7 +185,7 @@ dbg*.tmp.mjs
 *.tmp.mjs
 
 # Debug artifacts
-image-debug/*.tmp.png
+image-debug/
 tests/debug/node_modules/
 
 # VitePress build output

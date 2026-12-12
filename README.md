@@ -21,6 +21,18 @@ Run Android APKs in the browser with plain JavaScript. apk.js parses `classes.de
 
 <p align="center"><em>DeviceInfoHW running in apk.js — overflow menu and navigation drawer.</em></p>
 
+## Tested apps
+
+These screenshots are rendered from real APKs through the framework with `tools/apk-smoke.mjs` (node-canvas, 720×1520, scaled down). Each page is also checked for uncaught exceptions and unbound framework methods.
+
+| App | Screenshots |
+| --- | --- |
+| **hello-dex**<br>`samples/hello-dex.apk` | <img src="screenshots/apps/hello-dex/main.png" width="160" alt="hello-dex main screen"><br>Main screen | <img src="screenshots/apps/hello-dex/input-echo.png" width="160" alt="hello-dex input echo"><br>Input echo | <img src="screenshots/apps/hello-dex/second-activity.png" width="160" alt="hello-dex second activity"><br>Second Activity |
+| **Device Info HW** 5.4.1 | <img src="screenshots/apps/device-info-hw/general.png" width="160" alt="Device Info HW general tab"><br>General | <img src="screenshots/apps/device-info-hw/chipset.png" width="160" alt="Device Info HW chipset tab"><br>CPU / GPU | <img src="screenshots/apps/device-info-hw/battery.png" width="160" alt="Device Info HW battery tab"><br>Battery |
+| **Fossify Notes** 1.7.0 | <img src="screenshots/apps/fossify-notes/new-note.png" width="160" alt="Fossify Notes new note dialog"><br>New note |
+| **Fossify Calculator** 1.4.0 | <img src="screenshots/apps/fossify-calculator/unit-converter.png" width="160" alt="Fossify Calculator unit converter"><br>Unit converter | <img src="screenshots/apps/fossify-calculator/temperature.png" width="160" alt="Fossify Calculator temperature conversion"><br>Temperature |
+| **Fossify Clock** 1.6.0 | <img src="screenshots/apps/fossify-clock/clock.png" width="160" alt="Fossify Clock clock tab"><br>Clock |
+
 ## Features
 
 - **Pure frontend.** Unpacking, parsing, execution and rendering all happen inside the browser. There is no backend.
@@ -206,7 +218,7 @@ During development, `npm run build:dev` produces an unminified bundle with sourc
 │   └── framework/            # Canvas Android Framework subset
 ├── tests/                    # Regression tests
 │   └── debug/                # Ad-hoc debugging scripts kept for reference
-├── image-debug/              # node-canvas renders of real APKs
+├── image-debug/              # Local node-canvas renders (generated, not committed)
 ├── tools/                    # Sample APK build script and render helper
 ├── docs/                     # VitePress documentation site
 └── vendor/jszip.min.js       # JSZip (provided globally)

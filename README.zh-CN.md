@@ -21,6 +21,18 @@
 
 <p align="center"><em>DeviceInfoHW 在 apk.js 中运行——溢出菜单与抽屉导航。</em></p>
 
+## 已测试应用
+
+下表中的效果图由 `tools/apk-smoke.mjs` 用真实 APK 渲染（node-canvas，720×1520，已等比缩小）。每个页面同时检查未捕获异常与未绑定的 Framework 方法。
+
+| 软件 | 效果图 |
+| --- | --- |
+| **hello-dex**<br>`samples/hello-dex.apk` | <img src="screenshots/apps/hello-dex/main.png" width="160" alt="hello-dex 主界面"><br>主界面 | <img src="screenshots/apps/hello-dex/input-echo.png" width="160" alt="hello-dex 输入回显"><br>输入回显 | <img src="screenshots/apps/hello-dex/second-activity.png" width="160" alt="hello-dex 第二个 Activity"><br>第二个 Activity |
+| **Device Info HW** 5.4.1 | <img src="screenshots/apps/device-info-hw/general.png" width="160" alt="Device Info HW 常规页"><br>常规 | <img src="screenshots/apps/device-info-hw/chipset.png" width="160" alt="Device Info HW 芯片页"><br>CPU / GPU | <img src="screenshots/apps/device-info-hw/battery.png" width="160" alt="Device Info HW 电池页"><br>电池 |
+| **Fossify Notes** 1.7.0 | <img src="screenshots/apps/fossify-notes/new-note.png" width="160" alt="Fossify Notes 新建笔记"><br>新建笔记 |
+| **Fossify Calculator** 1.4.0 | <img src="screenshots/apps/fossify-calculator/unit-converter.png" width="160" alt="Fossify Calculator 单位换算"><br>单位换算 | <img src="screenshots/apps/fossify-calculator/temperature.png" width="160" alt="Fossify Calculator 温度换算"><br>温度换算 |
+| **Fossify Clock** 1.6.0 | <img src="screenshots/apps/fossify-clock/clock.png" width="160" alt="Fossify Clock 时钟页"><br>时钟 |
+
 ## 特性
 
 - **纯前端。** 解压、解析、执行、渲染都在浏览器内完成，没有后端服务。
@@ -206,7 +218,7 @@ await sim.loadFromFile(file);
 │   └── framework/            # Canvas 版 Android Framework 子集
 ├── tests/                    # 回归测试
 │   └── debug/                # 开发期调试脚本，留作参考
-├── image-debug/              # 真实 APK 的 node-canvas 出图
+├── image-debug/              # 本地 node-canvas 出图（生成物，不提交）
 ├── tools/                    # 示例 APK 构建脚本与渲染工具
 ├── docs/                     # VitePress 文档站
 └── vendor/jszip.min.js       # JSZip（全局提供）
