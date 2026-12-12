@@ -4623,6 +4623,9 @@ const GLES11_BUFFER_METHODS = {
   'glBufferSubData(IIILjava/nio/Buffer;)V': GLES_METHODS['glBufferSubData(IIILjava/nio/Buffer;)V'],
   'glDeleteBuffers(I[II)V': GLES_METHODS['glDeleteBuffers(I[II)V'],
   'glIsBuffer(I)Z': GLES_METHODS['glIsBuffer(I)Z'],
+  'glGetBufferParameteriv(II[II)V': GLES_API_COMPAT['glGetBufferParameteriv(II[II)V'],
+  'glGetBufferParameteriv(IILjava/nio/IntBuffer;)V': GLES_API_COMPAT['glGetBufferParameteriv(IILjava/nio/IntBuffer;)V'],
+  'glGetBufferPointerv(II)Ljava/nio/Buffer;': GLES_API_COMPAT['glGetBufferPointerv(II)Ljava/nio/Buffer;'],
   'glDrawElements(IIILjava/nio/Buffer;)V': GL10Methods['glDrawElements(IIILjava/nio/Buffer;)V'],
 };
 
