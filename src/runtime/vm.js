@@ -52,6 +52,7 @@ export class JavaVM {
     this.invocationCount = 0;
     this.nativeCallLog = [];
     this.hooks = options.hooks || null;
+    this.glContextFactory = options.glContextFactory || null;
     this.xposed = options.xposed instanceof XposedRuntime ? options.xposed : new XposedRuntime(this);
     this.xposed.bind(this);
   }

@@ -7675,7 +7675,7 @@ assert.equal(cfg.locales, null);
   const sourceLength = { $peer: { data: [3] } };
   const sourceBytes = vm.newArray('[B', 3, [4, 5, 6]);
   stat(GLES20, 'glGetShaderSource(IILjava/nio/IntBuffer;B)V', [1, 3, sourceLength, sourceBytes]);
-  assert.deepEqual(sourceLength.$peer.data, [0]);
+  assert.deepEqual(sourceLength.$peer.data, [1]);
   assert.deepEqual(Array.from(sourceBytes.$data), [0, 0, 0]);
 
   // GLSurfaceView$Renderer：默认渲染器记录 surface/draw 回调

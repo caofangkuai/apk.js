@@ -74,6 +74,7 @@ import { DecorView, SurfaceScreen, Window, createCanvasAdapter } from './window.
 import { DRAWABLE_CLASSES, OUTLINE_CLASSES, SHADER_CLASSES, drawableObject } from './drawables.js';
 import { WEBKIT_CLASSES, uriObject, createWebMessagePortPair } from './webkit.js';
 import { OPENGL_CLASSES } from './opengl.js';
+import { NIO_CLASSES } from './nio.js';
 import { handleBrowserIntent, uriVirtualPath, triggerBrowserDownload } from './browser-io.js';
 
 export const FRAMEWORK_CLASSES = {};
@@ -33746,6 +33747,7 @@ function resolveArrayItems(vm, resId) {
   );
 
   defs.push(...Object.values(OPENGL_CLASSES));
+  defs.push(...Object.values(NIO_CLASSES));
   defs.push(...Object.values(OUTLINE_CLASSES));
   defs.push(...Object.values(SHADER_CLASSES));
   defs.push(...Object.values(DRAWABLE_CLASSES));

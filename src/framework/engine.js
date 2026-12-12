@@ -182,6 +182,7 @@ export class EmulatorEngine {
       maxFrames: this.options.maxFrames || 512,
       hooks: this.hooks,
       xposed: this.xposed,
+      glContextFactory: this.options.glContextFactory || null,
     });
     this.vm = vm;
     vm.nightMode = this.options.nightMode ?? null;
