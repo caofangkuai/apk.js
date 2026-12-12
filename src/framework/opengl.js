@@ -1787,6 +1787,7 @@ uniform mat4 uTexMatrix;
 uniform mat3 uNormalMatrix;
 uniform bool uLighting;
 uniform bool uColorMaterial;
+uniform float uPointSize;
 uniform vec3 uLight0Dir;
 uniform vec4 uLight0Color;
 uniform vec3 uLight1Dir;
@@ -1800,6 +1801,7 @@ varying float vFogDepth;
 void main() {
   vec4 viewPosition = uModelView * vec4(aPosition, 1.0);
   gl_Position = uMVP * vec4(aPosition, 1.0);
+  gl_PointSize = uPointSize;
   if (uLighting) {
     vec3 n = normalize(uNormalMatrix * aNormal);
     float d0 = max(dot(n, normalize(uLight0Dir)), 0.0);
@@ -1866,6 +1868,7 @@ void main() {
 const FF_UNIFORMS = [
   'uMVP', 'uModelView', 'uTexMatrix', 'uNormalMatrix',
   'uLighting', 'uColorMaterial',
+  'uPointSize',
   'uLight0Dir', 'uLight0Color', 'uLight1Dir', 'uLight1Color',
   'uGlobalAmbient', 'uMaterialAmbient', 'uMaterialDiffuse',
   'uTexture', 'uUseTexture', 'uTexEnv',
@@ -2086,6 +2089,11 @@ function fixedFunctionDraw(state, mode, first, count, indices) {
       texcoordData[vertex * 2] = pointerComponent(texcoordPointer, vertex, 0, false);
       texcoordData[vertex * 2 + 1] = texcoordPointer.size > 1 ? pointerComponent(texcoordPointer, vertex, 1, false) : 0;
     }
+  } else if (state.multiTexCoords?.[0]) {
+    for (let vertex = 0; vertex < vertexCount; vertex++) {
+      texcoordData[vertex * 2] = state.multiTexCoords[0][0];
+      texcoordData[vertex * 2 + 1] = state.multiTexCoords[0][1];
+    }
   }
 
   gl.useProgram(ff.program);
@@ -2111,6 +2119,7 @@ function fixedFunctionDraw(state, mode, first, count, indices) {
   const lightingEnabled = state.caps.has(GL_LIGHTING);
   if (ff.uniforms.uLighting) gl.uniform1i(ff.uniforms.uLighting, lightingEnabled ? 1 : 0);
   if (ff.uniforms.uColorMaterial) gl.uniform1i(ff.uniforms.uColorMaterial, state.caps.has(GL_COLOR_MATERIAL) ? 1 : 0);
+  if (ff.uniforms.uPointSize) gl.uniform1f(ff.uniforms.uPointSize, state.pointSize || 1);
   const light0 = state.lighting.lights[0];
   const light1 = state.lighting.lights[1];
   if (ff.uniforms.uLight0Dir) gl.uniform3fv(ff.uniforms.uLight0Dir, new Float32Array(normalize3([-light0.position[0], -light0.position[1], -light0.position[2]])));
@@ -2341,7 +2350,9 @@ const GL10Methods = {
   'glNormal3x(III)V': (self, [x, y, z], vm) => {
     stateOf(self, vm).currentNormal = [toInt(x) / 65536, toInt(y) / 65536, toInt(z) / 65536];
   },
-  'glShadeModel(I)V': () => undefined,
+  'glShadeModel(I)V': (self, [mode], vm) => {
+    stateOf(self, vm).shadeModel = toInt(mode);
+  },
 
   /* ---- 顶点数组 ---- */
   'glEnableClientState(I)V': (self, [capability], vm) => {
@@ -2485,10 +2496,26 @@ const GL10Methods = {
     state.alphaTest.func = toInt(func);
     state.alphaTest.ref = toInt(reference) / 65536;
   },
-  'glMultiTexCoord4f(IFFFF)V': () => undefined,
-  'glMultiTexCoord4x(IIIII)V': () => undefined,
-  'glPointSize(F)V': () => undefined,
-  'glPointSizex(I)V': () => undefined,
+  'glMultiTexCoord4f(IFFFF)V': (self, [unit, s, t, r, q], vm) => {
+    const state = stateOf(self, vm);
+    const raw = toInt(unit);
+    const index = raw >= 0x84c0 ? raw - 0x84c0 : raw;
+    if (!state.multiTexCoords) state.multiTexCoords = {};
+    state.multiTexCoords[index] = [Number(s) || 0, Number(t) || 0, Number(r) || 0, Number(q) || 1];
+  },
+  'glMultiTexCoord4x(IIIII)V': (self, [unit, s, t, r, q], vm) => {
+    const state = stateOf(self, vm);
+    const raw = toInt(unit);
+    const index = raw >= 0x84c0 ? raw - 0x84c0 : raw;
+    if (!state.multiTexCoords) state.multiTexCoords = {};
+    state.multiTexCoords[index] = [toInt(s) / 65536, toInt(t) / 65536, toInt(r) / 65536, toInt(q) / 65536];
+  },
+  'glPointSize(F)V': (self, [size], vm) => {
+    stateOf(self, vm).pointSize = Math.max(1, Number(size) || 1);
+  },
+  'glPointSizex(I)V': (self, [size], vm) => {
+    stateOf(self, vm).pointSize = Math.max(1, toInt(size) / 65536);
+  },
 
   /* ---- 查询 ---- */
   'glGetIntegerv(I[II)V': (self, [name, values, offset], vm) => {
@@ -3849,10 +3876,7 @@ const GLES30_EXTRA = {
     void names;
     writeIntOutput(indices, new Array(arrayLength(names)).fill(0));
   },
-  'glGetActiveUniformsiv(II[III[II)V': (_self, _args, vm) => {
-    const state = stateOf(null, vm);
-    void state;
-  },
+  'glGetActiveUniformsiv(II[III[II)V': GLES20_EXTRA['glGetActiveUniformsiv(II[III[II)V'],
   'glGetActiveUniformBlockiv(IIILjava/nio/IntBuffer;)V': (_self, [program, index, pname, params], vm) => {
     const state = stateOf(null, vm);
     const gl = glOf(state);
@@ -3869,7 +3893,20 @@ const GLES30_EXTRA = {
     if (!gl || !object || !gl.getActiveUniformBlockName) return '';
     return String(gl.getActiveUniformBlockName(object, toInt(index)) || '');
   },
-  'glGetSynciv(JII[II[II)V': () => undefined,
+  'glGetSynciv(JII[II[II)V': (_self, [sync, pname, bufSize, length, values], vm) => {
+    void sync; void vm;
+    const name = toInt(pname);
+    let value = 0;
+    if (name === 0x9114) value = 0x911a; // GL_SYNC_STATUS -> GL_SIGNALED
+    else if (name === 0x9113) value = 0x9117; // GL_SYNC_CONDITION -> GL_SYNC_GPU_COMMANDS_COMPLETE
+    else if (name === 0x9115) value = 0; // GL_SYNC_FLAGS
+    writeIntOutput(length, [1]);
+    const data = Array.isArray(values?.$data) ? values.$data : Array.isArray(values?.$peer?.data) ? values.$peer.data : null;
+    if (data) {
+      const count = Math.min(data.length, Math.max(0, toInt(bufSize)) || data.length);
+      for (let i = 0; i < count; i++) data[i] = i === 0 ? value : 0;
+    }
+  },
 };
 
 const GLES20 = nativeDef('Landroid/opengl/GLES20;', {
