@@ -2,9 +2,9 @@
 
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
-- 源文件：21
-- 注册的 native 类：554
-- 方法/构造函数键（静态统计）：13972
+- 源文件：22
+- 注册的 native 类：560
+- 方法/构造函数键（静态统计）：14254
 
 ## Native 类清单
 
@@ -151,8 +151,14 @@
 | `Landroid/media/RingtoneManager;` | registry.js |
 | `Landroid/net/wifi/WifiInfo;` | registry.js |
 | `Landroid/net/wifi/WifiManager;` | registry.js |
+| `Landroid/opengl/GLES10;` | opengl.js |
+| `Landroid/opengl/GLES11;` | opengl.js |
+| `Landroid/opengl/GLES20;` | opengl.js |
+| `Landroid/opengl/GLES30;` | opengl.js |
 | `Landroid/opengl/GLSurfaceView;` | opengl.js |
 | `Landroid/opengl/GLSurfaceView$Renderer;` | opengl.js |
+| `Landroid/opengl/GLUtils;` | opengl.js |
+| `Landroid/opengl/Matrix;` | opengl.js |
 | `Landroid/os/AsyncTask;` | registry.js |
 | `Landroid/os/BaseBundle;` | registry.js |
 | `Landroid/os/BatteryManager;` | registry.js |
@@ -558,7 +564,7 @@
 | `Ljavax/microedition/khronos/egl/EGL;` | opengl.js |
 | `Ljavax/microedition/khronos/egl/EGL10;` | opengl.js |
 | `Ljavax/microedition/khronos/opengles/GL;` | opengl.js |
-| `Ljavax/microedition/khronos/opengles/GL10;` | opengl.js |
+| `Ljavax/microedition/khronos/opengles/GL11;` | opengl.js |
 | `Ljavax/net/ssl/HttpsURLConnection;` | java-core.js |
 | `Ljavax/net/ssl/SSLException;` | java-core.js |
 | `Lorg/json/JSONArray;` | registry.js |
