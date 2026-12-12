@@ -214,7 +214,7 @@ stat(GLES20, 'glUniform4f(IFFFF)V', [uniform, 0.1, 0.2, 0.3, 0.4]);
 const uniformCall = mock.last('uniform4f');
 assert.equal(uniformCall.args[0].name, 'uColor');
 assert.deepEqual(uniformCall.args.slice(1), [0.1, 0.2, 0.3, 0.4]);
-stat(GLES20, 'glUniform1fv(I[FI)V', [uniform, 2, vm.newArray('[F', 2, [numberToFloatBits(0.5), numberToFloatBits(0.25)])]);
+stat(GLES20, 'glUniform1fv(II[FI)V', [uniform, 2, vm.newArray('[F', 2, [numberToFloatBits(0.5), numberToFloatBits(0.25)])]);
 const uniformArrayCall = mock.last('uniform1fv');
 assert.deepEqual(Array.from(uniformArrayCall.args[1]), [0.5, 0.25]);
 const matrixBits = vm.newArray('[F', 16, [
@@ -223,7 +223,7 @@ const matrixBits = vm.newArray('[F', 16, [
   0, 0, numberToFloatBits(2), 0,
   numberToFloatBits(1), numberToFloatBits(2), numberToFloatBits(3), 1,
 ]);
-stat(GLES20, 'glUniformMatrix4fv(IZ[FI)V', [uniform, 1, false, matrixBits]);
+stat(GLES20, 'glUniformMatrix4fv(IIZ[FI)V', [uniform, 1, false, matrixBits]);
 assert.deepEqual(Array.from(mock.last('uniformMatrix4fv').args[2]).slice(0, 3), [2, 0, 0]);
 assert.deepEqual(Array.from(mock.last('uniformMatrix4fv').args[2]).slice(12, 15), [1, 2, 3]);
 
@@ -397,12 +397,33 @@ assert.equal(stat(GLUtils, 'getInternalFormat(Landroid/graphics/Bitmap;)I', [bit
 /* 5. GL10 API 完整面与无工厂时的默认画布尺寸 */
 const GL10_API = 'Ljavax/microedition/khronos/opengles/GL10;';
 assert.ok(defOf(GL10_API).methods.has('glReadPixels(IIIIIILjava/nio/Buffer;)V'), 'GL10 应提供 glReadPixels');
-assert.ok(defOf(GL10_API).methods.has('glNormalPointer(ILjava/nio/Buffer;)V'), 'GL10 应提供 glNormalPointer');
+assert.ok(defOf(GL10_API).methods.has('glNormalPointer(IILjava/nio/Buffer;)V'), 'GL10 应提供 glNormalPointer');
 const bareVm = new JavaVM({});
 registerFrameworkNativeClasses(bareVm);
 for (const cls of Object.values(JAVA_CORE_CLASSES)) bareVm.registry.registerNative(cls);
 const bareViewport = bareVm.newArray('[I', 4, [0, 0, 0, 0]);
 bareVm.registry.resolve(GLES20).nativeDef.staticMethods.get('glGetIntegerv(I[II)V')(null, [0x0ba2, bareViewport, 0], bareVm);
 assert.deepEqual(bareViewport.$data, [0, 0, 720, 1520]);
+const realSignatures = [
+  'glUniform1fv(II[FI)V',
+  'glUniform4fv(IILjava/nio/FloatBuffer;)V',
+  'glUniform1iv(II[II)V',
+  'glUniformMatrix4fv(IIZ[FI)V',
+  'glUniformMatrix4x3fv(IIZLjava/nio/FloatBuffer;)V',
+  'glGetActiveAttrib(III[II[II[II[BI)V',
+  'glGetActiveUniform(III[II[II[II[BI)V',
+  'glCopyTexImage2D(IIIIIIII)V',
+  'glTexParameterfv(IILjava/nio/FloatBuffer;)V',
+  'glReadPixels(IIIIIII)V',
+  'glMapBufferRange(IIII)Ljava/nio/Buffer;',
+  'glVertexAttribI4i(IIIII)V',
+  'glClearBufferfv(II[FI)V',
+  'glDrawBuffers(ILjava/nio/IntBuffer;)V',
+  'glGenSamplers(I[II)V',
+  'glGetStringi(II)Ljava/lang/String;',
+];
+for (const signature of realSignatures) {
+  assert.ok(defOf('Landroid/opengl/GLES30;').staticMethods.has(signature), `GLES30 缺少真实签名 ${signature}`);
+}
 
 console.log('opengl: ok');

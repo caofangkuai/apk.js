@@ -510,6 +510,8 @@ function createGlState(vm, options = {}) {
       renderbuffer: new Map(),
       vertexArray: new Map(),
       sampler: new Map(),
+      query: new Map(),
+      transformFeedback: new Map(),
     },
     shaderTypes: new Map(),
     shaderSources: new Map(),
@@ -794,6 +796,108 @@ function uniformMatrix(state, location, count, transpose, source, size) {
   if (size === 2 && gl.uniformMatrix2fv) gl.uniformMatrix2fv(loc, false, data);
   else if (size === 3 && gl.uniformMatrix3fv) gl.uniformMatrix3fv(loc, false, data);
   else if (size === 4 && gl.uniformMatrix4fv) gl.uniformMatrix4fv(loc, false, data);
+}
+
+function uniformArrayFloats(state, location, count, source, components) {
+  const gl = glOf(state);
+  const loc = resolveUniformLocation(state, location);
+  if (!gl || !loc) return;
+  const total = (toInt(count) || 1) * components;
+  const data = new Float32Array(uniformFloatValues(source, total));
+  const method = gl[`uniform${components}fv`];
+  if (method) method.call(gl, loc, data);
+}
+
+function uniformArrayInts(state, location, count, source, components) {
+  const gl = glOf(state);
+  const loc = resolveUniformLocation(state, location);
+  if (!gl || !loc) return;
+  const total = (toInt(count) || 1) * components;
+  const data = new Int32Array(uniformIntValues(source, total).map((value) => toInt(value)));
+  const method = gl[`uniform${components}iv`];
+  if (method) method.call(gl, loc, data);
+}
+
+function uniformArrayUints(state, location, count, source, components) {
+  const gl = glOf(state);
+  const loc = resolveUniformLocation(state, location);
+  if (!gl || !loc) return;
+  const total = (toInt(count) || 1) * components;
+  const data = new Uint32Array(uniformIntValues(source, total).map((value) => toInt(value) >>> 0));
+  const method = gl[`uniform${components}uiv`];
+  if (method) method.call(gl, loc, data);
+}
+
+function uniformMatrixNxM(state, location, count, transpose, source, rows, columns = rows) {
+  const gl = glOf(state);
+  const loc = resolveUniformLocation(state, location);
+  if (!gl || !loc) return;
+  const total = Math.max(1, toInt(count)) * rows * columns;
+  const floats = uniformFloatValues(source, total);
+  let data = new Float32Array(floats);
+  if (transpose) {
+    data = new Float32Array(total);
+    for (let m = 0; m < Math.max(1, toInt(count)); m++) {
+      const base = m * rows * columns;
+      for (let column = 0; column < columns; column++) {
+        for (let row = 0; row < rows; row++) {
+          data[base + column * rows + row] = floats[base + row * columns + column];
+        }
+      }
+    }
+  }
+  const method = gl[`uniformMatrix${rows}x${columns}fv`] || gl[`uniformMatrix${rows}fv`];
+  if (method) method.call(gl, loc, false, data);
+}
+
+function writeBufferOrArrayFloat(target, values) {
+  if (target?.$peer?.kind === 'buffer') {
+    writeBufferValues(target, values.map((value) => Number(value) || 0), target.$peer.position);
+    return;
+  }
+  writeFloatOutput(target, values);
+}
+
+function glValues(value) {
+  if (typeof value === 'number' || typeof value === 'bigint') return [value];
+  if (Array.isArray(value) || ArrayBuffer.isView(value)) return Array.from(value, (item) => Number(item));
+  return [];
+}
+
+function fillLongBuffer(target, values) {
+  if (!target) return;
+  if (target.$peer?.kind === 'buffer') {
+    writeBufferValues(target, values.map((value) => BigInt(value)), target.$peer.position);
+    return;
+  }
+  const data = Array.isArray(target.$data) ? target.$data : Array.isArray(target.$peer?.data) ? target.$peer.data : null;
+  if (!data) return;
+  const count = Math.min(data.length, values.length);
+  for (let i = 0; i < count; i++) data[i] = BigInt(values[i]);
+}
+
+function activeUniformBlock(state, program, blockIndex) {
+  const gl = glOf(state);
+  const object = programObject(state, toInt(program));
+  if (!gl || !object || !gl.getActiveUniformBlockName) return null;
+  try {
+    return gl.getActiveUniformBlockName(object, toInt(blockIndex)) ?? null;
+  } catch (_error) {
+    void _error;
+    return null;
+  }
+}
+
+function transformFeedbackInfo(state, program, index) {
+  const gl = glOf(state);
+  const object = programObject(state, toInt(program));
+  if (!gl || !object || !gl.getTransformFeedbackVarying) return null;
+  try {
+    return gl.getTransformFeedbackVarying(object, toInt(index)) ?? null;
+  } catch (_error) {
+    void _error;
+    return null;
+  }
 }
 
 function bindTextureObject(state, target, id) {
@@ -2378,9 +2482,6 @@ const GL10Methods = {
   'glColor4ub(BBBB)V': (self, [r, g, b, a], vm) => {
     stateOf(self, vm).currentColor = [(toInt(r) & 0xff) / 255, (toInt(g) & 0xff) / 255, (toInt(b) & 0xff) / 255, (toInt(a) & 0xff) / 255];
   },
-  'glNormalPointer(ILjava/nio/Buffer;)V': (self, [stride, buffer], vm) => {
-    setPointer(stateOf(self, vm), 'normal', 3, GL_FLOAT, toInt(stride), buffer);
-  },
   'glNormal3f(FFF)V': (self, [x, y, z], vm) => {
     stateOf(self, vm).currentNormal = [Number(x) || 0, Number(y) || 0, Number(z) || 1];
   },
@@ -3528,6 +3629,10 @@ function genHandles(state, kind, count, output, creator) {
   for (let i = 0; i < Math.max(0, toInt(count)); i++) {
     const id = allocateHandle(state);
     if (creator) creator(state, id, kind);
+    if (!creator) {
+      if (!state.objects[kind]) state.objects[kind] = new Map();
+      state.objects[kind].set(id, { placeholder: kind, id });
+    }
     values.push(id);
   }
   fillIntBuffer(output, values);
@@ -3827,9 +3932,15 @@ const GLES30_EXTRA = {
   'glBeginQuery(II)V': (_self, [target, query], vm) => {
     const state = stateOf(null, vm);
     const object = state.objects.query?.get(toInt(query));
+    if (!state.boundQueries) state.boundQueries = new Map();
+    state.boundQueries.set(toInt(target), toInt(query));
     if (object) passGl(state, 'beginQuery', [toInt(target), object]);
   },
-  'glEndQuery(I)V': (_self, [target], vm) => passGl(stateOf(null, vm), 'endQuery', [toInt(target)]),
+  'glEndQuery(I)V': (_self, [target], vm) => {
+    const state = stateOf(null, vm);
+    if (state.boundQueries) state.boundQueries.delete(toInt(target));
+    passGl(state, 'endQuery', [toInt(target)]);
+  },
   'glGenQueries(I[II)V': (_self, [count, queries], vm) => {
     const state = stateOf(null, vm);
     if (!state.objects.query) state.objects.query = new Map();
@@ -3863,8 +3974,15 @@ const GLES30_EXTRA = {
     writeIntOutput(params, [object ? toInt(passGl(state, 'getQueryParameter', [object, toInt(pname)])) : 0]);
   },
   'glMapBufferRange(IIIJ)I': () => 0,
-  'glUnmapBuffer(I)Z': () => 1,
-  'glFlushMappedBufferRange(III)V': () => undefined,
+  'glUnmapBuffer(I)Z': (_self, [target], vm) => {
+    const state = stateOf(null, vm);
+    flushBufferMapping(state, target, 0, -1);
+    state.bufferMappings?.delete(toInt(target));
+    return 1;
+  },
+  'glFlushMappedBufferRange(III)V': (_self, [target, offset, length], vm) => {
+    flushBufferMapping(stateOf(null, vm), target, offset, length);
+  },
   'glGetInteger64v(I[JI)V': (_self, [name, values, offset], vm) => {
     const all = getParameterValues(stateOf(null, vm), name);
     const data = Array.isArray(values?.$data) ? values.$data : null;
@@ -3946,14 +4064,556 @@ const GLES30_EXTRA = {
   },
 };
 
+const PIXEL_PACK_BUFFER = 0x88eb;
+const PIXEL_UNPACK_BUFFER = 0x88ec;
+
+function unpackPixels(state, offset, byteLength) {
+  const gl = glOf(state);
+  if (!gl || !gl.getBufferSubData || byteLength <= 0) return null;
+  const data = new Uint8Array(byteLength);
+  try {
+    gl.getBufferSubData(PIXEL_UNPACK_BUFFER, toInt(offset), data);
+    return data;
+  } catch (_error) {
+    void _error;
+    return null;
+  }
+}
+
+function flushBufferMapping(state, target, offset, length) {
+  const mapping = state?.bufferMappings?.get(toInt(target));
+  const gl = glOf(state);
+  if (!mapping || !gl) return;
+  const peer = nioPeer(mapping.buffer);
+  if (!peer) return;
+  const start = Math.max(0, toInt(offset));
+  const count = length < 0 ? mapping.length : Math.min(Math.max(0, toInt(length)), Math.max(0, mapping.length - start));
+  const data = new Uint8Array(Math.max(0, count));
+  for (let i = 0; i < data.length; i++) data[i] = readBufferValueAt(peer, i + start) & 0xff;
+  try {
+    gl.bufferSubData(toInt(target), mapping.offset + start, data);
+  } catch (_error) {
+    void _error;
+  }
+}
+
+function pixelsByteLength(width, height, depth, format, type) {  const channels = READ_FORMAT_CHANNELS[toInt(format) & 0xffff] ?? 4;
+  const elementBytes = READ_TYPE_BYTES[toInt(type) & 0xffff] ?? 1;
+  return Math.max(0, toInt(width)) * Math.max(0, toInt(height)) * Math.max(0, toInt(depth)) * channels * elementBytes;
+}
+
+function activeAttribInfo(state, program, index) {
+  const gl = glOf(state);
+  if (!gl) return null;
+  const object = programObject(state, toInt(program));
+  return object ? gl.getActiveAttrib(object, toInt(index)) : null;
+}
+
+function activeUniformInfo(state, program, index) {
+  const gl = glOf(state);
+  if (!gl) return null;
+  const object = programObject(state, toInt(program));
+  return object ? gl.getActiveUniform(object, toInt(index)) : null;
+}
+
+function writeActiveInfo(info, bufferSize, length, size, type, name) {
+  if (!info) {
+    writeIntOutput(length, [0]);
+    writeIntOutput(size, [0]);
+    writeIntOutput(type, [0]);
+    writeNameBytes(name, '', bufferSize);
+    return;
+  }
+  writeIntOutput(length, [info.name.length + 1]);
+  writeIntOutput(size, [info.size]);
+  writeIntOutput(type, [info.type]);
+  writeNameBytes(name, info.name, bufferSize);
+}
+
+function queryParameterValue(state, query, pname) {
+  const gl = glOf(state);
+  if (!gl) return 0;
+  const object = state.objects.query?.get(toInt(query));
+  if (!object) return 0;
+  try {
+    return toInt(gl.getQueryParameter(object, toInt(pname)));
+  } catch (_error) {
+    void _error;
+    return 0;
+  }
+}
+
+/** 真实 GLES20/GLES30 Java API 的缺失重载（数组/IntBuffer/FloatBuffer、3D 纹理、query、sampler 等）。 */
+const GLES_API_COMPAT = {
+  'glCopyTexImage2D(IIIIIIII)V': (_self, [target, level, internalFormat, x, y, width, height, border], vm) => {
+    passGl(stateOf(null, vm), 'copyTexImage2D', [toInt(target), toInt(level), toInt(internalFormat), toInt(x), toInt(y), toInt(width), toInt(height), toInt(border)]);
+  },
+  'glCopyTexSubImage2D(IIIIIIII)V': (_self, [target, level, xoffset, yoffset, x, y, width, height], vm) => {
+    passGl(stateOf(null, vm), 'copyTexSubImage2D', [toInt(target), toInt(level), toInt(xoffset), toInt(yoffset), toInt(x), toInt(y), toInt(width), toInt(height)]);
+  },
+  'glGetActiveAttrib(III[II[II[II[BI)V': (_self, [program, index, bufferSize, length, size, type, name], vm) => {
+    writeActiveInfo(activeAttribInfo(stateOf(null, vm), program, index), bufferSize, length, size, type, name);
+  },
+  'glGetActiveUniform(III[II[II[II[BI)V': (_self, [program, index, bufferSize, length, size, type, name], vm) => {
+    writeActiveInfo(activeUniformInfo(stateOf(null, vm), program, index), bufferSize, length, size, type, name);
+  },
+  'glGetAttachedShaders(IILjava/nio/IntBuffer;Ljava/nio/IntBuffer;)V': (_self, [program, maxCount, count, shaders], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const object = programObject(state, toInt(program));
+    const values = gl && object ? Array.from(gl.getAttachedShaders(object) || []) : [];
+    const handles = values.map((shader) => {
+      for (const [id, item] of state.objects.shader.entries()) if (item === shader) return id;
+      return 0;
+    });
+    fillIntBuffer(count, [handles.length]);
+    fillIntBuffer(shaders, handles.slice(0, Math.max(0, toInt(maxCount))));
+  },
+  'glGetVertexAttribfv(IILjava/nio/FloatBuffer;)V': (_self, [index, pname, values], vm) => {
+    writeBufferOrArrayFloat(values, glValues(passGl(stateOf(null, vm), 'getVertexAttrib', [toInt(index), toInt(pname)])));
+  },
+  'glGetVertexAttribiv(IILjava/nio/IntBuffer;)V': (_self, [index, pname, values], vm) => {
+    fillIntBuffer(values, glValues(passGl(stateOf(null, vm), 'getVertexAttrib', [toInt(index), toInt(pname)])));
+  },
+  'glGetTexParameterfv(IILjava/nio/FloatBuffer;)V': (_self, [target, pname, values], vm) => {
+    writeBufferOrArrayFloat(values, glValues(passGl(stateOf(null, vm), 'getTexParameter', [toInt(target), toInt(pname)])));
+  },
+  'glGetTexParameteriv(IILjava/nio/IntBuffer;)V': (_self, [target, pname, values], vm) => {
+    fillIntBuffer(values, glValues(passGl(stateOf(null, vm), 'getTexParameter', [toInt(target), toInt(pname)])));
+  },
+  'glGetUniformfv(II[FI)V': (_self, [program, location, values, offset], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const loc = resolveUniformLocation(state, location);
+    const data = gl && loc ? glValues(gl.getUniform(programObject(state, toInt(program)), loc)) : [];
+    writeFloatOutput(offset ? shiftArray(values, toInt(offset)) : values, data);
+  },
+  'glGetUniformfv(IILjava/nio/FloatBuffer;)V': (_self, [program, location, values], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const loc = resolveUniformLocation(state, location);
+    writeBufferOrArrayFloat(values, gl && loc ? glValues(gl.getUniform(programObject(state, toInt(program)), loc)) : []);
+  },
+  'glGetUniformiv(II[II)V': (_self, [program, location, values, offset], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const loc = resolveUniformLocation(state, location);
+    const data = gl && loc ? glValues(gl.getUniform(programObject(state, toInt(program)), loc)) : [];
+    writeIntOutput(offset ? shiftArray(values, toInt(offset)) : values, data);
+  },
+  'glGetUniformiv(IILjava/nio/IntBuffer;)V': (_self, [program, location, values], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const loc = resolveUniformLocation(state, location);
+    fillIntBuffer(values, gl && loc ? glValues(gl.getUniform(programObject(state, toInt(program)), loc)) : []);
+  },
+  'glGetShaderiv(IILjava/nio/IntBuffer;)V': (_self, [shader, pname, values], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const object = shaderObject(state, toInt(shader));
+    fillIntBuffer(values, [gl && object ? toInt(gl.getShaderParameter(object, toInt(pname))) : 0]);
+  },
+  'glGetProgramiv(IILjava/nio/IntBuffer;)V': (_self, [program, pname, values], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const object = programObject(state, toInt(program));
+    fillIntBuffer(values, [gl && object ? toInt(gl.getProgramParameter(object, toInt(pname))) : 0]);
+  },
+  'glGetBufferParameteriv(II[II)V': (_self, [target, pname, values, offset], vm) => {
+    writeIntOutput(offset ? shiftArray(values, toInt(offset)) : values, [toInt(passGl(stateOf(null, vm), 'getBufferParameter', [toInt(target), toInt(pname)]))]);
+  },
+  'glGetBufferParameteriv(IILjava/nio/IntBuffer;)V': (_self, [target, pname, values], vm) => {
+    fillIntBuffer(values, [toInt(passGl(stateOf(null, vm), 'getBufferParameter', [toInt(target), toInt(pname)]))]);
+  },
+  'glGetFramebufferAttachmentParameteriv(III[II)V': (_self, [target, attachment, pname, values, offset], vm) => {
+    writeIntOutput(offset ? shiftArray(values, toInt(offset)) : values, [toInt(passGl(stateOf(null, vm), 'getFramebufferAttachmentParameter', [toInt(target), toInt(attachment), toInt(pname)]))]);
+  },
+  'glGetFramebufferAttachmentParameteriv(IIILjava/nio/IntBuffer;)V': (_self, [target, attachment, pname, values], vm) => {
+    fillIntBuffer(values, [toInt(passGl(stateOf(null, vm), 'getFramebufferAttachmentParameter', [toInt(target), toInt(attachment), toInt(pname)]))]);
+  },
+  'glGetRenderbufferParameteriv(II[II)V': (_self, [target, pname, values, offset], vm) => {
+    writeIntOutput(offset ? shiftArray(values, toInt(offset)) : values, [toInt(passGl(stateOf(null, vm), 'getRenderbufferParameter', [toInt(target), toInt(pname)]))]);
+  },
+  'glGetRenderbufferParameteriv(IILjava/nio/IntBuffer;)V': (_self, [target, pname, values], vm) => {
+    fillIntBuffer(values, [toInt(passGl(stateOf(null, vm), 'getRenderbufferParameter', [toInt(target), toInt(pname)]))]);
+  },
+  'glGetShaderPrecisionFormat(II[II[II)V': (_self, [shaderType, precisionType, range, rangeOffset, precision, precisionOffset], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    let result = { rangeMin: 127, rangeMax: 127, precision: 23 };
+    if (gl && gl.getShaderPrecisionFormat) result = gl.getShaderPrecisionFormat(toInt(shaderType), toInt(precisionType)) || result;
+    writeIntOutput(shiftArray(range, toInt(rangeOffset)), [toInt(result.rangeMin), toInt(result.rangeMax)]);
+    writeIntOutput(shiftArray(precision, toInt(precisionOffset)), [toInt(result.precision)]);
+  },
+  'glGetShaderSource(II[II[BI)V': GLES_METHODS['glGetShaderSource(II[II[BI)V'],
+  'glGetShaderSource(I)Ljava/lang/String;': (_self, [shader], vm) => stateOf(null, vm).shaderSources.get(toInt(shader)) || '',
+  'glReleaseShaderCompiler()V': () => undefined,
+  'glShaderBinary(I[IIILjava/nio/Buffer;I)V': () => undefined,
+  'glShaderBinary(ILjava/nio/IntBuffer;ILjava/nio/Buffer;I)V': () => undefined,
+  'glTexParameterfv(IILjava/nio/FloatBuffer;)V': (_self, [target, pname, values], vm) => {
+    passGl(stateOf(null, vm), 'texParameterfv', [toInt(target), toInt(pname), new Float32Array(uniformFloatValues(values, 4))]);
+  },
+  'glTexParameteriv(IILjava/nio/IntBuffer;)V': (_self, [target, pname, values], vm) => {
+    passGl(stateOf(null, vm), 'texParameteriv', [toInt(target), toInt(pname), new Int32Array(uniformIntValues(values, 4).map((value) => toInt(value)))]);
+  },
+  'glUniform1fv(II[FI)V': (_self, [location, count, values], vm) => uniformArrayFloats(stateOf(null, vm), location, count, values, 1),
+  'glUniform2fv(II[FI)V': (_self, [location, count, values], vm) => uniformArrayFloats(stateOf(null, vm), location, count, values, 2),
+  'glUniform3fv(II[FI)V': (_self, [location, count, values], vm) => uniformArrayFloats(stateOf(null, vm), location, count, values, 3),
+  'glUniform4fv(II[FI)V': (_self, [location, count, values], vm) => uniformArrayFloats(stateOf(null, vm), location, count, values, 4),
+  'glUniform1iv(II[II)V': (_self, [location, count, values], vm) => uniformArrayInts(stateOf(null, vm), location, count, values, 1),
+  'glUniform2iv(II[II)V': (_self, [location, count, values], vm) => uniformArrayInts(stateOf(null, vm), location, count, values, 2),
+  'glUniform3iv(II[II)V': (_self, [location, count, values], vm) => uniformArrayInts(stateOf(null, vm), location, count, values, 3),
+  'glUniform4iv(II[II)V': (_self, [location, count, values], vm) => uniformArrayInts(stateOf(null, vm), location, count, values, 4),
+  'glUniform1iv(IILjava/nio/IntBuffer;)V': (_self, [location, count, values], vm) => uniformArrayInts(stateOf(null, vm), location, count, values, 1),
+  'glUniform2iv(IILjava/nio/IntBuffer;)V': (_self, [location, count, values], vm) => uniformArrayInts(stateOf(null, vm), location, count, values, 2),
+  'glUniform3iv(IILjava/nio/IntBuffer;)V': (_self, [location, count, values], vm) => uniformArrayInts(stateOf(null, vm), location, count, values, 3),
+  'glUniform4iv(IILjava/nio/IntBuffer;)V': (_self, [location, count, values], vm) => uniformArrayInts(stateOf(null, vm), location, count, values, 4),
+  'glUniformMatrix2fv(IIZ[FI)V': (_self, [location, count, transpose, values], vm) => uniformMatrix(stateOf(null, vm), location, count, transpose, values, 2),
+  'glUniformMatrix3fv(IIZ[FI)V': (_self, [location, count, transpose, values], vm) => uniformMatrix(stateOf(null, vm), location, count, transpose, values, 3),
+  'glUniformMatrix4fv(IIZ[FI)V': (_self, [location, count, transpose, values], vm) => uniformMatrix(stateOf(null, vm), location, count, transpose, values, 4),
+  'glUniformMatrix2x3fv(IIZ[FI)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 2, 3),
+  'glUniformMatrix3x2fv(IIZ[FI)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 3, 2),
+  'glUniformMatrix2x4fv(IIZ[FI)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 2, 4),
+  'glUniformMatrix4x2fv(IIZ[FI)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 4, 2),
+  'glUniformMatrix3x4fv(IIZ[FI)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 3, 4),
+  'glUniformMatrix4x3fv(IIZ[FI)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 4, 3),
+  'glUniformMatrix2x3fv(IIZLjava/nio/FloatBuffer;)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 2, 3),
+  'glUniformMatrix3x2fv(IIZLjava/nio/FloatBuffer;)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 3, 2),
+  'glUniformMatrix2x4fv(IIZLjava/nio/FloatBuffer;)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 2, 4),
+  'glUniformMatrix4x2fv(IIZLjava/nio/FloatBuffer;)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 4, 2),
+  'glUniformMatrix3x4fv(IIZLjava/nio/FloatBuffer;)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 3, 4),
+  'glUniformMatrix4x3fv(IIZLjava/nio/FloatBuffer;)V': (_self, a, vm) => uniformMatrixNxM(stateOf(null, vm), a[0], a[1], a[2], a[3], 4, 3),
+  'glTexImage3D(IIIIIIIIII)V': (_self, [target, level, internalFormat, width, height, depth, border, format, type, offset], vm) => {
+    const gl = glOf(stateOf(null, vm));
+    if (!gl || !gl.texImage3D) return;
+    const pixels = unpackPixels(stateOf(null, vm), offset, pixelsByteLength(width, height, depth, format, type));
+    gl.texImage3D(toInt(target), toInt(level), toInt(internalFormat), toInt(width), toInt(height), toInt(depth), toInt(border), toInt(format), toInt(type), pixels);
+  },
+  'glTexSubImage3D(IIIIIIIIIII)V': (_self, [target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, offset], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    if (!gl || !gl.texSubImage3D) return;
+    const pixels = unpackPixels(state, offset, pixelsByteLength(width, height, depth, format, type));
+    gl.texSubImage3D(toInt(target), toInt(level), toInt(xoffset), toInt(yoffset), toInt(zoffset), toInt(width), toInt(height), toInt(depth), toInt(format), toInt(type), pixels);
+  },
+  'glCopyTexSubImage3D(IIIIIIIII)V': (_self, [target, level, xoffset, yoffset, zoffset, x, y, width, height], vm) => {
+    passGl(stateOf(null, vm), 'copyTexSubImage3D', [toInt(target), toInt(level), toInt(xoffset), toInt(yoffset), toInt(zoffset), toInt(x), toInt(y), toInt(width), toInt(height)]);
+  },
+  'glCompressedTexImage3D(IIIIIIIII)V': (_self, [target, level, internalFormat, width, height, depth, border, imageSize, offset], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    if (!gl || !gl.compressedTexImage3D) return;
+    const pixels = unpackPixels(state, offset, toInt(imageSize));
+    gl.compressedTexImage3D(toInt(target), toInt(level), toInt(internalFormat), toInt(width), toInt(height), toInt(depth), toInt(border), pixels);
+  },
+  'glCompressedTexSubImage3D(IIIIIIIIIILjava/nio/Buffer;)V': (_self, [target, level, xoffset, yoffset, zoffset, width, height, depth, format, imageSize, data], vm) => {
+    const gl = glOf(stateOf(null, vm));
+    if (!gl || !gl.compressedTexSubImage3D) return;
+    gl.compressedTexSubImage3D(toInt(target), toInt(level), toInt(xoffset), toInt(yoffset), toInt(zoffset), toInt(width), toInt(height), toInt(depth), toInt(format), pixelDataOf(data, GL_UNSIGNED_BYTE) || toInt(imageSize));
+  },
+  'glCompressedTexSubImage3D(IIIIIIIIIII)V': (_self, [target, level, xoffset, yoffset, zoffset, width, height, depth, format, imageSize, offset], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    if (!gl || !gl.compressedTexSubImage3D) return;
+    gl.compressedTexSubImage3D(toInt(target), toInt(level), toInt(xoffset), toInt(yoffset), toInt(zoffset), toInt(width), toInt(height), toInt(depth), toInt(format), unpackPixels(state, offset, toInt(imageSize)));
+  },
+  'glGenQueries(ILjava/nio/IntBuffer;)V': (_self, [count, output], vm) =>
+    genHandles(stateOf(null, vm), 'query', count, output, (state, id) => {
+      const gl = glOf(state);
+      if (!state.objects.query) state.objects.query = new Map();
+      state.objects.query.set(id, gl && gl.createQuery ? gl.createQuery() : { placeholder: 'query', id });
+    }),
+  'glDeleteQueries(ILjava/nio/IntBuffer;)V': (_self, [count, output], vm) => deleteHandles(stateOf(null, vm), 'query', count, output),
+  'glGetQueryiv(IILjava/nio/IntBuffer;)V': (_self, [target, pname, values], vm) => {
+    const state = stateOf(null, vm);
+    const query = state.boundQueries?.get(toInt(target)) ?? 0;
+    fillIntBuffer(values, [queryParameterValue(state, query, pname)]);
+  },
+  'glGetQueryObjectuiv(IILjava/nio/IntBuffer;)V': (_self, [query, pname, values], vm) => {
+    fillIntBuffer(values, [queryParameterValue(stateOf(null, vm), query, pname)]);
+  },
+  'glGetBufferPointerv(II)Ljava/nio/Buffer;': (_self, [target], vm) => {
+    const mapping = stateOf(null, vm).bufferMappings?.get(toInt(target));
+    return mapping?.buffer ?? null;
+  },
+  'glDrawBuffers(ILjava/nio/IntBuffer;)V': (_self, [count, buffers], vm) => {
+    const values = intBufferValues(buffers, toInt(count));
+    passGl(stateOf(null, vm), 'drawBuffers', [values.map((value) => toInt(value))]);
+  },
+  'glFramebufferTextureLayer(IIIII)V': (_self, [target, attachment, texture, level, layer], vm) => {
+    passGl(stateOf(null, vm), 'framebufferTextureLayer', [toInt(target), toInt(attachment), textureObject(stateOf(null, vm), toInt(texture)), toInt(level), toInt(layer)]);
+  },
+  'glMapBufferRange(IIII)Ljava/nio/Buffer;': (_self, [target, offset, length, access], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const bufferDef = vm?.registry?.resolve?.('Ljava/nio/ByteBuffer;')?.nativeDef;
+    if (!gl || !bufferDef) return null;
+    const mapped = bufferDef.staticMethods.get('allocateDirect(I)Ljava/nio/ByteBuffer;')(null, [toInt(length)], vm);
+    try {
+      const data = new Uint8Array(Math.max(0, toInt(length)));
+      gl.getBufferSubData(toInt(target), toInt(offset), data);
+      writeBufferValues(mapped, Array.from(data));
+    } catch (_error) {
+      void _error;
+    }
+    if (!state.bufferMappings) state.bufferMappings = new Map();
+    state.bufferMappings.set(toInt(target), { buffer: mapped, offset: toInt(offset), length: toInt(length) });
+    return mapped;
+  },
+  'glDeleteVertexArrays(ILjava/nio/IntBuffer;)V': (_self, [count, arrays], vm) => deleteHandles(stateOf(null, vm), 'vertexArray', count, arrays),
+  'glGenVertexArrays(ILjava/nio/IntBuffer;)V': (_self, [count, arrays], vm) => genHandles(stateOf(null, vm), 'vertexArray', count, arrays),
+  'glBeginTransformFeedback(I)V': (_self, [mode], vm) => passGl(stateOf(null, vm), 'beginTransformFeedback', [toInt(mode)]),
+  'glEndTransformFeedback()V': (_self, _args, vm) => passGl(stateOf(null, vm), 'endTransformFeedback', []),
+  'glTransformFeedbackVaryings(I[Ljava/lang/String;I)V': (_self, [program, varyings, bufferMode], vm) => {
+    const names = Array.isArray(varyings?.$data) ? varyings.$data.map((item) => (item?.$value ?? item?.value ?? item)) : [];
+    passGl(stateOf(null, vm), 'transformFeedbackVaryings', [programObject(stateOf(null, vm), toInt(program)), names.map(String), toInt(bufferMode)]);
+  },
+  'glGetTransformFeedbackVarying(III[II[II[II[BI)V': (_self, [program, index, bufferSize, length, size, type, name], vm) => {
+    writeActiveInfo(transformFeedbackInfo(stateOf(null, vm), program, index), bufferSize, length, size, type, name);
+  },
+  'glGetTransformFeedbackVarying(IIILjava/nio/IntBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;B)V': (_self, [program, index, bufferSize, length, size, type, name], vm) => {
+    writeActiveInfo(transformFeedbackInfo(stateOf(null, vm), program, index), bufferSize, length, size, type, name);
+  },
+  'glGetTransformFeedbackVarying(IIILjava/nio/IntBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;Ljava/nio/ByteBuffer;)V': (_self, [program, index, bufferSize, length, size, type, name], vm) => {
+    writeActiveInfo(transformFeedbackInfo(stateOf(null, vm), program, index), bufferSize, length, size, type, name);
+  },
+  'glGetTransformFeedbackVarying(II[II[II)Ljava/lang/String;': (_self, [program, index], vm) => transformFeedbackInfo(stateOf(null, vm), program, index)?.name ?? '',
+  'glGetTransformFeedbackVarying(IILjava/nio/IntBuffer;Ljava/nio/IntBuffer;)Ljava/lang/String;': (_self, [program, index], vm) => transformFeedbackInfo(stateOf(null, vm), program, index)?.name ?? '',
+  'glGetVertexAttribIiv(II[II)V': (_self, [index, pname, values, offset], vm) => {
+    writeIntOutput(offset ? shiftArray(values, toInt(offset)) : values, glValues(passGl(stateOf(null, vm), 'getVertexAttrib', [toInt(index), toInt(pname)])));
+  },
+  'glGetVertexAttribIiv(IILjava/nio/IntBuffer;)V': (_self, [index, pname, values], vm) => {
+    fillIntBuffer(values, glValues(passGl(stateOf(null, vm), 'getVertexAttrib', [toInt(index), toInt(pname)])));
+  },
+  'glGetVertexAttribIuiv(II[II)V': (_self, [index, pname, values, offset], vm) => {
+    writeIntOutput(offset ? shiftArray(values, toInt(offset)) : values, glValues(passGl(stateOf(null, vm), 'getVertexAttrib', [toInt(index), toInt(pname)])));
+  },
+  'glGetVertexAttribIuiv(IILjava/nio/IntBuffer;)V': (_self, [index, pname, values], vm) => {
+    fillIntBuffer(values, glValues(passGl(stateOf(null, vm), 'getVertexAttrib', [toInt(index), toInt(pname)])));
+  },
+  'glVertexAttribI4i(IIIII)V': (_self, [index, x, y, z, w], vm) => passGl(stateOf(null, vm), 'vertexAttribI4i', [toInt(index), toInt(x), toInt(y), toInt(z), toInt(w)]),
+  'glVertexAttribI4ui(IIIII)V': (_self, [index, x, y, z, w], vm) => passGl(stateOf(null, vm), 'vertexAttribI4ui', [toInt(index), toInt(x), toInt(y), toInt(z), toInt(w)]),
+  'glVertexAttribI4iv(I[II)V': (_self, [index, values, offset], vm) => {
+    passGl(stateOf(null, vm), 'vertexAttribI4iv', [toInt(index), new Int32Array(intBufferValues(values, 4).slice(toInt(offset), toInt(offset) + 4).map((value) => toInt(value)))]);
+  },
+  'glVertexAttribI4iv(ILjava/nio/IntBuffer;)V': (_self, [index, values], vm) => {
+    passGl(stateOf(null, vm), 'vertexAttribI4iv', [toInt(index), new Int32Array(intBufferValues(values, 4).map((value) => toInt(value)))]);
+  },
+  'glVertexAttribI4uiv(I[II)V': (_self, [index, values, offset], vm) => {
+    passGl(stateOf(null, vm), 'vertexAttribI4uiv', [toInt(index), new Uint32Array(intBufferValues(values, 4).slice(toInt(offset), toInt(offset) + 4).map((value) => toInt(value) >>> 0))]);
+  },
+  'glVertexAttribI4uiv(ILjava/nio/IntBuffer;)V': (_self, [index, values], vm) => {
+    passGl(stateOf(null, vm), 'vertexAttribI4uiv', [toInt(index), new Uint32Array(intBufferValues(values, 4).map((value) => toInt(value) >>> 0))]);
+  },
+  'glGetUniformuiv(II[II)V': (_self, [program, location, values, offset], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const loc = resolveUniformLocation(state, location);
+    writeIntOutput(offset ? shiftArray(values, toInt(offset)) : values, gl && loc ? glValues(gl.getUniform(programObject(state, toInt(program)), loc)) : []);
+  },
+  'glGetUniformuiv(IILjava/nio/IntBuffer;)V': (_self, [program, location, values], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const loc = resolveUniformLocation(state, location);
+    fillIntBuffer(values, gl && loc ? glValues(gl.getUniform(programObject(state, toInt(program)), loc)) : []);
+  },
+  'glGetFragDataLocation(ILjava/lang/String;)I': (_self, [program, name], vm) => toInt(passGl(stateOf(null, vm), 'getFragDataLocation', [programObject(stateOf(null, vm), toInt(program)), String(name)])),
+  'glUniform1ui(II)V': (_self, [location, value], vm) => passGl(stateOf(null, vm), 'uniform1ui', [resolveUniformLocation(stateOf(null, vm), location), toInt(value) >>> 0]),
+  'glUniform2ui(III)V': (_self, [location, x, y], vm) => passGl(stateOf(null, vm), 'uniform2ui', [resolveUniformLocation(stateOf(null, vm), location), toInt(x) >>> 0, toInt(y) >>> 0]),
+  'glUniform3ui(IIII)V': (_self, [location, x, y, z], vm) => passGl(stateOf(null, vm), 'uniform3ui', [resolveUniformLocation(stateOf(null, vm), location), toInt(x) >>> 0, toInt(y) >>> 0, toInt(z) >>> 0]),
+  'glUniform4ui(IIIII)V': (_self, [location, x, y, z, w], vm) => passGl(stateOf(null, vm), 'uniform4ui', [resolveUniformLocation(stateOf(null, vm), location), toInt(x) >>> 0, toInt(y) >>> 0, toInt(z) >>> 0, toInt(w) >>> 0]),
+  'glUniform1uiv(II[II)V': (_self, [location, count, values], vm) => uniformArrayUints(stateOf(null, vm), location, count, values, 1),
+  'glUniform2uiv(II[II)V': (_self, [location, count, values], vm) => uniformArrayUints(stateOf(null, vm), location, count, values, 2),
+  'glUniform3uiv(II[II)V': (_self, [location, count, values], vm) => uniformArrayUints(stateOf(null, vm), location, count, values, 3),
+  'glUniform4uiv(II[II)V': (_self, [location, count, values], vm) => uniformArrayUints(stateOf(null, vm), location, count, values, 4),
+  'glUniform1uiv(IILjava/nio/IntBuffer;)V': (_self, [location, count, values], vm) => uniformArrayUints(stateOf(null, vm), location, count, values, 1),
+  'glUniform2uiv(IILjava/nio/IntBuffer;)V': (_self, [location, count, values], vm) => uniformArrayUints(stateOf(null, vm), location, count, values, 2),
+  'glUniform3uiv(IILjava/nio/IntBuffer;)V': (_self, [location, count, values], vm) => uniformArrayUints(stateOf(null, vm), location, count, values, 3),
+  'glUniform4uiv(IILjava/nio/IntBuffer;)V': (_self, [location, count, values], vm) => uniformArrayUints(stateOf(null, vm), location, count, values, 4),
+  'glClearBufferiv(II[II)V': (_self, [buffer, drawbuffer, values, offset], vm) => {
+    passGl(stateOf(null, vm), 'clearBufferiv', [toInt(buffer), toInt(drawbuffer), new Int32Array(intBufferValues(values, 4).slice(toInt(offset), toInt(offset) + 4).map((value) => toInt(value)))]);
+  },
+  'glClearBufferiv(IILjava/nio/IntBuffer;)V': (_self, [buffer, drawbuffer, values], vm) => {
+    passGl(stateOf(null, vm), 'clearBufferiv', [toInt(buffer), toInt(drawbuffer), new Int32Array(intBufferValues(values, 4).map((value) => toInt(value)))]);
+  },
+  'glClearBufferuiv(II[II)V': (_self, [buffer, drawbuffer, values, offset], vm) => {
+    passGl(stateOf(null, vm), 'clearBufferuiv', [toInt(buffer), toInt(drawbuffer), new Uint32Array(intBufferValues(values, 4).slice(toInt(offset), toInt(offset) + 4).map((value) => toInt(value) >>> 0))]);
+  },
+  'glClearBufferuiv(IILjava/nio/IntBuffer;)V': (_self, [buffer, drawbuffer, values], vm) => {
+    passGl(stateOf(null, vm), 'clearBufferuiv', [toInt(buffer), toInt(drawbuffer), new Uint32Array(intBufferValues(values, 4).map((value) => toInt(value) >>> 0))]);
+  },
+  'glClearBufferfv(II[FI)V': (_self, [buffer, drawbuffer, values, offset], vm) => {
+    passGl(stateOf(null, vm), 'clearBufferfv', [toInt(buffer), toInt(drawbuffer), new Float32Array(uniformFloatValues(offset ? shiftArray(values, toInt(offset)) : values, 4))]);
+  },
+  'glClearBufferfv(IILjava/nio/FloatBuffer;)V': (_self, [buffer, drawbuffer, values], vm) => {
+    passGl(stateOf(null, vm), 'clearBufferfv', [toInt(buffer), toInt(drawbuffer), new Float32Array(uniformFloatValues(values, 4))]);
+  },
+  'glClearBufferfi(IIFI)V': (_self, [buffer, drawbuffer, depth, stencil], vm) => {
+    passGl(stateOf(null, vm), 'clearBufferfi', [toInt(buffer), toInt(drawbuffer), Number(depth) || 0, toInt(stencil)]);
+  },
+  'glGetStringi(II)Ljava/lang/String;': (_self, [name, index], vm) => {
+    const gl = glOf(stateOf(null, vm));
+    if (!gl) return null;
+    if ((toInt(name) & 0xffff) === 0x1f03 && typeof gl.getSupportedExtensions === 'function') {
+      return gl.getSupportedExtensions()[toInt(index)] ?? null;
+    }
+    if (typeof gl.getIndexedParameter === 'function' && (toInt(name) & 0xffff) === 0x86a3) {
+      try {
+        return gl.getIndexedParameter(toInt(name), toInt(index)) ?? null;
+      } catch (_error) {
+        void _error;
+      }
+    }
+    return null;
+  },
+  'glGetUniformIndices(I[Ljava/lang/String;Ljava/nio/IntBuffer;)V': (_self, [program, names, indices], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const list = Array.isArray(names?.$data) ? names.$data.map((item) => String(item?.$value ?? item?.value ?? item)) : [];
+    const values = gl && gl.getUniformIndices ? gl.getUniformIndices(programObject(state, toInt(program)), list) : [];
+    fillIntBuffer(indices, Array.from(values || [], (value) => toInt(value)));
+  },
+  'glGetActiveUniformsiv(IILjava/nio/IntBuffer;ILjava/nio/IntBuffer;)V': (_self, [program, uniformCount, uniformIndices, pname, params], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    const object = programObject(state, toInt(program));
+    const indices = intBufferValues(uniformIndices, toInt(uniformCount));
+    const values = indices.map((index) => (gl && object && gl.getActiveUniforms ? toInt(gl.getActiveUniforms(object, [index], toInt(pname))[0]) : 0));
+    fillIntBuffer(params, values);
+  },
+  'glGetActiveUniformBlockName(III[II[BI)V': (_self, [program, blockIndex, bufferSize, length, name], vm) => {
+    const info = activeUniformBlock(stateOf(null, vm), program, blockIndex);
+    writeIntOutput(length, [info ? info.length + 1 : 0]);
+    writeNameBytes(name, info ?? '', bufferSize);
+  },
+  'glGetActiveUniformBlockName(IILjava/nio/Buffer;Ljava/nio/Buffer;)V': (_self, [program, blockIndex, length, name], vm) => {
+    const info = activeUniformBlock(stateOf(null, vm), program, blockIndex);
+    fillIntBuffer(length, [info ? info.length + 1 : 0]);
+    if (name?.$peer?.kind === 'buffer') writeBufferValues(name, Array.from(info || '').map((char) => char.charCodeAt(0)).concat([0]));
+  },
+  'glGetInteger64v(ILjava/nio/LongBuffer;)V': (_self, [name, values], vm) => {
+    const all = getParameterValues(stateOf(null, vm), name);
+    fillLongBuffer(values, all.map((value) => BigInt(Math.trunc(Number(value) || 0))));
+  },
+  'glGetSynciv(JIILjava/nio/IntBuffer;Ljava/nio/IntBuffer;)V': (_self, [sync, pname, bufSize, length, values], vm) => {
+    void sync; void vm;
+    const name = toInt(pname);
+    let value = 0;
+    if (name === 0x9114) value = 0x911a;
+    else if (name === 0x9113) value = 0x9117;
+    fillIntBuffer(length, [1]);
+    fillIntBuffer(values, [value]);
+    void bufSize;
+  },
+  'glGetInteger64i_v(IILjava/nio/LongBuffer;)V': (_self, [target, index, values], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    let value = 0;
+    if (gl && gl.getIndexedParameter) value = gl.getIndexedParameter(toInt(target), toInt(index));
+    fillLongBuffer(values, [BigInt(Math.trunc(Number(value) || 0))]);
+  },
+  'glGetBufferParameteri64v(IILjava/nio/LongBuffer;)V': (_self, [target, pname, values], vm) => {
+    fillLongBuffer(values, [BigInt(Math.trunc(Number(passGl(stateOf(null, vm), 'getBufferParameter', [toInt(target), toInt(pname)])) || 0))]);
+  },
+  'glSamplerParameteriv(II[II)V': (_self, [sampler, pname, values, offset], vm) => {
+    passGl(stateOf(null, vm), 'samplerParameteriv', [samplerObject(stateOf(null, vm), sampler), toInt(pname), new Int32Array(intBufferValues(values, 4).slice(toInt(offset), toInt(offset) + 4).map((value) => toInt(value)))]);
+  },
+  'glSamplerParameteriv(IILjava/nio/IntBuffer;)V': (_self, [sampler, pname, values], vm) => {
+    passGl(stateOf(null, vm), 'samplerParameteriv', [samplerObject(stateOf(null, vm), sampler), toInt(pname), new Int32Array(intBufferValues(values, 4).map((value) => toInt(value)))]);
+  },
+  'glSamplerParameterfv(II[FI)V': (_self, [sampler, pname, values, offset], vm) => {
+    passGl(stateOf(null, vm), 'samplerParameterfv', [samplerObject(stateOf(null, vm), sampler), toInt(pname), new Float32Array(uniformFloatValues(offset ? shiftArray(values, toInt(offset)) : values, 4))]);
+  },
+  'glSamplerParameterfv(IILjava/nio/FloatBuffer;)V': (_self, [sampler, pname, values], vm) => {
+    passGl(stateOf(null, vm), 'samplerParameterfv', [samplerObject(stateOf(null, vm), sampler), toInt(pname), new Float32Array(uniformFloatValues(values, 4))]);
+  },
+  'glGetSamplerParameteriv(II[II)V': (_self, [sampler, pname, values, offset], vm) => {
+    writeIntOutput(offset ? shiftArray(values, toInt(offset)) : values, glValues(passGl(stateOf(null, vm), 'getSamplerParameter', [samplerObject(stateOf(null, vm), sampler), toInt(pname)])));
+  },
+  'glGetSamplerParameteriv(IILjava/nio/IntBuffer;)V': (_self, [sampler, pname, values], vm) => {
+    fillIntBuffer(values, glValues(passGl(stateOf(null, vm), 'getSamplerParameter', [samplerObject(stateOf(null, vm), sampler), toInt(pname)])));
+  },
+  'glGetSamplerParameterfv(II[FI)V': (_self, [sampler, pname, values, offset], vm) => {
+    writeFloatOutput(offset ? shiftArray(values, toInt(offset)) : values, glValues(passGl(stateOf(null, vm), 'getSamplerParameter', [samplerObject(stateOf(null, vm), sampler), toInt(pname)])));
+  },
+  'glGetSamplerParameterfv(IILjava/nio/FloatBuffer;)V': (_self, [sampler, pname, values], vm) => {
+    writeBufferOrArrayFloat(values, glValues(passGl(stateOf(null, vm), 'getSamplerParameter', [samplerObject(stateOf(null, vm), sampler), toInt(pname)])));
+  },
+  'glBindTransformFeedback(II)V': (_self, [target, id], vm) => {
+    const state = stateOf(null, vm);
+    ensureWebObject(state, 'transformFeedback', toInt(id), () => null);
+    state.boundTransformFeedback = toInt(id);
+    void target;
+  },
+  'glDeleteTransformFeedbacks(I[II)V': (_self, [count, ids, offset], vm) => {
+    deleteHandles(stateOf(null, vm), 'transformFeedback', count, offset ? shiftArray(ids, toInt(offset)) : ids);
+  },
+  'glDeleteTransformFeedbacks(ILjava/nio/IntBuffer;)V': (_self, [count, ids], vm) => deleteHandles(stateOf(null, vm), 'transformFeedback', count, ids),
+  'glGenTransformFeedbacks(I[II)V': (_self, [count, ids, offset], vm) => genHandles(stateOf(null, vm), 'transformFeedback', count, offset ? shiftArray(ids, toInt(offset)) : ids),
+  'glGenTransformFeedbacks(ILjava/nio/IntBuffer;)V': (_self, [count, ids], vm) => genHandles(stateOf(null, vm), 'transformFeedback', count, ids),
+  'glIsTransformFeedback(I)Z': (_self, [id], vm) => (stateOf(null, vm).objects.transformFeedback?.has(toInt(id)) ? 1 : 0),
+  'glPauseTransformFeedback()V': () => undefined,
+  'glResumeTransformFeedback()V': () => undefined,
+  'glGetProgramBinary(II[II[IILjava/nio/Buffer;)V': (_self, [program, bufSize, length, lengthOffset, binaryFormat, binaryFormatOffset, binary], vm) => {
+    void program; void binary;
+    writeIntOutput(shiftArray(length, toInt(lengthOffset)), [0]);
+    writeIntOutput(shiftArray(binaryFormat, toInt(binaryFormatOffset)), [0]);
+    void bufSize; void vm;
+  },
+  'glGetProgramBinary(IILjava/nio/IntBuffer;Ljava/nio/IntBuffer;Ljava/nio/Buffer;)V': (_self, [program, bufSize, length, binaryFormat, binary], vm) => {
+    void program; void binary; void bufSize; void vm;
+    fillIntBuffer(length, [0]);
+    fillIntBuffer(binaryFormat, [0]);
+  },
+  'glProgramBinary(IILjava/nio/Buffer;I)V': () => undefined,
+  'glProgramParameteri(III)V': () => undefined,
+  'glInvalidateFramebuffer(IILjava/nio/IntBuffer;)V': (_self, [target, numAttachments, attachments], vm) => {
+    const values = intBufferValues(attachments, toInt(numAttachments));
+    passGl(stateOf(null, vm), 'invalidateFramebuffer', [toInt(target), values.map((value) => toInt(value))]);
+  },
+  'glInvalidateSubFramebuffer(II[IIIIII)V': (_self, [target, numAttachments, attachments, offset, x, y, width, height], vm) => {
+    const values = intBufferValues(attachments, toInt(numAttachments)).slice(toInt(offset), toInt(offset) + toInt(numAttachments));
+    passGl(stateOf(null, vm), 'invalidateSubFramebuffer', [toInt(target), values.map((value) => toInt(value)), toInt(x), toInt(y), toInt(width), toInt(height)]);
+  },
+  'glInvalidateSubFramebuffer(IILjava/nio/IntBuffer;IIII)V': (_self, [target, numAttachments, attachments, x, y, width, height], vm) => {
+    const values = intBufferValues(attachments, toInt(numAttachments));
+    passGl(stateOf(null, vm), 'invalidateSubFramebuffer', [toInt(target), values.map((value) => toInt(value)), toInt(x), toInt(y), toInt(width), toInt(height)]);
+  },
+  'glGetInternalformativ(IIII[II)V': (_self, [target, internalFormat, pname, bufSize, params], vm) => {
+    const gl = glOf(stateOf(null, vm));
+    const values = gl && gl.getInternalformatParameter ? Array.from(gl.getInternalformatParameter(toInt(target), toInt(internalFormat), toInt(pname)) || []) : [0];
+    writeIntOutput(params, values.slice(0, Math.max(0, toInt(bufSize)) || values.length).map((value) => toInt(value)));
+  },
+  'glGetInternalformativ(IIIILjava/nio/IntBuffer;)V': (_self, [target, internalFormat, pname, bufSize, params], vm) => {
+    const gl = glOf(stateOf(null, vm));
+    const values = gl && gl.getInternalformatParameter ? Array.from(gl.getInternalformatParameter(toInt(target), toInt(internalFormat), toInt(pname)) || []) : [0];
+    fillIntBuffer(params, values.slice(0, Math.max(0, toInt(bufSize)) || values.length).map((value) => toInt(value)));
+  },
+  'glReadPixels(IIIIIII)V': (_self, [x, y, width, height, format, type, offset], vm) => {
+    const state = stateOf(null, vm);
+    const gl = glOf(state);
+    if (!gl) return;
+    const channels = READ_FORMAT_CHANNELS[toInt(format) & 0xffff] ?? 4;
+    const elementBytes = READ_TYPE_BYTES[toInt(type) & 0xffff] ?? 4;
+    const count = Math.max(0, toInt(width)) * Math.max(0, toInt(height)) * channels * elementBytes;
+    const data = new Uint8Array(count);
+    gl.readPixels(toInt(x), toInt(y), toInt(width), toInt(height), toInt(format), toInt(type), data);
+    try {
+      gl.bufferSubData(PIXEL_PACK_BUFFER, toInt(offset), data);
+    } catch (_error) {
+      void _error;
+    }
+  },
+};
+
 const GLES20 = nativeDef('Landroid/opengl/GLES20;', {
   super: 'Ljava/lang/Object;',
-  staticMethods: Object.assign({}, GLES_METHODS, GLES20_EXTRA),
+  staticMethods: Object.assign({}, GLES_METHODS, GLES20_EXTRA, GLES_API_COMPAT),
 });
 
 const GLES30 = nativeDef('Landroid/opengl/GLES30;', {
   super: 'Ljava/lang/Object;',
-  staticMethods: Object.assign({}, GLES_METHODS, GLES20_EXTRA, GLES30_EXTRA),
+  staticMethods: Object.assign({}, GLES_METHODS, GLES20_EXTRA, GLES30_EXTRA, GLES_API_COMPAT),
 });
 
 const GLES11_BUFFER_METHODS = {
