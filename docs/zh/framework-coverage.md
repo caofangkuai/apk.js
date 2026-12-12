@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：22
-- 注册的 native 类：560
-- 方法/构造函数键（静态统计）：14406
+- 注册的 native 类：563
+- 方法/构造函数键（静态统计）：14504
 
 ## Native 类清单
 
@@ -209,6 +209,7 @@
 | `Landroid/telephony/ServiceState;` | registry.js |
 | `Landroid/telephony/SignalStrength;` | registry.js |
 | `Landroid/telephony/TelephonyManager;` | registry.js |
+| `Landroid/text/format/DateFormat;` | java-core.js |
 | `Landroid/text/Layout;` | registry.js |
 | `Landroid/text/method/LinkMovementMethod;` | java-core.js |
 | `Landroid/text/SpannableString;` | java-core.js |
@@ -471,6 +472,7 @@
 | `Ljava/security/spec/X509EncodedKeySpec;` | registry.js |
 | `Ljava/sql/Timestamp;` | java-core.js |
 | `Ljava/text/AttributedCharacterIterator;` | java-core.js |
+| `Ljava/text/DateFormat;` | java-core.js |
 | `Ljava/text/DecimalFormat;` | java-core.js |
 | `Ljava/text/DecimalFormatSymbols;` | java-core.js |
 | `Ljava/text/FieldPosition;` | java-core.js |
@@ -570,3 +572,4 @@
 | `Lorg/json/JSONArray;` | registry.js |
 | `Lorg/json/JSONObject;` | registry.js |
 | `Lorg/xmlpull/v1/XmlPullParser;` | registry.js |
+| `Lsun/misc/Unsafe;` | java-core.js |

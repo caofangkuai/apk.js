@@ -2754,6 +2754,22 @@ function intentUriString(peer) {
   return `${result}end`;
 }
 
+/** 构造 ApplicationInfo（含 manifest meta-data），供 PackageManager 各重载共用。 */
+function applicationInfoFor(vm, requested) {
+  const info = vm.allocateRawObject('Landroid/content/pm/ApplicationInfo;');
+  const application = vm.apk?.manifest?.findChild?.('application') || null;
+  const metadata = vm.allocateRawObject('Landroid/os/Bundle;');
+  metadata.$peer = { map: manifestMetaDataMap(vm, application) };
+  info.$peer = {
+    vm,
+    constructor: { $descriptor: 'Landroid/content/pm/ApplicationInfo;' },
+    packageName: requested || vm.packageName || '',
+    metaData: metadata,
+    className: manifestAttrText(application, 'name'),
+  };
+  return info;
+}
+
 /**
  * 清单 `<application>` 下的 `<meta-data>`：值可能是字符串、数字，或资源引用。
  * 资源引用先查资源表，查不到就保留 null（调用方按缺失处理）。
@@ -26253,10 +26269,20 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           info.$peer = {
             vm,
             constructor: { $descriptor: 'Landroid/content/pm/PackageInfo;' },
-            packageName: jsString(pkg),
+            packageName: requested,
           };
           return info;
         },
+        'getPackageInfo(Ljava/lang/String;Landroid/content/pm/PackageManager$PackageInfoFlags;)Landroid/content/pm/PackageInfo;':
+          (self, [pkg], vm) => {
+            const info = vm.allocateRawObject('Landroid/content/pm/PackageInfo;');
+            info.$peer = {
+              vm,
+              constructor: { $descriptor: 'Landroid/content/pm/PackageInfo;' },
+              packageName: jsString(pkg),
+            };
+            return info;
+          },
         'queryIntentActivities(Landroid/content/Intent;I)Ljava/util/List;': (_self, [intent], vm) => {
           const list = emptyJavaList(vm);
           const peer = intent?.$peer || intent;
@@ -26420,22 +26446,10 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           vm.newArray('[Ljava/lang/String;', 0, null),
         'hasSystemFeature(Ljava/lang/String;)Z': (_self, [name]) => systemFeatureNames().includes(jsString(name)),
         'hasSystemFeature(Ljava/lang/String;I)Z': (_self, [name]) => systemFeatureNames().includes(jsString(name)),
-        'getApplicationInfo(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;': (self, [pkg], vm) => {
-          const requested = jsString(pkg);
-          const info = vm.allocateRawObject('Landroid/content/pm/ApplicationInfo;');
-          const application = vm.apk?.manifest?.findChild?.('application') || null;
-          const metadata = vm.allocateRawObject('Landroid/os/Bundle;');
-          const values = manifestMetaDataMap(vm, application);
-          metadata.$peer = { map: values };
-          info.$peer = {
-            vm,
-            constructor: { $descriptor: 'Landroid/content/pm/ApplicationInfo;' },
-            packageName: requested || vm.packageName || '',
-            metaData: metadata,
-            className: manifestAttrText(application, 'name'),
-          };
-          return info;
-        },
+        'getApplicationInfo(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;': (self, [pkg], vm) =>
+          applicationInfoFor(vm, jsString(pkg)),
+        'getApplicationInfo(Ljava/lang/String;Landroid/content/pm/PackageManager$ApplicationInfoFlags;)Landroid/content/pm/ApplicationInfo;':
+          (self, [pkg], vm) => applicationInfoFor(vm, jsString(pkg)),
         '<init>()V': () => undefined,
         'getDrawable(Ljava/lang/String;ILandroid/content/pm/ApplicationInfo;)Landroid/graphics/drawable/Drawable;': () => null,
         'getPreferredActivities(Ljava/util/List;Ljava/util/List;Ljava/lang/String;)I': () => 0,

@@ -1897,6 +1897,27 @@ export const JAVA_CORE_CLASSES = {
       'equals(Ljava/lang/Object;)Z': (self, [other]) => self.$object === other,
       'hashCode()I': (self) => hashCode(self.$object),
     },
+    staticMethods: {
+      // 与 JDK 一致：按枚举类声明的静态常量名查找，找不到抛 IllegalArgumentException。
+      'valueOf(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;': (_self, [clazz, name], vm) => {
+        const descriptor = typeDescriptorOf(clazz);
+        const target = jsString(name);
+        const rc = descriptor ? vm.registry.resolve(descriptor) : null;
+        if (!rc) vm.throwException('Ljava/lang/IllegalArgumentException;', `No enum constant ${descriptor}.${target}`);
+        vm.ensureClassInitialized(rc);
+        const suffix = `:${descriptor}`;
+        for (const [key, value] of rc.staticValues) {
+          if (!key.endsWith(suffix)) continue;
+          if (key.slice(0, -suffix.length) !== target) continue;
+          return value;
+        }
+        const entry = rc.dexClass?.staticFields?.find(
+          (item) => item.field.name === target && item.field.type === descriptor,
+        );
+        if (entry && entry.value !== undefined) return entry.value;
+        vm.throwException('Ljava/lang/IllegalArgumentException;', `No enum constant ${descriptor}.${target}`);
+      },
+    },
   }),
   'Ljava/lang/Thread$UncaughtExceptionHandler;': nativeDef('Ljava/lang/Thread$UncaughtExceptionHandler;', { super: null }),
   'Ljava/lang/Thread;': nativeDef('Ljava/lang/Thread;', {
@@ -5018,6 +5039,375 @@ JAVA_CORE_CLASSES['Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;'] = nati
     'newUpdater(Ljava/lang/Class;Ljava/lang/String;)Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;':
       (_self, [tclass, fieldName], vm) => makeFieldUpdater(vm,
         'Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;', tclass, fieldName),
+  },
+});
+
+/** sun.misc.Unsafe 单例：宿主侧就是一次原生对象分配。 */
+function unsafeInstance(vm) {
+  if (!vm.__unsafeInstance) {
+    const object = vm.allocateRawObject('Lsun/misc/Unsafe;');
+    object.$peer = { vm };
+    vm.__unsafeInstance = object;
+  }
+  return vm.__unsafeInstance;
+}
+
+/** 反射 Field 的宿主描述（$peer 或裸 peer 都认）。 */
+function unsafeFieldInfo(field) {
+  const peer = field?.$peer || field;
+  return {
+    classDesc: peer?.classDesc || 'Ljava/lang/Object;',
+    name: peer?.name || '',
+    type: peer?.type || 'Ljava/lang/Object;',
+    isStatic: !!peer?.isStatic,
+  };
+}
+
+/** offset -> 字段描述。Unsafe 的语义就是「先取 offset，再用 offset 读写」。 */
+function unsafeOffsetTable(vm) {
+  if (!vm.__unsafeFieldOffsets) vm.__unsafeFieldOffsets = new Map();
+  return vm.__unsafeFieldOffsets;
+}
+
+const UNSAFE_ARRAY_BASE = 16;
+const UNSAFE_FIELD_BASE = 24;
+
+function unsafeOffsetOf(vm, field) {
+  const info = unsafeFieldInfo(field);
+  const table = unsafeOffsetTable(vm);
+  const key = `${info.classDesc}->${info.name}:${info.type}`;
+  for (const [offset, entry] of table) {
+    if (entry.key === key) return offset;
+  }
+  const offset = UNSAFE_FIELD_BASE + table.size * 8;
+  table.set(offset, { key, ...info });
+  return offset;
+}
+
+function unsafeOffsetEntry(vm, offset) {
+  const table = unsafeOffsetTable(vm);
+  if (!table.size) return null;
+  for (let candidate = offset; candidate >= UNSAFE_FIELD_BASE; candidate -= 8) {
+    const entry = table.get(candidate);
+    if (entry) return entry;
+  }
+  return null;
+}
+
+/** 取 Class 对象/宿主对象的类型描述符。 */
+function unsafeTargetDescriptor(value) {
+  if (!value || typeof value !== 'object') return null;
+  if (typeof value.$descriptor === 'string') return value.$descriptor;
+  if (isJavaObject(value)) return value.$dexClass?.descriptor || value.$nativeClass || null;
+  return null;
+}
+
+/** 数组元素宽度，对应 AOSP 的 arrayIndexScale。 */
+function unsafeArrayElementSize(elementDescriptor) {
+  switch (elementDescriptor?.[0]) {
+    case 'Z':
+    case 'B':
+      return 1;
+    case 'C':
+    case 'S':
+      return 2;
+    case 'I':
+    case 'F':
+      return 4;
+    case 'J':
+    case 'D':
+      return 8;
+    default:
+      return 8;
+  }
+}
+
+function unsafeArrayIndex(array, offset) {
+  const size = unsafeArrayElementSize(String(array.$type || '').slice(1));
+  return Math.floor((Number(offset) - UNSAFE_ARRAY_BASE) / size);
+}
+
+function unsafeReadValue(vm, object, offset, type) {
+  const position = Number(toLong(offset));
+  if (isJavaArray(object)) return object.$data[unsafeArrayIndex(object, position)];
+  const entry = unsafeOffsetEntry(vm, position);
+  if (!entry) return defaultValueFor(type);
+  if (unsafeTargetDescriptor(object) === 'Ljava/lang/Class;') {
+    return vm.getStaticField({ classDesc: entry.classDesc, name: entry.name, type: entry.type });
+  }
+  return vm.getField(object, { classDesc: entry.classDesc, name: entry.name, type: entry.type });
+}
+
+function unsafeWriteValue(vm, object, offset, value, type) {
+  const position = Number(toLong(offset));
+  if (isJavaArray(object)) {
+    object.$data[unsafeArrayIndex(object, position)] = value;
+    return;
+  }
+  const entry = unsafeOffsetEntry(vm, position);
+  if (!entry) return;
+  if (unsafeTargetDescriptor(object) === 'Ljava/lang/Class;') {
+    vm.setStaticField({ classDesc: entry.classDesc, name: entry.name, type: entry.type }, value);
+    return;
+  }
+  vm.setField(object, { classDesc: entry.classDesc, name: entry.name, type: entry.type }, value);
+}
+
+/** 堆外内存：地址 -> Uint8Array，供 allocateMemory/putInt 等使用。 */
+function unsafeMemory(vm) {
+  if (!vm.__unsafeMemory) vm.__unsafeMemory = { next: 0x1000, blocks: new Map() };
+  return vm.__unsafeMemory;
+}
+
+function unsafeBlockAt(vm, address) {
+  const memory = unsafeMemory(vm);
+  const position = Number(address);
+  for (const [start, bytes] of memory.blocks) {
+    if (position >= start && position < start + bytes.length) {
+      return { start, bytes, index: position - start };
+    }
+  }
+  return null;
+}
+
+function unsafeAllocateMemory(vm, size) {
+  const memory = unsafeMemory(vm);
+  const length = Math.max(1, Number(toLong(size)) || 1);
+  const address = memory.next;
+  memory.blocks.set(address, new Uint8Array(length));
+  memory.next = address + length + 16;
+  return BigInt(address);
+}
+
+function unsafeReadMemory(vm, address, width, signed) {
+  const block = unsafeBlockAt(vm, address);
+  if (!block) return 0n;
+  let value = 0n;
+  for (let i = 0; i < width; i++) {
+    const byte = block.index + i < block.bytes.length ? block.bytes[block.index + i] : 0;
+    value |= BigInt(byte) << BigInt(8 * i);
+  }
+  const bits = BigInt(width * 8);
+  return signed ? BigInt.asIntN(width * 8, value) : value;
+}
+
+function unsafeWriteMemory(vm, address, width, value) {
+  const block = unsafeBlockAt(vm, address);
+  if (!block) return;
+  let raw = BigInt.asUintN(width * 8, BigInt(value));
+  for (let i = 0; i < width; i++) {
+    if (block.index + i < block.bytes.length) block.bytes[block.index + i] = Number(raw & 0xffn);
+    raw >>= 8n;
+  }
+}
+
+function unsafeEnsureTarget(vm, object) {
+  if (object === null || object === undefined) {
+    vm.throwException('Ljava/lang/NullPointerException;', 'Unsafe 操作对象为空');
+  }
+  return object;
+}
+
+JAVA_CORE_CLASSES['Lsun/misc/Unsafe;'] = nativeDef('Lsun/misc/Unsafe;', {
+  super: 'Ljava/lang/Object;',
+  staticFields: new Map([
+    ['theUnsafe:Lsun/misc/Unsafe;', { lazy: (vm) => unsafeInstance(vm) }],
+  ]),
+  methods: {
+    'objectFieldOffset(Ljava/lang/reflect/Field;)J': (_self, [field], vm) => BigInt(unsafeOffsetOf(vm, field)),
+    'staticFieldOffset(Ljava/lang/reflect/Field;)J': (_self, [field], vm) => BigInt(unsafeOffsetOf(vm, field)),
+    'staticFieldBase(Ljava/lang/reflect/Field;)Ljava/lang/Object;': (_self, [field], vm) =>
+      vm.getClassObject(unsafeFieldInfo(field).classDesc),
+    'arrayBaseOffset(Ljava/lang/Class;)I': () => UNSAFE_ARRAY_BASE,
+    'arrayIndexScale(Ljava/lang/Class;)I': (_self, [clazz]) => {
+      const descriptor = unsafeTargetDescriptor(clazz) || '';
+      return unsafeArrayElementSize(descriptor.startsWith('[') ? descriptor.slice(1) : descriptor);
+    },
+    'addressSize()I': () => 8,
+    'pageSize()I': () => 4096,
+    'allocateInstance(Ljava/lang/Class;)Ljava/lang/Object;': (_self, [clazz], vm) => {
+      const descriptor = unsafeTargetDescriptor(clazz);
+      const rc = descriptor ? vm.registry.resolve(descriptor) : null;
+      if (!rc) vm.throwException('Ljava/lang/InstantiationException;', String(descriptor));
+      vm.ensureClassInitialized(rc);
+      return vm.allocateObject(rc);
+    },
+    'ensureClassInitialized(Ljava/lang/Class;)V': (_self, [clazz], vm) => {
+      const descriptor = unsafeTargetDescriptor(clazz);
+      vm.ensureClassInitialized(descriptor ? vm.registry.resolve(descriptor) : null);
+    },
+    'shouldBeInitialized(Ljava/lang/Class;)Z': (_self, [clazz], vm) => {
+      const descriptor = unsafeTargetDescriptor(clazz);
+      const rc = descriptor ? vm.registry.resolve(descriptor) : null;
+      return rc?.initialized ? 1 : 0;
+    },
+    'getObject(Ljava/lang/Object;J)Ljava/lang/Object;': (_self, [object, offset], vm) =>
+      unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'Ljava/lang/Object;'),
+    'getObjectVolatile(Ljava/lang/Object;J)Ljava/lang/Object;': (_self, [object, offset], vm) =>
+      unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'Ljava/lang/Object;'),
+    'putObject(Ljava/lang/Object;JLjava/lang/Object;)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, value ?? null, 'Ljava/lang/Object;'),
+    'putObjectVolatile(Ljava/lang/Object;JLjava/lang/Object;)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, value ?? null, 'Ljava/lang/Object;'),
+    'putOrderedObject(Ljava/lang/Object;JLjava/lang/Object;)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, value ?? null, 'Ljava/lang/Object;'),
+    'getBoolean(Ljava/lang/Object;J)Z': (_self, [object, offset], vm) =>
+      toInt(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'Z')) ? 1 : 0,
+    'getByte(Ljava/lang/Object;J)B': (_self, [object, offset], vm) =>
+      (toInt(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'B')) << 24) >> 24,
+    'getChar(Ljava/lang/Object;J)C': (_self, [object, offset], vm) =>
+      toInt(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'C')) & 0xffff,
+    'getShort(Ljava/lang/Object;J)S': (_self, [object, offset], vm) =>
+      (toInt(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'S')) << 16) >> 16,
+    'getInt(Ljava/lang/Object;J)I': (_self, [object, offset], vm) =>
+      toInt(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'I')),
+    'getIntVolatile(Ljava/lang/Object;J)I': (_self, [object, offset], vm) =>
+      toInt(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'I')),
+    'getLong(Ljava/lang/Object;J)J': (_self, [object, offset], vm) =>
+      toLong(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'J')),
+    'getLongVolatile(Ljava/lang/Object;J)J': (_self, [object, offset], vm) =>
+      toLong(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'J')),
+    'getFloat(Ljava/lang/Object;J)F': (_self, [object, offset], vm) =>
+      Number(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'F')) || 0,
+    'getDouble(Ljava/lang/Object;J)D': (_self, [object, offset], vm) =>
+      Number(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'D')) || 0,
+    'putBoolean(Ljava/lang/Object;JZ)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, value ? 1 : 0, 'Z'),
+    'putByte(Ljava/lang/Object;JB)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, (value | 0) & 0xff, 'B'),
+    'putChar(Ljava/lang/Object;JC)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, (value | 0) & 0xffff, 'C'),
+    'putShort(Ljava/lang/Object;JS)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, (value | 0) & 0xffff, 'S'),
+    'putInt(Ljava/lang/Object;JI)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, value | 0, 'I'),
+    'putIntVolatile(Ljava/lang/Object;JI)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, value | 0, 'I'),
+    'putOrderedInt(Ljava/lang/Object;JI)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, value | 0, 'I'),
+    'putLong(Ljava/lang/Object;JJ)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, toLong(value), 'J'),
+    'putLongVolatile(Ljava/lang/Object;JJ)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, toLong(value), 'J'),
+    'putOrderedLong(Ljava/lang/Object;JJ)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, toLong(value), 'J'),
+    'putFloat(Ljava/lang/Object;JF)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, Number(value) || 0, 'F'),
+    'putDouble(Ljava/lang/Object;JD)V': (_self, [object, offset, value], vm) =>
+      unsafeWriteValue(vm, unsafeEnsureTarget(vm, object), offset, Number(value) || 0, 'D'),
+    'compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z': (_self, [object, offset, expected, update], vm) => {
+      const current = unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'Ljava/lang/Object;');
+      if (!refsEqual(current, expected)) return 0;
+      unsafeWriteValue(vm, object, offset, update ?? null, 'Ljava/lang/Object;');
+      return 1;
+    },
+    'compareAndSwapInt(Ljava/lang/Object;JII)Z': (_self, [object, offset, expected, update], vm) => {
+      const current = toInt(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'I'));
+      if (current !== (expected | 0)) return 0;
+      unsafeWriteValue(vm, object, offset, update | 0, 'I');
+      return 1;
+    },
+    'compareAndSwapLong(Ljava/lang/Object;JJJ)Z': (_self, [object, offset, expected, update], vm) => {
+      const current = toLong(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'J'));
+      if (current !== toLong(expected)) return 0;
+      unsafeWriteValue(vm, object, offset, toLong(update), 'J');
+      return 1;
+    },
+    'weakCompareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z': (_self, args, vm) =>
+      JAVA_CORE_CLASSES['Lsun/misc/Unsafe;'].methods['compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z'](null, args, vm),
+    'weakCompareAndSwapInt(Ljava/lang/Object;JII)Z': (_self, args, vm) =>
+      JAVA_CORE_CLASSES['Lsun/misc/Unsafe;'].methods['compareAndSwapInt(Ljava/lang/Object;JII)Z'](null, args, vm),
+    'weakCompareAndSwapLong(Ljava/lang/Object;JJJ)Z': (_self, args, vm) =>
+      JAVA_CORE_CLASSES['Lsun/misc/Unsafe;'].methods['compareAndSwapLong(Ljava/lang/Object;JJJ)Z'](null, args, vm),
+    'getAndAddInt(Ljava/lang/Object;JI)I': (_self, [object, offset, delta], vm) => {
+      const previous = toInt(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'I'));
+      unsafeWriteValue(vm, object, offset, (previous + (delta | 0)) | 0, 'I');
+      return previous;
+    },
+    'getAndAddLong(Ljava/lang/Object;JJ)J': (_self, [object, offset, delta], vm) => {
+      const previous = toLong(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'J'));
+      unsafeWriteValue(vm, object, offset, previous + toLong(delta), 'J');
+      return previous;
+    },
+    'getAndSetInt(Ljava/lang/Object;JI)I': (_self, [object, offset, value], vm) => {
+      const previous = toInt(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'I'));
+      unsafeWriteValue(vm, object, offset, value | 0, 'I');
+      return previous;
+    },
+    'getAndSetLong(Ljava/lang/Object;JJ)J': (_self, [object, offset, value], vm) => {
+      const previous = toLong(unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'J'));
+      unsafeWriteValue(vm, object, offset, toLong(value), 'J');
+      return previous;
+    },
+    'getAndSetObject(Ljava/lang/Object;JLjava/lang/Object;)Ljava/lang/Object;': (_self, [object, offset, value], vm) => {
+      const previous = unsafeReadValue(vm, unsafeEnsureTarget(vm, object), offset, 'Ljava/lang/Object;');
+      unsafeWriteValue(vm, object, offset, value ?? null, 'Ljava/lang/Object;');
+      return previous;
+    },
+    'allocateMemory(J)J': (_self, [size], vm) => unsafeAllocateMemory(vm, size),
+    'reallocateMemory(JJ)J': (_self, [address, size], vm) => {
+      const allocated = unsafeAllocateMemory(vm, size);
+      const source = unsafeBlockAt(vm, address);
+      const target = unsafeBlockAt(vm, allocated);
+      if (source && target) {
+        const copied = source.bytes.subarray(source.index);
+        target.bytes.set(copied.subarray(0, Math.min(copied.length, target.bytes.length)), 0);
+      }
+      return allocated;
+    },
+    'freeMemory(J)V': (_self, [address], vm) => {
+      const memory = unsafeMemory(vm);
+      const block = unsafeBlockAt(vm, address);
+      if (block) memory.blocks.delete(block.start);
+    },
+    'setMemory(JJB)V': (_self, [address, bytes, value], vm) => {
+      const block = unsafeBlockAt(vm, address);
+      if (!block) return;
+      const length = Math.min(Number(toLong(bytes)), block.bytes.length - block.index);
+      block.bytes.fill((value | 0) & 0xff, block.index, block.index + Math.max(0, length));
+    },
+    'setMemory(Ljava/lang/Object;JJB)V': (_self, [object, offset, bytes, value], vm) => {
+      if (isJavaArray(object)) {
+        const start = unsafeArrayIndex(object, toLong(offset));
+        const length = Math.min(Number(toLong(bytes)), object.$data.length - start);
+        for (let i = 0; i < Math.max(0, length); i++) object.$data[start + i] = (value | 0) & 0xff;
+      }
+    },
+    'copyMemory(JJJ)V': (_self, [source, target, bytes], vm) => {
+      const from = unsafeBlockAt(vm, source);
+      const to = unsafeBlockAt(vm, target);
+      if (!from || !to) return;
+      const length = Math.min(Number(toLong(bytes)), from.bytes.length - from.index, to.bytes.length - to.index);
+      for (let i = 0; i < Math.max(0, length); i++) to.bytes[to.index + i] = from.bytes[from.index + i];
+    },
+    'copyMemory(Ljava/lang/Object;JLjava/lang/Object;JJ)V': (_self, [source, sourceOffset, target, targetOffset, bytes], vm) => {
+      if (!isJavaArray(source) || !isJavaArray(target)) return;
+      const from = unsafeArrayIndex(source, toLong(sourceOffset));
+      const to = unsafeArrayIndex(target, toLong(targetOffset));
+      const length = Math.min(Number(toLong(bytes)), source.$data.length - from, target.$data.length - to);
+      for (let i = 0; i < Math.max(0, length); i++) target.$data[to + i] = source.$data[from + i];
+    },
+    'getByte(J)B': (_self, [address], vm) => Number(BigInt.asIntN(8, unsafeReadMemory(vm, address, 1, false))),
+    'putByte(JB)V': (_self, [address, value], vm) => unsafeWriteMemory(vm, address, 1, value),
+    'getShort(J)S': (_self, [address], vm) => Number(BigInt.asIntN(16, unsafeReadMemory(vm, address, 2, false))),
+    'putShort(JS)V': (_self, [address, value], vm) => unsafeWriteMemory(vm, address, 2, value),
+    'getChar(J)C': (_self, [address], vm) => Number(unsafeReadMemory(vm, address, 2, false) & 0xffffn),
+    'putChar(JC)V': (_self, [address, value], vm) => unsafeWriteMemory(vm, address, 2, value),
+    'getInt(J)I': (_self, [address], vm) => Number(BigInt.asIntN(32, unsafeReadMemory(vm, address, 4, false))),
+    'putInt(JI)V': (_self, [address, value], vm) => unsafeWriteMemory(vm, address, 4, value),
+    'getLong(J)J': (_self, [address], vm) => BigInt.asIntN(64, unsafeReadMemory(vm, address, 8, false)),
+    'putLong(JJ)V': (_self, [address, value], vm) => unsafeWriteMemory(vm, address, 8, value),
+    'getAddress(J)J': (_self, [address], vm) => BigInt.asIntN(64, unsafeReadMemory(vm, address, 8, false)),
+    'putAddress(JJ)V': (_self, [address, value], vm) => unsafeWriteMemory(vm, address, 8, value),
+    'loadFence()V': () => {},
+    'storeFence()V': () => {},
+    'fullFence()V': () => {},
+    'park(ZJ)V': () => {},
+    'unpark(Ljava/lang/Object;)V': () => {},
+    'getLoadAverage([DI)I': () => -1,
+  },
+  staticMethods: {
+    'getUnsafe()Lsun/misc/Unsafe;': (_self, _args, vm) => unsafeInstance(vm),
   },
 });
 
@@ -12322,7 +12712,7 @@ function javaDateFormatText(pattern, date, locale) {
 }
 
 JAVA_CORE_CLASSES['Ljava/text/SimpleDateFormat;'] = nativeDef('Ljava/text/SimpleDateFormat;', {
-  super: 'Ljava/lang/Object;',
+  super: 'Ljava/text/DateFormat;',
   ctor: peerClass(function () {
     this.pattern = 'yyyy-MM-dd HH:mm:ss';
     this.locale = null;
@@ -12345,10 +12735,209 @@ JAVA_CORE_CLASSES['Ljava/text/SimpleDateFormat;'] = nativeDef('Ljava/text/Simple
     'format(J)Ljava/lang/String;': (self, [value]) => javaDateFormatText(self.pattern, new Date(Number(value)), self.locale),
     'applyPattern(Ljava/lang/String;)V': (self, [pattern]) => { self.pattern = jsString(pattern); },
     'toPattern()Ljava/lang/String;': (self) => self.pattern || '',
+    'applyLocalizedPattern(Ljava/lang/String;)V': (self, [pattern]) => { self.pattern = jsString(pattern); },
+    'toLocalizedPattern()Ljava/lang/String;': (self) => self.pattern || '',
     'setLenient(Z)V': (self, [lenient]) => { self.lenient = !!lenient; },
     'isLenient()Z': (self) => (self.lenient === false ? 0 : 1),
     'setTimeZone(Ljava/util/TimeZone;)V': (self, [zone]) => { self.timeZone = zone ?? null; },
     'getTimeZone()Ljava/util/TimeZone;': (self, _args, vm) => self.timeZone ?? vm.instantiate('Ljava/util/TimeZone;', []),
+  },
+});
+
+// ---- java.text.DateFormat / android.text.format.DateFormat ----
+
+/** 用 Intl 的 formatToParts 推导 pattern：字段顺序与分隔符都跟随 locale。 */
+function intlPatternFor(localeTag, options) {
+  const sample = new Date(2020, 10, 23, 13, 5, 6);
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat(localeTag, options).formatToParts(sample);
+  } catch (_error) {
+    return 'yyyy-MM-dd HH:mm:ss';
+  }
+  const twelveHour = parts.some((part) => part.type === 'dayPeriod');
+  return parts.map((part) => {
+    switch (part.type) {
+      case 'year':
+        return options.year === '2-digit' || (!options.year && part.value.length <= 2) ? 'yy' : 'yyyy';
+      case 'month':
+        if (options.month === 'long') return 'MMMM';
+        if (options.month === 'short') return 'MMM';
+        return options.month === '2-digit' ? 'MM' : 'M';
+      case 'day':
+        return options.day === '2-digit' ? 'dd' : 'd';
+      case 'weekday':
+        return options.weekday === 'long' ? 'EEEE' : 'EEE';
+      case 'hour':
+        return twelveHour ? 'h' : 'HH';
+      case 'minute':
+        return options.minute === '2-digit' ? 'mm' : 'm';
+      case 'second':
+        return options.second === '2-digit' ? 'ss' : 's';
+      case 'dayPeriod':
+        return 'a';
+      default:
+        return part.value;
+    }
+  }).join('');
+}
+
+const JAVA_DATE_STYLES = ['full', 'long', 'medium', 'short'];
+
+/** 按 Java DateFormat 常量（FULL/LONG/MEDIUM/SHORT）取日期 pattern。 */
+function javaDatePattern(locale, style) {
+  return intlPatternFor(dateFormatLocaleTag(locale), { dateStyle: JAVA_DATE_STYLES[style | 0] || 'short' });
+}
+
+function javaTimePattern(locale, style) {
+  return intlPatternFor(dateFormatLocaleTag(locale), { timeStyle: JAVA_DATE_STYLES[style | 0] || 'short' });
+}
+
+/** 创建一个绑定 locale 的 SimpleDateFormat 实例。 */
+function makeJavaDateFormat(vm, pattern, locale) {
+  const object = vm.instantiate('Ljava/text/SimpleDateFormat;', [pattern]);
+  const peer = object?.$peer ?? object;
+  if (peer) peer.locale = locale ?? getDefaultLocale(vm);
+  return object;
+}
+
+/** ICU skeleton（如 yMMMd）映射到 Intl 选项。 */
+function skeletonDateFormatOptions(skeleton) {
+  const options = {};
+  const text = String(skeleton ?? '');
+  for (let index = 0; index < text.length;) {
+    const ch = text[index];
+    if (!/[A-Za-z]/.test(ch)) {
+      index += 1;
+      continue;
+    }
+    let run = 1;
+    while (text[index + run] === ch) run += 1;
+    switch (ch) {
+      case 'y':
+        options.year = run >= 2 ? '2-digit' : 'numeric';
+        break;
+      case 'M':
+        options.month = run >= 4 ? 'long' : run === 3 ? 'short' : run === 2 ? '2-digit' : 'numeric';
+        break;
+      case 'd':
+        options.day = run >= 2 ? '2-digit' : 'numeric';
+        break;
+      case 'E':
+        options.weekday = run >= 4 ? 'long' : 'short';
+        break;
+      case 'H':
+        delete options.hour12;
+        options.hourCycle = 'h23';
+        options.hour = run >= 2 ? '2-digit' : 'numeric';
+        break;
+      case 'K':
+        delete options.hourCycle;
+        options.hour12 = true;
+        options.hour = run >= 2 ? '2-digit' : 'numeric';
+        break;
+      case 'h':
+        delete options.hourCycle;
+        options.hour12 = true;
+        options.hour = run >= 2 ? '2-digit' : 'numeric';
+        break;
+      case 'm':
+        options.minute = run >= 2 ? '2-digit' : 'numeric';
+        break;
+      case 's':
+        options.second = run >= 2 ? '2-digit' : 'numeric';
+        break;
+      case 'a':
+        delete options.hourCycle;
+        options.hour12 = true;
+        break;
+      default:
+        break;
+    }
+    index += run;
+  }
+  return options;
+}
+
+JAVA_CORE_CLASSES['Ljava/text/DateFormat;'] = nativeDef('Ljava/text/DateFormat;', {
+  super: 'Ljava/lang/Object;',
+  staticMethods: {
+    'getInstance()Ljava/text/DateFormat;': (_self, _args, vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, `${javaDatePattern(locale, 3)} ${javaTimePattern(locale, 3)}`, locale);
+    },
+    'getDateInstance()Ljava/text/DateFormat;': (_self, _args, vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, javaDatePattern(locale, 3), locale);
+    },
+    'getDateInstance(I)Ljava/text/DateFormat;': (_self, [style], vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, javaDatePattern(locale, style), locale);
+    },
+    'getDateInstance(ILjava/util/Locale;)Ljava/text/DateFormat;': (_self, [style, locale], vm) =>
+      makeJavaDateFormat(vm, javaDatePattern(locale || getDefaultLocale(vm), style), locale),
+    'getTimeInstance()Ljava/text/DateFormat;': (_self, _args, vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, javaTimePattern(locale, 3), locale);
+    },
+    'getTimeInstance(I)Ljava/text/DateFormat;': (_self, [style], vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, javaTimePattern(locale, style), locale);
+    },
+    'getTimeInstance(ILjava/util/Locale;)Ljava/text/DateFormat;': (_self, [style, locale], vm) =>
+      makeJavaDateFormat(vm, javaTimePattern(locale || getDefaultLocale(vm), style), locale),
+    'getDateTimeInstance()Ljava/text/DateFormat;': (_self, _args, vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, `${javaDatePattern(locale, 3)} ${javaTimePattern(locale, 3)}`, locale);
+    },
+    'getDateTimeInstance(II)Ljava/text/DateFormat;': (_self, [dateStyle, timeStyle], vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, `${javaDatePattern(locale, dateStyle)} ${javaTimePattern(locale, timeStyle)}`, locale);
+    },
+    'getDateTimeInstance(IILjava/util/Locale;)Ljava/text/DateFormat;': (_self, [dateStyle, timeStyle, locale], vm) => {
+      const target = locale || getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, `${javaDatePattern(target, dateStyle)} ${javaTimePattern(target, timeStyle)}`, target);
+    },
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/text/format/DateFormat;'] = nativeDef('Landroid/text/format/DateFormat;', {
+  super: 'Ljava/lang/Object;',
+  staticMethods: {
+    'getDateFormat(Landroid/content/Context;)Ljava/text/DateFormat;': (_self, _args, vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, javaDatePattern(locale, 3), locale);
+    },
+    'getLongDateFormat(Landroid/content/Context;)Ljava/text/DateFormat;': (_self, _args, vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, javaDatePattern(locale, 1), locale);
+    },
+    'getMediumDateFormat(Landroid/content/Context;)Ljava/text/DateFormat;': (_self, _args, vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, javaDatePattern(locale, 2), locale);
+    },
+    'getTimeFormat(Landroid/content/Context;)Ljava/text/DateFormat;': (_self, _args, vm) => {
+      const locale = getDefaultLocale(vm);
+      return makeJavaDateFormat(vm, javaTimePattern(locale, 3), locale);
+    },
+    'is24HourFormat(Landroid/content/Context;)Z': (_self, _args, vm) => {
+      const tag = dateFormatLocaleTag(getDefaultLocale(vm));
+      let cycle = 'h23';
+      try {
+        cycle = new Intl.DateTimeFormat(tag, { hour: 'numeric' }).resolvedOptions().hourCycle || cycle;
+      } catch (_error) {
+        cycle = 'h23';
+      }
+      return cycle === 'h11' || cycle === 'h12' ? 0 : 1;
+    },
+    'getBestDateTimePattern(Ljava/util/Locale;Ljava/lang/String;)Ljava/lang/String;': (_self, [locale, skeleton], vm) =>
+      intlPatternFor(dateFormatLocaleTag(locale || getDefaultLocale(vm)), skeletonDateFormatOptions(jsString(skeleton))),
+    'format(Ljava/lang/CharSequence;J)Ljava/lang/String;': (_self, [pattern, millis], vm) =>
+      javaDateFormatText(jsString(pattern), new Date(Number(toLong(millis))), getDefaultLocale(vm)),
+    'format(Ljava/lang/CharSequence;Ljava/util/Date;)Ljava/lang/String;': (_self, [pattern, date], vm) =>
+      javaDateFormatText(jsString(pattern), new Date(Number(date?.$peer?.time ?? date?.time ?? 0)), getDefaultLocale(vm)),
+    'format(Ljava/lang/CharSequence;Ljava/util/Calendar;)Ljava/lang/String;': (_self, [pattern, calendar], vm) =>
+      javaDateFormatText(jsString(pattern), new Date(Number(calendarPeer(calendar)?.millis) || 0), getDefaultLocale(vm)),
   },
 });
 
@@ -16936,6 +17525,13 @@ function systemProperties(vm) {
 
 function systemEnvironmentMap() {
   const map = new Map();
+  // Android 进程环境里一定有这些变量，应用会直接对 EXTERNAL_STORAGE 做 split 等操作。
+  map.set('ANDROID_ROOT', '/system');
+  map.set('ANDROID_DATA', '/data');
+  map.set('ANDROID_STORAGE', '/storage');
+  map.set('EXTERNAL_STORAGE', '/sdcard');
+  map.set('TMPDIR', '/data/local/tmp');
+  map.set('PATH', '/sbin:/system/sbin:/system/bin:/system/xbin:/vendor/bin');
   if (typeof navigator !== 'undefined') {
     if (navigator.language) map.set('LANG', String(navigator.language));
     if (navigator.userAgent) map.set('USER_AGENT', String(navigator.userAgent));
