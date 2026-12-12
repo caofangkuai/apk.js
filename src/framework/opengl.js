@@ -95,6 +95,24 @@ const GL_SCISSOR_BOX = 0x0c10;
 const GL_FRAMEBUFFER_COMPLETE = 0x8cd5;
 const GL_RGBA = 0x1908;
 
+/** glReadPixels 的 format 通道数与 type 字节数（用于分配回读数组）。 */
+const READ_FORMAT_CHANNELS = {
+  0x1908: 4, // GL_RGBA
+  0x1907: 3, // GL_RGB
+  0x190a: 2, // GL_LUMINANCE_ALPHA
+  0x1909: 1, // GL_LUMINANCE
+  0x1906: 1, // GL_ALPHA
+  0x1902: 1, // GL_DEPTH_COMPONENT
+  0x1901: 1, // GL_STENCIL_INDEX
+};
+const READ_TYPE_BYTES = {
+  0x1401: 1, // GL_UNSIGNED_BYTE
+  0x1403: 2, // GL_UNSIGNED_SHORT
+  0x1405: 4, // GL_UNSIGNED_INT
+  0x1406: 4, // GL_FLOAT
+  0x8d61: 2, // GL_HALF_FLOAT
+};
+
 /* ------------------------------------------------------------------ */
 /* 4x4 矩阵（列主序，与 android.opengl.Matrix 一致）                   */
 /* ------------------------------------------------------------------ */
@@ -473,7 +491,9 @@ function readWebGlCanvas(vm, options) {
 
 /** 新建一个 GL 上下文状态；没有 GPU 时保留完整的 CPU 侧状态。 */
 function createGlState(vm, options = {}) {
-  const created = readWebGlCanvas(vm, options);
+  const width = Math.max(1, toInt(options.width || vm?.screen?.width || 720));
+  const height = Math.max(1, toInt(options.height || vm?.screen?.height || 1520));
+  const created = readWebGlCanvas(vm, { ...options, width, height });
   const state = {
     kind: 'glstate',
     vm,
@@ -511,8 +531,8 @@ function createGlState(vm, options = {}) {
     enabledClient: new Set(),
     enabledAttribs: new Set(),
     caps: new Set(),
-    viewport: [0, 0, options.width | 0, options.height | 0],
-    scissor: [0, 0, options.width | 0, options.height | 0],
+    viewport: [0, 0, width, height],
+    scissor: [0, 0, width, height],
     lighting: {
       lightModelAmbient: [0.2, 0.2, 0.2, 1],
       lights: [
@@ -1483,16 +1503,8 @@ const GLES_METHODS = {
     }
   },
   'glIsEnabled(I)Z': (_self, [name], vm) => (stateOf(null, vm).caps.has(toInt(name)) ? 1 : 0),
-  'glReadPixels(IIIIIILjava/nio/Buffer;)V': (_self, [x, y, width, height, format, type, pixels], vm) => {
-    const gl = glOf(stateOf(null, vm));
-    if (!gl) return;
-    const count = Math.max(0, toInt(width)) * Math.max(0, toInt(height)) * (isNioBuffer(pixels) ? nioPeer(pixels).elemSize : 4);
-    let target = null;
-    if (toInt(type) === 0x1406) target = new Float32Array(count);
-    else if (toInt(type) === 0x1401) target = new Uint8Array(count);
-    else target = new Uint8Array(count);
-    gl.readPixels(toInt(x), toInt(y), toInt(width), toInt(height), toInt(format), toInt(type), target);
-    if (pixels) writeBufferValues(pixels, Array.from(target));
+  'glReadPixels(IIIIIILjava/nio/Buffer;)V': (_self, args, vm) => {
+    readPixelsImpl(stateOf(null, vm), args);
   },
   'glGetRenderbufferParameteriv(II[II)V': (_self, [target, pname, params], vm) => {
     const gl = glOf(stateOf(null, vm));
@@ -2167,7 +2179,29 @@ function fixedFunctionDraw(state, mode, first, count, indices) {
   }
 }
 
+/** glReadPixels 的共用实现：按 format/type 分配足够大的回读数组。 */
+function readPixelsImpl(state, [x, y, width, height, format, type, pixels]) {
+  const gl = glOf(state);
+  if (!gl) return;
+  const channels = READ_FORMAT_CHANNELS[toInt(format) & 0xffff] ?? 4;
+  const elementBytes = READ_TYPE_BYTES[toInt(type) & 0xffff] ?? 4;
+  const count = Math.max(0, toInt(width)) * Math.max(0, toInt(height)) * channels * elementBytes;
+  let target;
+  if (toInt(type) === 0x1406) target = new Float32Array(count);
+  else if (toInt(type) === 0x1403) target = new Uint16Array(count);
+  else if (toInt(type) === 0x1405) target = new Uint32Array(count);
+  else target = new Uint8Array(count);
+  gl.readPixels(toInt(x), toInt(y), toInt(width), toInt(height), toInt(format), toInt(type), target);
+  if (pixels) writeBufferValues(pixels, Array.from(target), nioPeer(pixels)?.position ?? 0);
+}
+
 const GL10Methods = {
+  'glReadPixels(IIIIIILjava/nio/Buffer;)V': (self, args, vm) => {
+    readPixelsImpl(stateOf(self, vm), args);
+  },
+  'glLogicOp(I)V': (self, [opcode], vm) => {
+    stateOf(self, vm).logicOp = toInt(opcode);
+  },
   'glGetString(I)Ljava/lang/String;': (self, [name], vm) => glGetStringValue(stateOf(self, vm), name),
   'glGetError()I': (self, _args, vm) => {
     const gl = glOf(stateOf(self, vm));
@@ -2343,6 +2377,9 @@ const GL10Methods = {
   },
   'glColor4ub(BBBB)V': (self, [r, g, b, a], vm) => {
     stateOf(self, vm).currentColor = [(toInt(r) & 0xff) / 255, (toInt(g) & 0xff) / 255, (toInt(b) & 0xff) / 255, (toInt(a) & 0xff) / 255];
+  },
+  'glNormalPointer(ILjava/nio/Buffer;)V': (self, [stride, buffer], vm) => {
+    setPointer(stateOf(self, vm), 'normal', 3, GL_FLOAT, toInt(stride), buffer);
   },
   'glNormal3f(FFF)V': (self, [x, y, z], vm) => {
     stateOf(self, vm).currentNormal = [Number(x) || 0, Number(y) || 0, Number(z) || 1];
