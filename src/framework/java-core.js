@@ -18,10 +18,11 @@ export function nativeDef(descriptor, options = {}) {
   return new NativeClassDef(descriptor, options);
 }
 
-function collectionItems(value) {
+function collectionItems(value, vm = null) {
   if (!value) return [];
   if (Array.isArray(value.items)) return value.items;
   if (Array.isArray(value.setItems)) return value.setItems;
+  if (Array.isArray(value.$data)) return value.$data;
   if (isJavaObject(value)) {
     const peer = value.$peer;
     if (peer) {
@@ -30,7 +31,28 @@ function collectionItems(value) {
       if (Array.isArray(peer.list)) return peer.list;
     }
   }
-  if (isJavaObject(value) && Array.isArray(value.$data)) return value.$data;
+  // 集合可能来自 APK 自带的 dex 实现（如 Kotlin/AppCompat 的只读集合），
+  // 数据保存在私有字段里，只能按 Collection 契约读取。
+  if (!vm || !isJavaObject(value)) return [];
+  try {
+    const array = vm.invokeByName('toArray', '()[Ljava/lang/Object;', value, []);
+    if (Array.isArray(array?.$data)) return array.$data;
+  } catch (error) {
+    void error;
+  }
+  try {
+    const iterator = vm.invokeByName('iterator', '()Ljava/util/Iterator;', value, []);
+    if (!iterator) return [];
+    const items = [];
+    for (;;) {
+      const hasNext = vm.invokeByName('hasNext', '()Z', iterator, []);
+      if (!hasNext) break;
+      items.push(vm.invokeByName('next', '()Ljava/lang/Object;', iterator, []));
+    }
+    return items;
+  } catch (error) {
+    void error;
+  }
   return [];
 }
 
@@ -997,6 +1019,113 @@ export const JAVA_CORE_CLASSES = {
       },
     },
   }),
+  'Ljava/lang/ClassLoader;': nativeDef('Ljava/lang/ClassLoader;', {
+    super: 'Ljava/lang/Object;',
+    methods: {
+      'loadClass(Ljava/lang/String;)Ljava/lang/Class;': (_self, [name], vm) => forNameClass(vm, name),
+      'loadClass(Ljava/lang/String;Z)Ljava/lang/Class;': (_self, [name], vm) => forNameClass(vm, name),
+      'findClass(Ljava/lang/String;)Ljava/lang/Class;': (_self, [name], vm) => forNameClass(vm, name),
+      'getResourceAsStream(Ljava/lang/String;)Ljava/io/InputStream;': () => null,
+      'getResource(Ljava/lang/String;)Ljava/net/URL;': () => null,
+      'getParent()Ljava/lang/ClassLoader;': (_self, _args, vm) => vm.$classLoaderObject ?? null,
+    },
+    staticMethods: {
+      'getSystemClassLoader()Ljava/lang/ClassLoader;': (_self, _args, vm) => {
+        if (!vm.$classLoaderObject) vm.$classLoaderObject = vm.allocateRawObject('Ljava/lang/ClassLoader;');
+        return vm.$classLoaderObject;
+      },
+      'getSystemResourceAsStream(Ljava/lang/String;)Ljava/io/InputStream;': () => null,
+      'getSystemResource(Ljava/lang/String;)Ljava/net/URL;': () => null,
+    },
+  }),
+  'Landroid/util/Pair;': nativeDef('Landroid/util/Pair;', {
+    super: 'Ljava/lang/Object;',
+    ctor: peerClass(function () {
+      this.first = null;
+      this.second = null;
+    }, { first: null, second: null }),
+    methods: {
+      '<init>(Ljava/lang/Object;Ljava/lang/Object;)V': (self, [first, second]) => {
+        self.first = first ?? null;
+        self.second = second ?? null;
+      },
+      'equals(Ljava/lang/Object;)Z': (self, [other]) => {
+        const peer = other?.$peer ?? other;
+        return !!peer && peer.first === self.first && peer.second === self.second;
+      },
+      'hashCode()I': (self) => hashCode(`${jsString(self.first)}:${jsString(self.second)}`),
+      'toString()Ljava/lang/String;': (self) => `Pair{${jsString(self.first)}, ${jsString(self.second)}}`,
+    },
+    staticMethods: {
+      'create(Ljava/lang/Object;Ljava/lang/Object;)Landroid/util/Pair;': (_self, [first, second], vm) => {
+        const object = vm.allocateRawObject('Landroid/util/Pair;');
+        object.$peer = { first: first ?? null, second: second ?? null };
+        return object;
+      },
+    },
+  }),
+  'Landroid/util/Property;': nativeDef('Landroid/util/Property;', {
+    super: 'Ljava/lang/Object;',
+    ctor: peerClass(function () {
+      this.name = '';
+      this.type = null;
+    }, { name: '', type: null }),
+    methods: {
+      '<init>(Ljava/lang/Class;Ljava/lang/String;)V': (self, [type, name]) => {
+        self.type = type ?? null;
+        self.name = jsString(name) ?? '';
+      },
+      'getName()Ljava/lang/String;': (self) => self.name || '',
+      'getType()Ljava/lang/Class;': (self) => self.type ?? null,
+      'isReadOnly()Z': () => 0,
+      'set(Ljava/lang/Object;Ljava/lang/Object;)V': (self, [target, value], vm) => {
+        const object = self.object || self.$object || self;
+        try {
+          vm.invokeByName('setValue', '(Ljava/lang/Object;F)V', object, [target, Number(value) || 0]);
+        } catch (_error) {
+          // 未覆写的子类保持无操作。
+        }
+      },
+      'get(Ljava/lang/Object;)Ljava/lang/Object;': (self, [target], vm) => {
+        const object = self.object || self.$object || self;
+        try {
+          const value = vm.invokeByName('getValue', '(Ljava/lang/Object;)F', object, [target]);
+          const boxed = vm.allocateRawObject('Ljava/lang/Float;');
+          boxed.$peer = { value: Number(value) || 0, vm };
+          return boxed;
+        } catch (_error) {
+          return null;
+        }
+      },
+    },
+  }),
+  'Landroid/util/FloatProperty;': nativeDef('Landroid/util/FloatProperty;', {
+    super: 'Landroid/util/Property;',
+    methods: {
+      '<init>(Ljava/lang/String;)V': (self, [name]) => {
+        self.name = jsString(name) ?? '';
+      },
+      'set(Ljava/lang/Object;Ljava/lang/Float;)V': (self, [target, value], vm) => {
+        const object = self.object || self.$object || self;
+        try {
+          vm.invokeByName('setValue', '(Ljava/lang/Object;F)V', object, [target, Number(value) || 0]);
+        } catch (_error) {
+          // 未覆写时忽略。
+        }
+      },
+      'get(Ljava/lang/Object;)Ljava/lang/Float;': (self, [target], vm) => {
+        const object = self.object || self.$object || self;
+        try {
+          const value = vm.invokeByName('getValue', '(Ljava/lang/Object;)F', object, [target]);
+          const boxed = vm.allocateRawObject('Ljava/lang/Float;');
+          boxed.$peer = { value: Number(value) || 0, vm };
+          return boxed;
+        } catch (_error) {
+          return null;
+        }
+      },
+    },
+  }),
   'Ljava/lang/StackTraceElement;': nativeDef('Ljava/lang/StackTraceElement;', {
     super: 'Ljava/lang/Object;',
     ctor: peerClass(function () {
@@ -1042,6 +1171,32 @@ export const JAVA_CORE_CLASSES = {
   'Ljava/net/SocketTimeoutException;': nativeDef('Ljava/net/SocketTimeoutException;', { super: 'Ljava/io/InterruptedIOException;' }),
   'Ljava/net/URISyntaxException;': nativeDef('Ljava/net/URISyntaxException;', { super: 'Ljava/lang/Exception;' }),
   'Ljavax/net/ssl/SSLException;': nativeDef('Ljavax/net/ssl/SSLException;', { super: 'Ljava/io/IOException;' }),
+  'Ljava/util/concurrent/TimeoutException;': nativeDef('Ljava/util/concurrent/TimeoutException;', {
+    super: 'Ljava/lang/Exception;',
+    methods: {
+      '<init>()V': () => undefined,
+      '<init>(Ljava/lang/String;)V': (self, [message]) => {
+        self.message = jsString(message) ?? '';
+        if (self.$object) self.$object.$exceptionMessage = self.message;
+      },
+    },
+  }),
+  'Lorg/xmlpull/v1/XmlPullParserException;': nativeDef('Lorg/xmlpull/v1/XmlPullParserException;', {
+    super: 'Ljava/lang/Exception;',
+    methods: {
+      '<init>()V': () => undefined,
+      '<init>(Ljava/lang/String;)V': (self, [message]) => {
+        self.message = jsString(message) ?? '';
+        if (self.$object) self.$object.$exceptionMessage = self.message;
+      },
+      '<init>(Ljava/lang/String;Lorg/xmlpull/v1/XmlPullParser;Ljava/lang/Throwable;)V': (self, [message, parser, cause]) => {
+        self.message = jsString(message) ?? '';
+        self.parser = parser ?? null;
+        self.cause = cause ?? null;
+        if (self.$object) self.$object.$exceptionMessage = self.message;
+      },
+    },
+  }),
 
   'Ljava/lang/String;': nativeDef('Ljava/lang/String;', {
     super: 'Ljava/lang/Object;',
@@ -2031,13 +2186,11 @@ export const JAVA_CORE_CLASSES = {
     }, { items: [] }),
     methods: Object.assign(listMethods(), {
       '<init>(I)V': (self, [capacity]) => { self.items = new Array(Math.max(0, toInt(capacity) | 0)).fill(undefined); self.items.length = 0; },
-      '<init>(Ljava/util/Collection;)V': (self, [collection]) => {
-        const source = collection?.$peer?.items || collection?.items || collection?.$data || [];
-        self.items = Array.from(source);
+      '<init>(Ljava/util/Collection;)V': (self, [collection], vm) => {
+        self.items = Array.from(collectionItems(collection, vm));
       },
-      '<init>(Ljava/lang/Iterable;)V': (self, [iterable]) => {
-        const source = iterable?.$peer?.items || iterable?.items || iterable?.$data || [];
-        self.items = Array.from(source);
+      '<init>(Ljava/lang/Iterable;)V': (self, [iterable], vm) => {
+        self.items = Array.from(collectionItems(iterable, vm));
       },
     }),
   }),
@@ -3051,7 +3204,7 @@ JAVA_CORE_CLASSES['Ljava/util/concurrent/LinkedBlockingQueue;'] = nativeDef('Lja
   methods: {
     '<init>()V': () => undefined,
     '<init>(I)V': (self, [capacity]) => { self.capacity = toInt(capacity) || 0x7fffffff; },
-    '<init>(Ljava/util/Collection;)V': (self, [collection]) => { self.items = [...collectionItems(collection)]; },
+    '<init>(Ljava/util/Collection;)V': (self, [collection], vm) => { self.items = [...collectionItems(collection, vm)]; },
     'offer(Ljava/lang/Object;)Z': (self, [value]) => {
       if (self.items.length >= self.capacity) return false;
       self.items.push(value);
@@ -4793,8 +4946,8 @@ JAVA_CORE_CLASSES['Ljava/util/concurrent/ConcurrentLinkedQueue;'] = nativeDef('L
     '<init>()V': (self) => {
       self.items = [];
     },
-    '<init>(Ljava/util/Collection;)V': (self, [other]) => {
-      self.items = [...collectionItems(other)];
+    '<init>(Ljava/util/Collection;)V': (self, [other], vm) => {
+      self.items = [...collectionItems(other, vm)];
     },
     'offer(Ljava/lang/Object;)Z': (self, [value]) => {
       self.items.push(value);
@@ -5636,6 +5789,90 @@ JAVA_CORE_CLASSES['Ljava/io/FileWriter;'] = nativeDef('Ljava/io/FileWriter;', {
     'close()V': (self) => flushFileWriter(self),
   },
 });
+JAVA_CORE_CLASSES['Ljava/io/OutputStreamWriter;'] ??= nativeDef('Ljava/io/OutputStreamWriter;', {
+  super: 'Ljava/io/Writer;',
+  ctor: peerClass(function () {
+    this.$target = null;
+    this.encoding = 'UTF-8';
+    this.buffer = '';
+    this.closed = false;
+  }, { $target: null, encoding: 'UTF-8', buffer: '', closed: false }),
+  methods: {
+    '<init>(Ljava/io/OutputStream;)V': (self, [stream]) => {
+      self.$target = stream ?? null;
+      self.encoding = 'UTF-8';
+      self.buffer = '';
+      self.closed = false;
+    },
+    '<init>(Ljava/io/OutputStream;Ljava/lang/String;)V': (self, [stream, charset]) => {
+      self.$target = stream ?? null;
+      self.encoding = jsString(charset) || 'UTF-8';
+      self.buffer = '';
+      self.closed = false;
+    },
+    '<init>(Ljava/io/OutputStream;Ljava/nio/charset/Charset;)V': (self, [stream, charset]) => {
+      self.$target = stream ?? null;
+      self.encoding = charset ? (jsString(charset) || 'UTF-8') : 'UTF-8';
+      self.buffer = '';
+      self.closed = false;
+    },
+    'write(I)V': (self, [code]) => {
+      self.buffer = (self.buffer || '') + String.fromCharCode(code | 0);
+    },
+    'write([C)V': (self, [chars]) => {
+      const values = Array.isArray(chars) ? chars : (chars?.$data || []);
+      self.buffer = (self.buffer || '') + values.map((c) => String.fromCharCode(c | 0)).join('');
+    },
+    'write([CII)V': (self, [chars, offset, length]) => {
+      const values = Array.isArray(chars) ? chars : (chars?.$data || []);
+      self.buffer = (self.buffer || '') + values.slice(offset | 0, (offset | 0) + (length | 0)).map((c) => String.fromCharCode(c | 0)).join('');
+    },
+    'write(Ljava/lang/String;)V': (self, [text]) => {
+      self.buffer = (self.buffer || '') + jsString(text);
+    },
+    'write(Ljava/lang/String;II)V': (self, [text, offset, length]) => {
+      self.buffer = (self.buffer || '') + jsString(text).substr(offset | 0, length | 0);
+    },
+    'append(Ljava/lang/CharSequence;)Ljava/io/Writer;': (self, [text]) => {
+      self.buffer = (self.buffer || '') + jsString(text);
+      return self.$object ?? self;
+    },
+    'append(C)Ljava/io/Writer;': (self, [code]) => {
+      self.buffer = (self.buffer || '') + String.fromCharCode(code | 0);
+      return self.$object ?? self;
+    },
+    'flush()V': (self, _args, vm) => flushWriterToStream(self, vm),
+    'close()V': (self, _args, vm) => {
+      flushWriterToStream(self, vm);
+      self.closed = true;
+    },
+    'getEncoding()Ljava/lang/String;': (self) => self.encoding || 'UTF-8',
+  },
+});
+
+/** OutputStreamWriter 缓冲的字符在 flush 时按 UTF-8 写到目标流。 */
+function flushWriterToStream(self, vm) {
+  const text = self?.buffer || '';
+  self.buffer = '';
+  if (!text) return;
+  const target = self.$target ?? null;
+  const peer = target?.$peer ?? target;
+  const bytes = Array.from(utf8Encode(text));
+  if (peer && Array.isArray(peer.$buffer)) {
+    for (const byte of bytes) peer.$buffer.push(byte & 0xff);
+    return;
+  }
+  if (!target || !vm) return;
+  try {
+    const array = vm.newArray('[B', bytes.length);
+    for (let i = 0; i < bytes.length; i++) array.$data[i] = bytes[i] & 0xff;
+    vm.invokeByName('write', '([B)V', target, [array]);
+    vm.invokeByName('flush', '()V', target, []);
+  } catch (error) {
+    void error;
+  }
+}
+
 JAVA_CORE_CLASSES['Ljava/io/Reader;'] ??= nativeDef('Ljava/io/Reader;', { super: 'Ljava/lang/Object;', interfaces: ['Ljava/io/Closeable;'] });
 
 const TEXT_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
@@ -6442,7 +6679,7 @@ JAVA_CORE_CLASSES['Ljava/util/HashSet;'] = nativeDef('Ljava/util/HashSet;', {
     // 依赖它的组件注册（Firebase Component.Builder）直接看不到任何接口。
     '<init>(Ljava/util/Collection;)V': (self, [source], vm) => {
       self.setItems = [];
-      for (const item of collectionItems(source)) {
+      for (const item of collectionItems(source, vm)) {
         if (findSetIndex(self, item, vm) < 0) self.setItems.push(item);
       }
     },
@@ -6527,7 +6764,7 @@ JAVA_CORE_CLASSES['Ljava/util/concurrent/CopyOnWriteArraySet;'] = nativeDef('Lja
     },
     '<init>(Ljava/util/Collection;)V': (self, [other], vm) => {
       self.setItems = [];
-      for (const item of collectionItems(other)) if (findSetIndex(self, item, vm) < 0) self.setItems.push(item);
+      for (const item of collectionItems(other, vm)) if (findSetIndex(self, item, vm) < 0) self.setItems.push(item);
     },
     'add(Ljava/lang/Object;)Z': (self, [value], vm) => {
       if (findSetIndex(self, value, vm) >= 0) return false;
@@ -7857,8 +8094,8 @@ function listMethods() {
     '<init>(I)V': (self) => {
       self.items = [];
     },
-    '<init>(Ljava/util/Collection;)V': (self, [other]) => {
-      self.items = [...collectionItems(other)];
+    '<init>(Ljava/util/Collection;)V': (self, [other], vm) => {
+      self.items = [...collectionItems(other, vm)];
     },
     'add(Ljava/lang/Object;)Z': (self, [value]) => {
       self.items.push(value);
@@ -11916,8 +12153,8 @@ function listBacking(self) {
   return null;
 }
 
-function collectionArrayOf(other) {
-  const items = collectionItems(other);
+function collectionArrayOf(other, vm = null) {
+  const items = collectionItems(other, vm);
   if (items.length) return items;
   const backing = listBacking(other);
   return backing ? [...backing] : [];
@@ -12001,39 +12238,39 @@ LIST_METHODS.set('clear()V', (self) => {
   const list = listBacking(self);
   if (list) list.length = 0;
 });
-LIST_METHODS.set('containsAll(Ljava/util/Collection;)Z', (self, [other]) => {
+LIST_METHODS.set('containsAll(Ljava/util/Collection;)Z', (self, [other], vm) => {
   const list = listBacking(self) || [];
-  const source = collectionArrayOf(other);
+  const source = collectionArrayOf(other, vm);
   return source.every((item) => list.some((existing) => refsEqual(existing, item)));
 });
-LIST_METHODS.set('addAll(Ljava/util/Collection;)Z', (self, [other]) => {
+LIST_METHODS.set('addAll(Ljava/util/Collection;)Z', (self, [other], vm) => {
   const list = listBacking(self);
-  const source = collectionArrayOf(other);
+  const source = collectionArrayOf(other, vm);
   if (!list || !source.length) return false;
   list.push(...source);
   return true;
 });
-LIST_METHODS.set('addAll(ILjava/util/Collection;)Z', (self, [index, other]) => {
+LIST_METHODS.set('addAll(ILjava/util/Collection;)Z', (self, [index, other], vm) => {
   const list = listBacking(self);
-  const source = collectionArrayOf(other);
+  const source = collectionArrayOf(other, vm);
   if (!list || !source.length) return false;
   list.splice(Math.max(0, toInt(index)), 0, ...source);
   return true;
 });
-LIST_METHODS.set('removeAll(Ljava/util/Collection;)Z', (self, [other]) => {
+LIST_METHODS.set('removeAll(Ljava/util/Collection;)Z', (self, [other], vm) => {
   const list = listBacking(self);
   if (!list) return false;
-  const source = collectionArrayOf(other);
+  const source = collectionArrayOf(other, vm);
   const before = list.length;
   for (let index = list.length - 1; index >= 0; index -= 1) {
     if (source.some((item) => refsEqual(item, list[index]))) list.splice(index, 1);
   }
   return list.length !== before;
 });
-LIST_METHODS.set('retainAll(Ljava/util/Collection;)Z', (self, [other]) => {
+LIST_METHODS.set('retainAll(Ljava/util/Collection;)Z', (self, [other], vm) => {
   const list = listBacking(self);
   if (!list) return false;
-  const source = collectionArrayOf(other);
+  const source = collectionArrayOf(other, vm);
   const before = list.length;
   for (let index = list.length - 1; index >= 0; index -= 1) {
     if (!source.some((item) => refsEqual(item, list[index]))) list.splice(index, 1);
@@ -12080,7 +12317,7 @@ LIST_STATIC.set('of(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/
 LIST_STATIC.set('of(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;', (_self, args, vm) => listOf(vm, args));
 LIST_STATIC.set('of(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;', (_self, args, vm) => listOf(vm, args));
 LIST_STATIC.set('of([Ljava/lang/Object;)Ljava/util/List;', (_self, [array], vm) => listOf(vm, array?.$data ? [...array.$data] : []));
-LIST_STATIC.set('copyOf(Ljava/util/Collection;)Ljava/util/List;', (_self, [other], vm) => listOf(vm, collectionArrayOf(other)));
+LIST_STATIC.set('copyOf(Ljava/util/Collection;)Ljava/util/List;', (_self, [other], vm) => listOf(vm, collectionArrayOf(other, vm)));
 
 const COWAL_METHODS = JAVA_CORE_CLASSES['Ljava/util/concurrent/CopyOnWriteArrayList;'].methods;
 COWAL_METHODS.set('<init>([Ljava/lang/Object;)V', (self, [array]) => { self.items = array?.$data ? [...array.$data] : []; });
@@ -12136,7 +12373,7 @@ LINKED_LIST_METHODS.set('descendingIterator()Ljava/util/Iterator;', (self, _args
 
 const DEQUE_METHODS = JAVA_CORE_CLASSES['Ljava/util/ArrayDeque;'].methods;
 DEQUE_METHODS.set('<init>(I)V', (self) => { self.items = []; });
-DEQUE_METHODS.set('<init>(Ljava/util/Collection;)V', (self, [other]) => { self.items = collectionArrayOf(other); });
+DEQUE_METHODS.set('<init>(Ljava/util/Collection;)V', (self, [other], vm) => { self.items = collectionArrayOf(other, vm); });
 DEQUE_METHODS.set('offerFirst(Ljava/lang/Object;)Z', (self, [value]) => { self.items.unshift(value); return true; });
 DEQUE_METHODS.set('offerLast(Ljava/lang/Object;)Z', (self, [value]) => { self.items.push(value); return true; });
 DEQUE_METHODS.set('removeFirst()Ljava/lang/Object;', (self, _args, vm) => {
@@ -14161,7 +14398,7 @@ function initAnimationPeer(peer, extra = {}) {
   return peer;
 }
 
-function makeAnimationObject(vm, descriptor, init) {
+export function makeAnimationObject(vm, descriptor, init) {
   const object = vm.allocateRawObject(descriptor);
   const peer = initAnimationPeer({ vm });
   if (typeof init === 'function') init(peer, vm, object);

@@ -2,7 +2,7 @@ import { JavaVM, descriptorOfValue, parseParameterDescriptors } from '../runtime
 import { floatBitsToNumber, numberToFloatBits, toInt, toLong } from '../runtime/values.js';
 import { applyCompatMethods } from './compat.js';
 import { NativeClassDef } from '../runtime/class-registry.js';
-import { JAVA_CORE_CLASSES, deviceCapabilities, hardwareIdentity, jsString, nativeDef, VIRTUAL_FS, readFsText, inputStreamData, inputStreamCursor, readInputStreamInto, sharedPreferencesFor, reloadSharedPreferencesFor, annotationObject } from './java-core.js';
+import { JAVA_CORE_CLASSES, deviceCapabilities, hardwareIdentity, jsString, nativeDef, VIRTUAL_FS, readFsText, inputStreamData, inputStreamCursor, readInputStreamInto, sharedPreferencesFor, reloadSharedPreferencesFor, annotationObject, makeAnimationObject } from './java-core.js';
 import {
   LayoutInflater,
   buildLayoutParamsViaDex,
@@ -5344,7 +5344,7 @@ export function buildFrameworkDefinitions(vm) {
         'getWindow()Landroid/view/Window;': (self) => self.getWindowObject(),
         'getFragmentManager()Landroid/app/FragmentManager;': (self, _args, vm) => getFragmentManagerObject(vm),
         'getWindowManager()Landroid/view/WindowManager;': (self) => ({ $descriptor: 'Landroid/view/WindowManager;' }),
-        'getLayoutInflater()Landroid/view/LayoutInflater;': (self, _args, vm) => { const li = new LayoutInflater(vm.contextObject); li.vm = vm; return li; },
+        'getLayoutInflater()Landroid/view/LayoutInflater;': (self, _args, vm) => layoutInflaterPeer(vm, inflaterContextFor(self, vm)),
         'getResources()Landroid/content/res/Resources;': (self, _args, vm) => vm.resources,
         'getAssets()Landroid/content/res/AssetManager;': (self, _args, vm) => vm.resources.getAssets(),
         'getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;': (self, [name], vm) =>
@@ -7710,6 +7710,10 @@ export function buildFrameworkDefinitions(vm) {
           self.map.set(jsString(key), value ?? null);
         },
         'getStringArrayList(Ljava/lang/String;)Ljava/util/ArrayList;': (self, [key]) => self.map.get(jsString(key)) ?? null,
+        'putStringArray(Ljava/lang/String;[Ljava/lang/String;)V': (self, [key, value]) => {
+          self.map.set(jsString(key), value ?? null);
+        },
+        'getStringArray(Ljava/lang/String;)[Ljava/lang/String;': (self, [key]) => self.map.get(jsString(key)) ?? null,
         'putIntegerArrayList(Ljava/lang/String;Ljava/util/ArrayList;)V': (self, [key, value]) => {
           self.map.set(jsString(key), value ?? null);
         },
@@ -10340,6 +10344,19 @@ function osStructObject(vm, descriptor, fields) {
     })
   );
 
+  defs.push(
+    nativeDef('Landroid/provider/MediaStore$Files;', {
+      super: 'Ljava/lang/Object;',
+      staticMethods: {
+        'getContentUri(Ljava/lang/String;)Landroid/net/Uri;': (_self, [volume], vm) =>
+          uriObject(vm, `content://media/${jsString(volume) || 'external_primary'}/file`),
+        'getContentUri(Ljava/lang/String;J)Landroid/net/Uri;': (_self, [volume, id], vm) =>
+          uriObject(vm, `content://media/${jsString(volume) || 'external_primary'}/file/${Number(id) || 0}`),
+        'getContentUri(Ljava/lang/String;Landroid/net/Uri;)Landroid/net/Uri;': (_self, [volume, uri]) => uri ?? null,
+      },
+    })
+  );
+
   class ViewConfigurationPeer {
     constructor() {
       this.touchSlop = 8;
@@ -11440,9 +11457,11 @@ function inputMethodManagerInstance(vm) {
         'debugIndent(I)Ljava/lang/String;': (_self, [depth]) => '  '.repeat(Math.max(0, depth | 0)),
         'mergeDrawableStates([I[I)[I': (_self, [base, extra]) => mergeDrawableStates(base, extra),
         'inflate(Landroid/content/Context;ILandroid/view/ViewGroup;)Landroid/view/View;': (_self, [context, resId, root], vm) => {
-          const inflater = new LayoutInflater(context ?? vm.contextObject);
-          inflater.vm = vm;
-          return inflater.inflate(resId, unwrapView(root) ? root : null);
+          const peer = layoutInflaterPeer(vm, context);
+          const inflater = layoutInflaterFor(peer.$peer);
+          const parent = unwrapView(root);
+          const view = inflater.inflate(resId, parent || null, !!parent);
+          return view ? viewObject(vm, view) : null;
         },
         'getDefaultSize(II)I': (_self, [size, spec]) => getDefaultSize(size, spec),
         'resolveSize(II)I': (_self, [size, spec]) => resolveSize(size, spec),
@@ -12351,16 +12370,19 @@ function inputMethodManagerInstance(vm) {
           const view = inflater.createViewFromName(jsString(name), null, attrs);
           return view ? viewObject(self.vm, view) : null;
         },
-        'setFactory(Landroid/view/LayoutInflater$Factory;)V': (self, [factory]) => {
+        'setFactory(Landroid/view/LayoutInflater$Factory;)V': (self, [factory], vm) => {
           self.factory = factory ?? null;
+          if (factory && vm) vm.$defaultInflateFactory = factory;
         },
-        'setFactory2(Landroid/view/LayoutInflater$Factory2;)V': (self, [factory]) => {
+        'setFactory2(Landroid/view/LayoutInflater$Factory2;)V': (self, [factory], vm) => {
           self.factory = factory ?? null;
+          if (factory && vm) vm.$defaultInflateFactory = factory;
         },
         'getFactory()Landroid/view/LayoutInflater$Factory;': (self) => self.factory ?? null,
         'getFactory2()Landroid/view/LayoutInflater$Factory2;': (self) => self.factory ?? null,
-        'setPrivateFactory(Landroid/view/LayoutInflater$Factory2;)V': (self, [factory]) => {
+        'setPrivateFactory(Landroid/view/LayoutInflater$Factory2;)V': (self, [factory], vm) => {
           self.factory = factory ?? null;
+          if (factory && vm) vm.$defaultInflateFactory = factory;
         },
         'setPrecompiledLayoutsEnabledForTesting(Z)V': (self, [enabled]) => {
           self.precompiledLayoutsEnabled = !!enabled;
@@ -12396,7 +12418,7 @@ function inputMethodManagerInstance(vm) {
           return view ?? null;
         },
         'cloneInContext(Landroid/content/Context;)Landroid/view/LayoutInflater;': (self, [context], vm) => {
-          const peer = { vm, constructor: { $descriptor: 'Landroid/view/LayoutInflater;' } };
+          const peer = { vm, constructor: { $descriptor: 'Landroid/view/LayoutInflater;' }, context: context ?? self.context ?? null, factory: self.factory ?? null, filter: self.filter ?? null };
           const object = vm.allocateRawObject('Landroid/view/LayoutInflater;');
           object.$peer = peer;
           return object;
@@ -12404,12 +12426,7 @@ function inputMethodManagerInstance(vm) {
       },
       staticMethods: {
       'generateViewId()I': () => ++VIEW_ID_COUNTER,
-        'from(Landroid/content/Context;)Landroid/view/LayoutInflater;': (_self, [context], vm) => {
-          const peer = { vm, constructor: { $descriptor: 'Landroid/view/LayoutInflater;' } };
-          const object = vm.allocateRawObject('Landroid/view/LayoutInflater;');
-          object.$peer = peer;
-          return object;
-        },
+        'from(Landroid/content/Context;)Landroid/view/LayoutInflater;': (_self, [context], vm) => layoutInflaterPeer(vm, context),
       },
     })
   );
@@ -12627,7 +12644,7 @@ function inputMethodManagerInstance(vm) {
         self.screen?.invalidate?.();
         vm?.requestLayout?.();
       },
-      'getLayoutInflater()Landroid/view/LayoutInflater;': (self, _args, vm) => layoutInflaterObject(vm),
+      'getLayoutInflater()Landroid/view/LayoutInflater;': (self, _args, vm) => layoutInflaterPeer(vm, inflaterContextFor(self, vm)),
       'setTitleColor(I)V': () => undefined,
       'openPanel(ILandroid/view/KeyEvent;)V': () => undefined,
       'closePanel(I)V': () => undefined,
@@ -13659,8 +13676,8 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
       'requestPermissions([Ljava/lang/String;I)V': () => undefined,
       'onRequestPermissionsResult(I[Ljava/lang/String;[I)V': () => undefined,
       'shouldShowRequestPermissionRationale(Ljava/lang/String;)Z': () => false,
-      'onGetLayoutInflater(Landroid/os/Bundle;)Landroid/view/LayoutInflater;': (self, _args, vm) => layoutInflaterObject(vm),
-      'getLayoutInflater()Landroid/view/LayoutInflater;': (self, _args, vm) => layoutInflaterObject(vm),
+      'onGetLayoutInflater(Landroid/os/Bundle;)Landroid/view/LayoutInflater;': (self, _args, vm) => layoutInflaterPeer(vm, inflaterContextFor(self, vm)),
+      'getLayoutInflater()Landroid/view/LayoutInflater;': (self, _args, vm) => layoutInflaterPeer(vm, inflaterContextFor(self, vm)),
       'onInflate(Landroid/util/AttributeSet;Landroid/os/Bundle;)V': () => undefined,
       'onInflate(Landroid/content/Context;Landroid/util/AttributeSet;Landroid/os/Bundle;)V': () => undefined,
       'onInflate(Landroid/app/Activity;Landroid/util/AttributeSet;Landroid/os/Bundle;)V': () => undefined,
@@ -17686,11 +17703,7 @@ function vmShowChild(self, index) {
         'setFeatureDrawableUri(ILandroid/net/Uri;)V': () => undefined,
         'setFeatureDrawable(ILandroid/graphics/drawable/Drawable;)V': () => undefined,
         'setFeatureDrawableAlpha(II)V': () => undefined,
-        'getLayoutInflater()Landroid/view/LayoutInflater;': (self, _args, vm) => {
-          const inflater = new LayoutInflater(self.context ?? vm.contextObject);
-          inflater.vm = vm;
-          return inflater;
-        },
+        'getLayoutInflater()Landroid/view/LayoutInflater;': (self, _args, vm) => layoutInflaterPeer(vm, inflaterContextFor(self, vm)),
         'setCancelMessage(Landroid/os/Message;)V': (self, [message]) => { self.cancelMessage = message ?? null; },
         'setDismissMessage(Landroid/os/Message;)V': (self, [message]) => { self.dismissMessage = message ?? null; },
         'setVolumeControlStream(I)V': (self, [stream]) => { self.$volumeControlStream = stream | 0; },
@@ -20576,6 +20589,53 @@ function vmShowChild(self, index) {
           self.object.$longpressEnabled = !!enabled;
         },
         'onTouchEvent(Landroid/view/MotionEvent;)Z': () => false,
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef('Landroid/view/ScaleGestureDetector;', {
+      super: 'Ljava/lang/Object;',
+      ctor: class ScaleGestureDetectorPeer {
+        constructor(vm, object) {
+          this.vm = vm;
+          this.object = object;
+          object.$listener = null;
+          object.$quickScaleEnabled = true;
+          object.$spanSlop = 8;
+          object.$minSpan = 0;
+          object.$inProgress = false;
+          object.$scaleFactor = 1;
+          object.$focusX = 0;
+          object.$focusY = 0;
+        }
+      },
+      methods: {
+        '<init>(Landroid/content/Context;Landroid/view/ScaleGestureDetector$OnScaleGestureListener;)V': (self, [context, listener]) => {
+          self.object.$listener = listener ?? null;
+          self.object.$context = context ?? null;
+        },
+        '<init>(Landroid/content/Context;Landroid/view/ScaleGestureDetector$OnScaleGestureListener;Landroid/os/Handler;)V': (self, [context, listener, handler]) => {
+          self.object.$listener = listener ?? null;
+          self.object.$context = context ?? null;
+          self.object.$handler = handler ?? null;
+        },
+        'onTouchEvent(Landroid/view/MotionEvent;)Z': () => false,
+        'isInProgress()Z': (self) => (self.object.$inProgress ? 1 : 0),
+        'getScaleFactor()F': (self) => Number(self.object.$scaleFactor) || 1,
+        'getFocusX()F': (self) => Number(self.object.$focusX) || 0,
+        'getFocusY()F': (self) => Number(self.object.$focusY) || 0,
+        'getCurrentSpan()F': () => 0,
+        'getCurrentSpanX()F': () => 0,
+        'getCurrentSpanY()F': () => 0,
+        'getTimeDelta()J': () => BigInt(0),
+        'getEventTime()J': () => BigInt(Date.now()),
+        'setQuickScaleEnabled(Z)V': (self, [enabled]) => { self.object.$quickScaleEnabled = !!enabled; },
+        'isQuickScaleEnabled()Z': (self) => (self.object.$quickScaleEnabled === false ? 0 : 1),
+        'setStylusScaleEnabled(Z)V': (self, [enabled]) => { self.object.$stylusScaleEnabled = !!enabled; },
+        'isStylusScaleEnabled()Z': (self) => (self.object.$stylusScaleEnabled ? 1 : 0),
+        'setMinSpan(Landroid/view/ScaleGestureDetector$MinSpan;)V': () => undefined,
+        'setMinSpan(FFFF)V': () => undefined,
       },
     })
   );
@@ -25509,6 +25569,235 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           peer.commands = (self.commands || []).map((cmd) => transformPathCommand(cmd, map));
         },
         'approximate(F)[F': (_self, _args, vm) => vm.newArray('[F', 0, null),
+      },
+    })
+  );
+
+  /** 把 Path 的绘制指令展开成折线，供 PathMeasure 计算长度/位置。 */
+  function pathContours(commands, forceClosed) {
+    const contours = [];
+    let points = null;
+    let cx = 0;
+    let cy = 0;
+    let startX = 0;
+    let startY = 0;
+    const flush = () => {
+      if (points && points.length > 1) contours.push(points);
+      points = null;
+    };
+    const sampleQuad = (x1, y1, x2, y2) => {
+      for (let i = 1; i <= 16; i++) {
+        const t = i / 16;
+        const mt = 1 - t;
+        points.push([mt * mt * cx + 2 * mt * t * x1 + t * t * x2, mt * mt * cy + 2 * mt * t * y1 + t * t * y2]);
+      }
+    };
+    const sampleCubic = (x1, y1, x2, y2, x3, y3) => {
+      for (let i = 1; i <= 20; i++) {
+        const t = i / 20;
+        const mt = 1 - t;
+        points.push([
+          mt * mt * mt * cx + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t * x3,
+          mt * mt * mt * cy + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t * t * t * y3,
+        ]);
+      }
+    };
+    const sampleArc = (left, top, right, bottom, startAngle, sweepAngle) => {
+      const rx = Math.abs(right - left) / 2;
+      const ry = Math.abs(bottom - top) / 2;
+      const ox = (left + right) / 2;
+      const oy = (top + bottom) / 2;
+      const steps = Math.max(2, Math.ceil(Math.abs(sweepAngle) / 12));
+      for (let i = 1; i <= steps; i++) {
+        const angle = ((startAngle + (sweepAngle * i) / steps) * Math.PI) / 180;
+        points.push([ox + rx * Math.cos(angle), oy + ry * Math.sin(angle)]);
+      }
+    };
+    for (const cmd of commands || []) {
+      if (!cmd) continue;
+      switch (cmd.type) {
+        case 'moveTo':
+          flush();
+          cx = Number(cmd.x) || 0;
+          cy = Number(cmd.y) || 0;
+          startX = cx;
+          startY = cy;
+          points = [[cx, cy]];
+          break;
+        case 'rMoveTo':
+          flush();
+          cx += Number(cmd.dx) || 0;
+          cy += Number(cmd.dy) || 0;
+          startX = cx;
+          startY = cy;
+          points = [[cx, cy]];
+          break;
+        case 'lineTo':
+          cx = Number(cmd.x) || 0;
+          cy = Number(cmd.y) || 0;
+          points = points || [[cx, cy]];
+          points.push([cx, cy]);
+          break;
+        case 'rLineTo':
+          cx += Number(cmd.x) || 0;
+          cy += Number(cmd.y) || 0;
+          points = points || [[cx, cy]];
+          points.push([cx, cy]);
+          break;
+        case 'quadTo':
+          points = points || [[cx, cy]];
+          sampleQuad(Number(cmd.x1) || 0, Number(cmd.y1) || 0, Number(cmd.x2) || 0, Number(cmd.y2) || 0);
+          cx = Number(cmd.x2) || 0;
+          cy = Number(cmd.y2) || 0;
+          break;
+        case 'rQuadTo':
+          points = points || [[cx, cy]];
+          sampleQuad(cx + (Number(cmd.dx1) || 0), cy + (Number(cmd.dy1) || 0), cx + (Number(cmd.dx2) || 0), cy + (Number(cmd.dy2) || 0));
+          cx += Number(cmd.dx2) || 0;
+          cy += Number(cmd.dy2) || 0;
+          break;
+        case 'cubicTo':
+          points = points || [[cx, cy]];
+          sampleCubic(Number(cmd.x1) || 0, Number(cmd.y1) || 0, Number(cmd.x2) || 0, Number(cmd.y2) || 0, Number(cmd.x3) || 0, Number(cmd.y3) || 0);
+          cx = Number(cmd.x3) || 0;
+          cy = Number(cmd.y3) || 0;
+          break;
+        case 'rCubicTo':
+          points = points || [[cx, cy]];
+          sampleCubic(cx + (Number(cmd.dx1) || 0), cy + (Number(cmd.dy1) || 0), cx + (Number(cmd.dx2) || 0), cy + (Number(cmd.dy2) || 0), cx + (Number(cmd.dx3) || 0), cy + (Number(cmd.dy3) || 0));
+          cx += Number(cmd.dx3) || 0;
+          cy += Number(cmd.dy3) || 0;
+          break;
+        case 'arcTo':
+          points = points || [[cx, cy]];
+          sampleArc(Number(cmd.left) || 0, Number(cmd.top) || 0, Number(cmd.right) || 0, Number(cmd.bottom) || 0, Number(cmd.startAngle) || 0, Number(cmd.sweepAngle) || 0);
+          break;
+        case 'close':
+          if (points) {
+            points.push([startX, startY]);
+            cx = startX;
+            cy = startY;
+            flush();
+          }
+          break;
+        default:
+          break;
+      }
+    }
+    flush();
+    if (forceClosed) {
+      for (const contour of contours) {
+        const first = contour[0];
+        const last = contour[contour.length - 1];
+        if (first && last && (first[0] !== last[0] || first[1] !== last[1])) contour.push([first[0], first[1]]);
+      }
+    }
+    return contours;
+  }
+
+  function contourLengths(points) {
+    const lengths = [0];
+    let total = 0;
+    for (let i = 1; i < points.length; i++) {
+      total += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+      lengths.push(total);
+    }
+    return { lengths, total };
+  }
+
+  defs.push(
+    nativeDef('Landroid/graphics/PathMeasure;', {
+      super: 'Ljava/lang/Object;',
+      ctor: class PathMeasurePeer {
+        constructor() {
+          this.contours = [];
+          this.index = 0;
+          this.forceClosed = false;
+        }
+      },
+      methods: {
+        '<init>()V': (self) => { self.contours = []; self.index = 0; self.forceClosed = false; },
+        '<init>(Landroid/graphics/Path;Z)V': (self, [path, forceClosed]) => {
+          self.contours = pathContours((path?.$peer || path)?.commands, !!forceClosed);
+          self.forceClosed = !!forceClosed;
+          self.index = 0;
+        },
+        'setPath(Landroid/graphics/Path;Z)V': (self, [path, forceClosed]) => {
+          self.contours = pathContours((path?.$peer || path)?.commands, !!forceClosed);
+          self.forceClosed = !!forceClosed;
+          self.index = 0;
+        },
+        'getLength()F': (self) => {
+          const contour = self.contours[self.index];
+          return contour ? contourLengths(contour).total : 0;
+        },
+        'nextContour()Z': (self) => {
+          if (self.index + 1 < self.contours.length) {
+            self.index += 1;
+            return true;
+          }
+          return false;
+        },
+        'isClosed()Z': (self) => !!self.forceClosed,
+        'getPosTan(F[F[F)Z': (self, [distance, pos, tan]) => {
+          const contour = self.contours[self.index];
+          if (!contour || contour.length < 2) return false;
+          const { lengths, total } = contourLengths(contour);
+          let d = Math.max(0, Math.min(total, Number(distance) || 0));
+          let i = 1;
+          while (i < lengths.length - 1 && lengths[i] < d) i += 1;
+          const segStart = lengths[i - 1];
+          const segLength = lengths[i] - segStart;
+          const t = segLength > 0 ? (d - segStart) / segLength : 0;
+          const p0 = contour[i - 1];
+          const p1 = contour[i];
+          if (pos?.$data) {
+            pos.$data[0] = numberToFloatBits(p0[0] + (p1[0] - p0[0]) * t);
+            pos.$data[1] = numberToFloatBits(p0[1] + (p1[1] - p0[1]) * t);
+          }
+          if (tan?.$data) {
+            const dx = p1[0] - p0[0];
+            const dy = p1[1] - p0[1];
+            const len = Math.hypot(dx, dy) || 1;
+            tan.$data[0] = numberToFloatBits(dx / len);
+            tan.$data[1] = numberToFloatBits(dy / len);
+          }
+          return true;
+        },
+        'getSegment(FFLandroid/graphics/Path;Z)Z': (self, [startD, stopD, dst, startWithMoveTo]) => {
+          const contour = self.contours[self.index];
+          const peer = dst?.$peer || dst;
+          if (!contour || contour.length < 2 || !peer) return false;
+          const { lengths, total } = contourLengths(contour);
+          const from = Math.max(0, Math.min(total, Number(startD) || 0));
+          const to = Math.max(0, Math.min(total, Number(stopD) || 0));
+          const lower = Math.min(from, to);
+          const upper = Math.max(from, to);
+          const pointAt = (d) => {
+            let i = 1;
+            while (i < lengths.length - 1 && lengths[i] < d) i += 1;
+            const segStart = lengths[i - 1];
+            const segLength = lengths[i] - segStart;
+            const t = segLength > 0 ? (d - segStart) / segLength : 0;
+            const p0 = contour[i - 1];
+            const p1 = contour[i];
+            return [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t];
+          };
+          const commands = [];
+          const first = pointAt(lower);
+          if (startWithMoveTo) commands.push({ type: 'moveTo', x: first[0], y: first[1] });
+          else commands.push({ type: 'moveTo', x: first[0], y: first[1] });
+          for (let i = 1; i < lengths.length; i++) {
+            const d = lengths[i];
+            if (d <= lower || d >= upper) continue;
+            commands.push({ type: 'lineTo', x: contour[i][0], y: contour[i][1] });
+          }
+          const last = pointAt(upper);
+          commands.push({ type: 'lineTo', x: last[0], y: last[1] });
+          peer.commands = commands;
+          return true;
+        },
+        'getMatrix(F[FLandroid/graphics/Matrix;I)Z': () => false,
       },
     })
   );
@@ -34333,6 +34622,33 @@ function resolveArrayItems(vm, resId) {
     }
   }
 
+  /** 解析 res/animator 里的 animator XML，构造真实的 ValueAnimator/ObjectAnimator/AnimatorSet。 */
+  function loadAnimatorObject(vm, resId) {
+    const root = resourceXmlRoot(vm, resId);
+    if (!root) return null;
+    const duration = nodeAttrFloat(root, 'duration', 300);
+    const build = (node) => {
+      const tag = String(node?.name || '');
+      if (!tag) return null;
+      if (tag === 'set') {
+        return makeAnimationObject(vm, 'Landroid/animation/AnimatorSet;', (peer) => {
+          peer.duration = duration;
+          peer.childAnimations = (node.children || []).filter((child) => child.type === 'element').map(build).filter(Boolean);
+        });
+      }
+      const propertyName = nodeAttr(node, 'propertyName');
+      const from = nodeAttrFloat(node, 'valueFrom', 0);
+      const to = nodeAttrFloat(node, 'valueTo', 0);
+      const descriptor = tag === 'objectAnimator' ? 'Landroid/animation/ObjectAnimator;' : 'Landroid/animation/ValueAnimator;';
+      return makeAnimationObject(vm, descriptor, (peer) => {
+        peer.duration = duration;
+        peer.values = [from, to];
+        peer.propertyName = propertyName ? String(propertyName.value ?? propertyName.data ?? '') : null;
+      });
+    };
+    return build(root);
+  }
+
   /** 解析 res/anim 下的 selector，保留每条 state 规则与对应 animator 节点名。 */
   function loadStateListAnimatorObject(vm, resId) {
     const root = resourceXmlRoot(vm, resId);
@@ -34369,6 +34685,8 @@ function resolveArrayItems(vm, resId) {
       staticMethods: {
         'loadStateListAnimator(Landroid/content/Context;I)Landroid/animation/StateListAnimator;': (_self, [_context, resId], vm) =>
           loadStateListAnimatorObject(vm, toInt(resId)),
+        'loadAnimator(Landroid/content/Context;I)Landroid/animation/Animator;': (_self, [_context, resId], vm) =>
+          loadAnimatorObject(vm, toInt(resId)),
       },
     }),
     nativeDef('Landroid/database/ContentObserver;', {
@@ -34423,6 +34741,16 @@ function resolveArrayItems(vm, resId) {
       methods: {
         'addStateItem(Landroid/animation/StateListAnimator$Item;)V': (self, [item]) => {
           if (item) (self.items || (self.items = [])).push(item);
+        },
+        'addState([ILandroid/animation/Animator;)V': (self, [stateSpecs, animator], vm) => {
+          const states = {};
+          for (const raw of stateSpecs?.$data || []) {
+            const id = Number(raw) || 0;
+            const key = vm?.resources?.table?.getEntry?.(Math.abs(id))?.key;
+            if (!key) continue;
+            states[key] = id >= 0;
+          }
+          (self.items || (self.items = [])).push({ states, animator: animator ?? null });
         },
         'setState([I)V': (self, [state], vm) => {
           const names = new Set();
@@ -36258,6 +36586,10 @@ function settingsDefs() {
       'getFloat(Landroid/content/ContentResolver;Ljava/lang/String;)F': (_self, [_resolver, name]) => {
         const value = readSetting(descriptor, name);
         return value === null ? 0 : (Number.parseFloat(value) || 0);
+      },
+      'getFloat(Landroid/content/ContentResolver;Ljava/lang/String;F)F': (_self, [_resolver, name, fallback]) => {
+        const value = readSetting(descriptor, name);
+        return value === null ? Number(fallback) : (Number.parseFloat(value) || 0);
       },
     };
     return nativeDef(descriptor, {
@@ -38135,7 +38467,7 @@ function viewMethods() {
     'getTop()I': (self) => self.view?.getTop() ?? 0,
     'getRight()I': (self) => self.view?.getRight() ?? 0,
     'getBottom()I': (self) => self.view?.getBottom() ?? 0,
-    'getContext()Landroid/content/Context;': (self, _a, vm) => (self?.vm || vm)?.contextObject || null,
+    'getContext()Landroid/content/Context;': (self, _a, vm) => self?.context || (self?.vm || vm)?.contextObject || null,
     'getResources()Landroid/content/res/Resources;': (self) => self.vm.resources,
     'findViewById(I)Landroid/view/View;': (self, [id], vm) => {
       const found = findView(self.view, id >>> 0);
@@ -39806,9 +40138,25 @@ function makeFragmentTransaction(vm, manager, fragments, pending) {
 }
 
 function layoutInflaterObject(vm) {
-  const object = vm.allocateRawObject('Landroid/view/LayoutInflater;');
-  object.$peer = { vm, context: vm.contextObject, resources: vm.resources };
+  return layoutInflaterPeer(vm, vm.contextObject);
+}
+
+/** 同一个 Context 只应有一个 LayoutInflater（AOSP 语义），否则 AppCompat 安装的 Factory2 会丢失。 */
+function layoutInflaterPeer(vm, context = null) {
+  const key = context || vm.contextObject || null;
+  if (!vm.$layoutInflaters) vm.$layoutInflaters = new Map();
+  let object = vm.$layoutInflaters.get(key);
+  if (!object) {
+    object = vm.allocateRawObject('Landroid/view/LayoutInflater;');
+    object.$peer = { vm, context: key, resources: vm.resources };
+    vm.$layoutInflaters.set(key, object);
+  }
   return object;
+}
+
+/** Activity/Fragment/Window 的 getLayoutInflater 要落到其自身 Context 对应的实例上。 */
+function inflaterContextFor(self, vm) {
+  return self?.object || self?.$context || self?.mActivity || self?.activity || self?.context || vm.contextObject || null;
 }
 
 /** 对应 Fragment.instantiate：按类名实例化并注入 context / arguments。 */
@@ -41688,8 +42036,19 @@ function makeXmlSerializerPeer(vm, descriptor) {
 /** 用 LayoutInflater peer 上保存的上下文构造宿主 inflater。 */
 function layoutInflaterFor(self) {
   const vm = self?.vm;
-  const inflater = new LayoutInflater(vm?.contextObject ?? self?.context ?? null);
+  let inflater = self?.instance;
+  if (!inflater) {
+    inflater = new LayoutInflater(vm?.contextObject ?? self?.context ?? null);
+    inflater.vm = vm;
+    if (self) self.instance = inflater;
+  }
+  inflater.context = self?.context ?? vm?.contextObject ?? inflater.context ?? null;
   inflater.vm = vm;
+  // AppCompat 把 Factory2 装在 Activity 的 inflater 上；通过其它 Context（Fragment、
+  // ContextThemeWrapper）拿到的 inflater 也应继承同一 Factory，否则 AppCompat 视图
+  // 替换会失效，应用里对 AppCompatTextView/AppCompatImageView 的强转会失败。
+  inflater.factory = self?.factory ?? vm?.$defaultInflateFactory ?? null;
+  inflater.filter = self?.filter ?? null;
   return inflater;
 }
 

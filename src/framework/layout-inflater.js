@@ -284,6 +284,8 @@ export class LayoutInflater {
     this.context = context;
     this.resources = context.getResources();
     this.vm = context?.vm || context?.$vm || null;
+    this.factory = null;
+    this.filter = null;
   }
 
   inflate(resId, root = null, attachToRoot = false) {
@@ -331,7 +333,7 @@ export class LayoutInflater {
     const ownTheme = applyViewThemeOverlay(vm, node);
     const theme = ownTheme || inheritedTheme;
     try {
-      const view = this.createView(node);
+      const view = this.createView(node, parent);
       if (theme?.attributes) view.$themeAttributes = theme.attributes;
       this.applyAttributes(view, node);
       if (view instanceof ViewGroup || typeof view.addView === 'function') {
@@ -472,7 +474,7 @@ export class LayoutInflater {
     return view;
   }
 
-  createView(node) {
+  createView(node, parent = null) {
     // AOSP 支持 <view class="fully.qualified.Name"/> 写法（SearchView 内部布局就依赖它）。
     let tag = node.name;
     if (tag === 'view' || tag === 'View') {
@@ -480,6 +482,10 @@ export class LayoutInflater {
       const className = classAttr ? resolvedString(classAttr, this.resources) : '';
       if (className) tag = className;
     }
+    // Factory2/Factory 先于默认映射：AppCompat 依赖它把 TextView/ImageView
+    // 替换成 AppCompat 系列，应用随后会强转成这些类型。
+    const factoryView = this.createViewWithFactory(tag, node, parent);
+    if (factoryView) return factoryView;
     const fullName = tag.includes('.') ? tag : `android.widget.${tag}`;
     if (fullName === 'android.view.ViewStub' || fullName === 'android.widget.ViewStub') {
       const stub = new ViewStub(this.context);
@@ -500,6 +506,45 @@ export class LayoutInflater {
     const view = new ctor(this.context);
     this.runDexConstructor(view, node);
     return view;
+  }
+
+  createViewWithFactory(tag, node, parent) {
+    const factory = this.factory;
+    const vm = this.context?.vm || this.context?.$vm || this.vm || null;
+    if (!factory || !vm) return null;
+    if (tag === 'merge' || tag === 'include' || tag === 'requestFocus' || tag === 'tag') return null;
+    const attrs = this.buildAttributeSet(node);
+    if (!attrs) return null;
+    const context = this.context ?? vm.contextObject ?? null;
+    const parentObject = parent ? (parent.$javaObject || viewObject(vm, parent)) : null;
+    const descriptor = vm.registry.classNameOf(factory);
+    const attempt = (proto, args) => {
+      let resolved = null;
+      try {
+        resolved = vm.findVirtual(descriptor, 'onCreateView', proto);
+      } catch {
+        resolved = null;
+      }
+      if (!resolved) return null;
+      try {
+        const created = vm.invokeByName('onCreateView', proto, factory, args);
+        return created?.$view || null;
+      } catch (error) {
+        try {
+          vm.log?.('debug', 'inflate', `Factory.onCreateView 失败 ${descriptor}: ${error?.message ?? error}`);
+        } catch {
+          // 日志失败不影响回退到默认映射。
+        }
+        return null;
+      }
+    };
+    return attempt(
+      '(Landroid/view/View;Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;',
+      [parentObject, tag, context, attrs]
+    ) || attempt(
+      '(Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;',
+      [tag, context, attrs]
+    );
   }
 
   baseFromDexSuperclass(fullName) {

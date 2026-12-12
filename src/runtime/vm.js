@@ -783,11 +783,23 @@ export class JavaVM {
 
   /** 真正执行一个已解析的方法（dex 解释执行或 native 宿主实现）。 */
   _dispatchResolution(resolution, receiver, args, ref, mode) {
+    let result;
     if (resolution.kind === 'dex') {
       if (mode === 'static') this.ensureClassInitialized(this.registry.resolve(resolution.method.classDesc));
-      return this.executeMethod(resolution.method, mode === 'static' ? null : receiver, args);
+      result = this.executeMethod(resolution.method, mode === 'static' ? null : receiver, args);
+    } else {
+      result = this.invokeNative(resolution, receiver, args, ref, mode);
     }
-    return this.invokeNative(resolution, receiver, args, ref, mode);
+    // 构造 View 时记录传入的 Context，View.getContext() 必须返回它（而不是全局
+    // contextObject），否则通过 getContext() 取 LayoutInflater 会拿不到
+    // AppCompat/主题包装后的实例与 Factory2。
+    if (ref?.name === '<init>' && receiver?.$peer?.view && args?.[0] && !receiver.$peer.context) {
+      const contextDescriptor = this.registry.classNameOf(args[0]) || '';
+      if (contextDescriptor.includes('Context') || contextDescriptor.includes('Activity;')) {
+        receiver.$peer.context = args[0];
+      }
+    }
+    return result;
   }
 
   decodeDoubleOperand(value) {
