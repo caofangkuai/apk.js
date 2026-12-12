@@ -456,7 +456,7 @@ const VIEW_GROUP_METHODS = {
     if (!view || !Array.isArray(view.children)) return -1;
     return view.children.findIndex((item) => item === child || item.$javaObject === child);
   },
-  'getDescendantFocusability()I': (self) => viewOf(self)?.descendantFocusability ?? 0,
+  'getDescendantFocusability()I': (self) => viewOf(self)?.descendantFocusability ?? 0x20000,
   'setDescendantFocusability(I)V': (self, [value]) => {
     const view = viewOf(self);
     if (view) view.descendantFocusability = value | 0;
@@ -500,16 +500,25 @@ const VIEW_GROUP_METHODS = {
     if (view) view.motionEventSplittingEnabled = !!value;
   },
   'isMotionEventSplittingEnabled()Z': (self) => viewOf(self)?.motionEventSplittingEnabled ?? false,
-  'getLayoutMode()I': (self) => viewOf(self)?.layoutMode ?? 0,
+  'getLayoutMode()I': (self) => viewOf(self)?.layoutMode ?? -1,
   'setLayoutMode(I)V': (self, [value]) => {
     const view = viewOf(self);
     if (view) view.layoutMode = value | 0;
   },
   'setTransitionGroup(Z)V': (self, [value]) => {
     const view = viewOf(self);
-    if (view) view.transitionGroup = !!value;
+    if (view) {
+      view.transitionGroup = !!value;
+      view.transitionGroupSet = true;
+    }
   },
-  'isTransitionGroup()Z': (self) => viewOf(self)?.transitionGroup ?? false,
+  'isTransitionGroup()Z': (self) => {
+    const view = viewOf(self);
+    if (!view) return false;
+    if (view.transitionGroupSet) return !!view.transitionGroup;
+    // 未显式设置时，AOSP 以「有背景/前景或包含子项」推断为过渡组。
+    return !!view.background || !!view.foreground || (view.children?.length ?? 0) > 0;
+  },
   'getChildCount()I': (self) => viewOf(self)?.children?.length ?? 0,
   'getChildAt(I)Landroid/view/View;': (self, [index]) => viewOf(self)?.children?.[index | 0]?.$javaObject ?? null,
 };
@@ -1690,15 +1699,28 @@ const COMPAT = {
   'Landroid/webkit/WebChromeClient;': { instance: WEB_CHROME_CLIENT_METHODS },
 };
 
+/** 判断实现是否只是「返回常量」的占位桩（registry 里还没接入真实功能的签名）。 */
+function isConstantStub(fn) {
+  if (typeof fn !== 'function') return false;
+  const source = Function.prototype.toString.call(fn).replace(/\s+/g, ' ').trim();
+  return /^(?:async )?\(?[^()]*\)?\s*=>\s*(?:undefined|null|0|false|true|-1|''|"")\s*;?$/.test(source)
+    || /^(?:async )?function[^()]*\(\s*\)\s*\{\s*return\s+(?:undefined|null|0|false|true|-1|''|"")\s*;?\s*\}$/.test(source);
+}
+
 export function applyCompatMethods(defs) {
   for (const def of defs) {
     const group = COMPAT[def.descriptor];
     if (!group) continue;
+    // registry 里已有的常量桩会遮蔽这里的真实实现；此时让 compat 接管。
+    const shouldOverride = (impl, existing) => !!existing && existing !== impl
+      && isConstantStub(existing) && !isConstantStub(impl);
     for (const [key, impl] of Object.entries(group.instance || {})) {
-      if (!def.methods.has(key)) def.methods.set(key, impl);
+      const existing = def.methods.get(key);
+      if (!existing || shouldOverride(impl, existing)) def.methods.set(key, impl);
     }
     for (const [key, impl] of Object.entries(group.static || {})) {
-      if (!def.staticMethods.has(key)) def.staticMethods.set(key, impl);
+      const existing = def.staticMethods.get(key);
+      if (!existing || shouldOverride(impl, existing)) def.staticMethods.set(key, impl);
     }
   }
   return defs;

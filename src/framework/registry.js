@@ -2886,6 +2886,7 @@ function dialogShow(peer) {
   const screen = vm?.screen;
   if (!screen) return;
   peer.showing = true;
+  peer.canceled = false;
   peer.overlay = {
     draw: (ctx) => {
       const layout = dialogLayout(peer, screen);
@@ -3008,7 +3009,7 @@ function dialogShow(peer) {
         }
         return true;
       }
-      if (peer.cancelable !== false) dialogDismiss(peer);
+      if (peer.cancelable !== false && peer.canceledOnTouchOutside !== false) dialogDismiss(peer);
       return true;
     },
   };
@@ -6413,8 +6414,10 @@ export function buildFrameworkDefinitions(vm) {
         'startInstrumentation(Landroid/content/ComponentName;Ljava/lang/String;Landroid/os/Bundle;)Z': (self, [component]) => !!component,
         'getWallpaper()Landroid/graphics/drawable/Drawable;': () => null,
         'peekWallpaper()Landroid/graphics/drawable/Drawable;': () => null,
-        'getWallpaperDesiredMinimumWidth()I': () => 0,
-        'getWallpaperDesiredMinimumHeight()I': () => 0,
+        'getWallpaperDesiredMinimumWidth()I': (_self, _args, vm) =>
+          (vm?.screen?.width || vm?.resources?.width || 360) | 0,
+        'getWallpaperDesiredMinimumHeight()I': (_self, _args, vm) =>
+          (vm?.screen?.height || vm?.resources?.height || 720) | 0,
         'setWallpaper(Landroid/graphics/Bitmap;)V': () => undefined,
         'setWallpaper(Ljava/io/InputStream;)V': () => undefined,
         'clearWallpaper()V': () => undefined,
@@ -7607,10 +7610,16 @@ export function buildFrameworkDefinitions(vm) {
           return a && ((a.dataType & 0xff) === 0x01) ? (a.data >>> 0) : toInt(def);
         },
         'getPositionDescription()Ljava/lang/String;': () => 'attributeSet',
-        'getClassAttribute()Ljava/lang/String;': () => null,
-        'getIdAttribute()Ljava/lang/String;': () => null,
+        'getClassAttribute()Ljava/lang/String;': (self) => {
+          const attr = findAttrByName(attributeSetNode(self), 'class');
+          return attr && attr.value != null ? String(attr.value) : null;
+        },
+        'getIdAttribute()Ljava/lang/String;': (self) => {
+          const attr = findAttrByName(attributeSetNode(self), null);
+          return attr && attr.value != null ? String(attr.value) : null;
+        },
         'getIdAttributeResourceValue(I)I': (self, def) => attributeResourceValueFor(attributeSetNode(self), null, def | 0),
-        'getStyleAttribute()I': () => 0,
+        'getStyleAttribute()I': (self) => attributeResourceValueFor(attributeSetNode(self), 'style', 0),
       },
     })
   );
@@ -11632,9 +11641,10 @@ function inputMethodManagerInstance(vm) {
         'dispatchDraw(Landroid/graphics/Canvas;)V': (self, [canvas]) => self.view?.dispatchDraw?.(canvas?.$peer?.canvas || canvas),
         'getBackground()Landroid/graphics/drawable/Drawable;': (self) => self.view?.getBackground() ?? null,
         'getBaseline()I': (self) => self.view?.getBaseline?.() ?? -1,
-        'getFocusedChild()Landroid/view/View;': () => null,
+        'getFocusedChild()Landroid/view/View;': (self, _args, vm) => viewObject(vm, self.view?.focusedChild ?? null),
         'hasFocus()Z': (self) => self.view?.hasFocus?.() ?? false,
-        'focusSearch(Landroid/view/View;I)Landroid/view/View;': () => null,
+        'focusSearch(Landroid/view/View;I)Landroid/view/View;': (self, [focused, direction], vm) =>
+          viewObject(vm, focusSearchView(self.view, unwrapView(focused), toInt(direction))),
         'requestChildFocus(Landroid/view/View;Landroid/view/View;)V': () => undefined,
         'requestDisallowInterceptTouchEvent(Z)V': () => undefined,
         'onViewAdded(Landroid/view/View;)V': () => undefined,
@@ -16688,18 +16698,52 @@ function vmShowChild(self, index) {
         },
         'finish()V': (self) => { self.finished = true; self.distance = 0; },
         'isFinished()Z': (self) => ((Number(self.distance) || 0) > 0 ? 0 : 1),
-        'draw(Landroid/graphics/Canvas;)Z': () => 0,
+        // 按 AOSP 的辉光模型绘制：边缘渐变随距离加深，并在每帧按时间常数收敛。
+        'draw(Landroid/graphics/Canvas;)Z': (self, [canvas]) => {
+          const distance = Number(self.distance) || 0;
+          if (distance <= 0) { self.finished = true; return 0; }
+          const now = Date.now();
+          const elapsed = self.lastDrawAt ? Math.min(64, Math.max(0, now - self.lastDrawAt)) : 0;
+          self.lastDrawAt = now;
+          if (self.animating !== false && elapsed > 0) {
+            const next = distance * Math.exp(-elapsed / 180);
+            self.distance = next < 0.5 ? 0 : next;
+            if (!self.distance) self.finished = true;
+          }
+          const width = Math.max(0, Number(self.width) || 0);
+          const height = Math.max(0, Number(self.height) || 0);
+          const ctx = canvas?.$peer?.canvas ?? canvas?.canvas ?? null;
+          const remaining = Number(self.distance) || 0;
+          if (!ctx || width <= 0 || height <= 0 || remaining <= 0) return remaining > 0 ? 1 : 0;
+          const glow = Math.min(remaining, height);
+          const colorValue = Number(self.color);
+          const argb = colorValue > 0 ? (colorValue >>> 0) : 0x66000000;
+          const red = (argb >>> 16) & 0xff;
+          const green = (argb >>> 8) & 0xff;
+          const blue = argb & 0xff;
+          const alpha = ((argb >>> 24) & 0xff) / 255;
+          const gradient = ctx.createLinearGradient(0, 0, 0, glow);
+          gradient.addColorStop(0, `rgba(${red},${green},${blue},${(alpha * 0.55).toFixed(3)})`);
+          gradient.addColorStop(1, `rgba(${red},${green},${blue},0)`);
+          ctx.save();
+          ctx.fillStyle = gradient;
+          ctx.fillRect(0, 0, width, glow);
+          ctx.restore();
+          return 1;
+        },
         'getMaxHeight()I': (self) => Math.trunc((Number(self.height) || 0) * 0.5),
         'onPull(F)V': (self, [deltaDistance]) => {
           const max = Math.trunc((Number(self.height) || 0) * 0.5) || Infinity;
           self.distance = Math.min(max, (Number(self.distance) || 0) + Math.abs(Number(deltaDistance) || 0));
           self.finished = false;
+          self.lastDrawAt = 0;
         },
         'onPull(FF)V': (self, [deltaDistance, displacement]) => {
           void displacement;
           const max = Math.trunc((Number(self.height) || 0) * 0.5) || Infinity;
           self.distance = Math.min(max, (Number(self.distance) || 0) + Math.abs(Number(deltaDistance) || 0));
           self.finished = false;
+          self.lastDrawAt = 0;
         },
         'onPullDistance(FF)F': (self, [deltaDistance, displacement]) => {
           void displacement;
@@ -16718,6 +16762,7 @@ function vmShowChild(self, index) {
           const max = Math.trunc((Number(self.height) || 0) * 0.5) || Math.abs(Number(velocity) || 0);
           self.distance = max;
           self.finished = false;
+          self.lastDrawAt = 0;
         },
         'getColor()I': (self) => self.color | 0,
         'setColor(I)V': (self, [color]) => { self.color = color | 0; },
@@ -17455,12 +17500,13 @@ function vmShowChild(self, index) {
         constructor(vm = null, object = null) {
           this.showing = false;
           this.cancelable = true;
+          this.canceledOnTouchOutside = true;
           this.$object = object ?? null;
         }
       },
       methods: {
-        '<init>(Landroid/content/Context;)V': (self) => { self.showing = false; self.cancelable = true; },
-        '<init>(Landroid/content/Context;I)V': (self) => { self.showing = false; self.cancelable = true; },
+        '<init>(Landroid/content/Context;)V': (self) => { self.showing = false; self.cancelable = true; self.canceledOnTouchOutside = true; },
+        '<init>(Landroid/content/Context;I)V': (self) => { self.showing = false; self.cancelable = true; self.canceledOnTouchOutside = true; },
         'show()V': (self, _args, vm) => {
           self.vm = vm;
           self.dialogObject = self.$object ?? self;
@@ -17472,10 +17518,24 @@ function vmShowChild(self, index) {
           dialogShow(self);
         },
         'dismiss()V': (self) => dialogDismiss(self),
-        'cancel()V': (self) => dialogDismiss(self),
+        // AOSP：cancel() 在可取消时先回调 OnCancelListener，再走 dismiss 流程。
+        'cancel()V': (self) => {
+          if (!self.showing) return;
+          if (self.cancelable !== false && !self.canceled) {
+            self.canceled = true;
+            try { self.vm?.invokeInterface?.(self.cancelListener, 'onCancel', '(Landroid/content/DialogInterface;)V', [self.dialogObject || self]); } catch (_) {}
+          }
+          dialogDismiss(self);
+        },
         'isShowing()Z': (self) => (self.showing ? 1 : 0),
-        'setCancelable(Z)V': (self, [value]) => { self.cancelable = !!value; },
-        'setCanceledOnTouchOutside(Z)V': (self, [value]) => { self.cancelable = !!value; },
+        // AOSP：setCancelable(false) 同时关闭窗口外点击；取消外部点击不会反过来改 cancelable。
+        'setCancelable(Z)V': (self, [value]) => {
+          self.cancelable = !!value;
+          if (!value) self.canceledOnTouchOutside = false;
+        },
+        'setCanceledOnTouchOutside(Z)V': (self, [value]) => {
+          self.canceledOnTouchOutside = !!value && self.cancelable !== false;
+        },
         'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = jsString(title); },
         'setContentView(Landroid/view/View;)V': (self, [view]) => { self.contentView = view ?? null; },
         'findViewById(I)Landroid/view/View;': (self, [id]) => self.contentView?.findViewById?.(id) ?? null,
@@ -17489,6 +17549,7 @@ function vmShowChild(self, index) {
           self.context = context ?? null;
           self.showing = false;
           self.cancelable = cancelable !== false;
+          self.canceledOnTouchOutside = self.cancelable;
           self.cancelListener = listener ?? null;
         },
         'getContext()Landroid/content/Context;': (self, _args, vm) => self.context ?? vm.contextObject ?? null,
@@ -38426,7 +38487,13 @@ function viewMethods() {
     'setScreenReaderFocusable(Z)V': (self, [value]) => { self.screenReaderFocusable = !!value; },
     'isAccessibilityHeading()Z': (self) => !!self?.accessibilityHeading,
     'setAccessibilityHeading(Z)V': (self, [value]) => { self.accessibilityHeading = !!value; },
-    'focusSearch(I)Landroid/view/View;': () => null,
+    'focusSearch(I)Landroid/view/View;': (self, [direction], vm) => {
+      const view = self.view;
+      if (!view) return null;
+      let root = view;
+      while (root.parent) root = root.parent;
+      return viewObject(vm, focusSearchView(root, view, toInt(direction)));
+    },
     'isKeyboardNavigationCluster()Z': (self) => !!self?.keyboardNavigationCluster,
     'setKeyboardNavigationCluster(Z)V': (self, [value]) => { self.keyboardNavigationCluster = !!value; },
     'isFocusedByDefault()Z': (self) => !!self?.focusedByDefault,
@@ -41715,6 +41782,54 @@ function createTypedArray(vm, attrs, styleId, attributeSet = null, defStyleAttr 
   // 必须把原始数组传下去，否则缺失的 attr 会让下标错位。
   object.$peer = makeTypedArrayPeer(vm, values, null, ids);
   return object;
+}
+
+/** 按方向找到下一个可聚焦的后代视图（对应 FocusFinder 的几何选择规则）。 */
+function focusSearchView(root, current, direction) {
+  if (!root || !current) return null;
+  const candidates = [];
+  const visit = (node) => {
+    for (const child of node.children || []) {
+      if (child !== current && child.visibility === 0 && child.focusable) candidates.push(child);
+      visit(child);
+    }
+  };
+  visit(root);
+  if (!candidates.length) return null;
+  const center = (view) => ({ x: (view.left + view.right) / 2, y: (view.top + view.bottom) / 2 });
+  const origin = center(current);
+  if (direction === 2 || direction === 1) {
+    const ordered = [];
+    const collect = (node) => {
+      for (const child of node.children || []) {
+        ordered.push(child);
+        collect(child);
+      }
+    };
+    collect(root);
+    const index = ordered.indexOf(current);
+    if (index < 0) return null;
+    for (let step = 1; step <= ordered.length; step++) {
+      const next = direction === 2
+        ? ordered[(index + step) % ordered.length]
+        : ordered[((index - step) % ordered.length + ordered.length) % ordered.length];
+      if (next !== current && next.visibility === 0 && next.focusable) return next;
+    }
+    return null;
+  }
+  const horizontal = direction === 17 || direction === 66;
+  const forward = direction === 66 || direction === 130;
+  let best = null;
+  let bestScore = Infinity;
+  for (const candidate of candidates) {
+    const point = center(candidate);
+    const primary = horizontal ? point.x - origin.x : point.y - origin.y;
+    if (forward ? primary <= 0 : primary >= 0) continue;
+    const secondary = Math.abs(horizontal ? point.y - origin.y : point.x - origin.x);
+    const score = Math.abs(primary) + secondary * 2;
+    if (score < bestScore) { best = candidate; bestScore = score; }
+  }
+  return best;
 }
 
 function attributeSetNode(attributeSet) {

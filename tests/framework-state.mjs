@@ -9042,4 +9042,107 @@ assert.equal(cfg.locales, null);
   assert.equal(call(OPT, 'orElse(Ljava/lang/Object;)Ljava/lang/Object;', present.$peer, ['y']), 'x');
 }
 
+/* 桩函数接入真实功能：AttributeSet 属性、ViewGroup 焦点、Dialog 外部点击、EdgeEffect 绘制 */
+{
+  // AttributeSet：class/id/style 按 AOSP 语义从属性集读取
+  const ATTR_SET = 'Landroid/util/AttributeSet;';
+  const attrSet = vm.allocateRawObject(ATTR_SET);
+  attrSet.$attrNode = {
+    attrs: [
+      { name: 'class', value: 'com.example.CustomView' },
+      { name: 'android:id', value: '@+id/list' },
+      { name: 'style', value: 0, dataType: 0x01, data: 0x7f0b0003 },
+    ],
+  };
+  assert.equal(call(ATTR_SET, 'getClassAttribute()Ljava/lang/String;', attrSet), 'com.example.CustomView');
+  assert.equal(call(ATTR_SET, 'getIdAttribute()Ljava/lang/String;', attrSet), '@+id/list');
+  assert.equal(call(ATTR_SET, 'getStyleAttribute()I', attrSet), 0x7f0b0003);
+  const emptyAttrs = vm.allocateRawObject(ATTR_SET);
+  assert.equal(call(ATTR_SET, 'getClassAttribute()Ljava/lang/String;', emptyAttrs), null);
+  assert.equal(call(ATTR_SET, 'getStyleAttribute()I', emptyAttrs), 0);
+
+  // ViewGroup：焦点子视图与按方向的 focusSearch
+  const VG = 'Landroid/view/ViewGroup;';
+  const group = new FrameLayout(null);
+  const left = new FrameLayout(null);
+  const right = new FrameLayout(null);
+  left.layout(0, 0, 100, 100);
+  right.layout(200, 0, 300, 100);
+  left.focusable = true;
+  right.focusable = true;
+  group.addView(left);
+  group.addView(right);
+  const groupPeer = { view: group };
+  group.focusedChild = left;
+  const focusedChild = call(VG, 'getFocusedChild()Landroid/view/View;', groupPeer);
+  assert.equal(focusedChild?.$view, left, 'getFocusedChild 返回真实焦点子视图');
+  assert.equal(call(VG, 'focusSearch(Landroid/view/View;I)Landroid/view/View;', groupPeer, [focusedChild, 66])?.$view,
+    right, 'focusSearch(RIGHT) 命中右侧可聚焦项');
+  assert.equal(call(VG, 'focusSearch(Landroid/view/View;I)Landroid/view/View;', groupPeer, [focusedChild, 17]),
+    null, '左侧没有可聚焦项时返回 null');
+  assert.equal(call('Landroid/view/View;', 'focusSearch(I)Landroid/view/View;', { view: left }, [66])?.$view,
+    right, 'View.focusSearch 沿父链回到根容器查找');
+
+  // ViewGroup：layoutMode / descendantFocusability / transitionGroup 落到宿主状态
+  assert.equal(call(VG, 'getLayoutMode()I', groupPeer), -1, 'LAYOUT_MODE_UNDEFINED');
+  call(VG, 'setLayoutMode(I)V', groupPeer, [1]);
+  assert.equal(call(VG, 'getLayoutMode()I', groupPeer), 1);
+  const bareGroupPeer = { view: new FrameLayout(null) };
+  assert.equal(call(VG, 'getDescendantFocusability()I', bareGroupPeer), 0x20000, 'FOCUS_BEFORE_DESCENDANTS');
+  call(VG, 'setDescendantFocusability(I)V', bareGroupPeer, [0x60000]);
+  assert.equal(call(VG, 'getDescendantFocusability()I', bareGroupPeer), 0x60000);
+  assert.equal(call(VG, 'isTransitionGroup()Z', groupPeer), true, '含子项的容器默认是过渡组');
+  call(VG, 'setTransitionGroup(Z)V', groupPeer, [false]);
+  assert.equal(call(VG, 'isTransitionGroup()Z', groupPeer), false);
+
+  // Paint：dither/filterBitmap/subpixelText 保存到画笔状态
+  const PAINT = 'Landroid/graphics/Paint;';
+  const paint = vm.instantiate(PAINT, []);
+  call(PAINT, 'setFilterBitmap(Z)V', paint, [true]);
+  call(PAINT, 'setDither(Z)V', paint, [true]);
+  call(PAINT, 'setSubpixelText(Z)V', paint, [true]);
+  assert.equal(call(PAINT, 'isFilterBitmap()Z', paint), true);
+  assert.equal(call(PAINT, 'isDither()Z', paint), true);
+  assert.equal(call(PAINT, 'isSubpixelText()Z', paint), true);
+
+  // Dialog：外部点击开关与 cancelable 是两套状态（AOSP 语义）
+  const DIALOG = 'Landroid/app/Dialog;';
+  const dialogPeer = vm.instantiate(DIALOG, []).$peer;
+  assert.equal(dialogPeer.cancelable, true);
+  assert.equal(dialogPeer.canceledOnTouchOutside, true, 'Dialog 默认允许外部点击取消');
+  call(DIALOG, 'setCanceledOnTouchOutside(Z)V', dialogPeer, [false]);
+  assert.equal(dialogPeer.canceledOnTouchOutside, false);
+  assert.equal(dialogPeer.cancelable, true, '关闭外部点击不会改 cancelable');
+  call(DIALOG, 'setCancelable(Z)V', dialogPeer, [false]);
+  assert.equal(dialogPeer.canceledOnTouchOutside, false, 'setCancelable(false) 同时关闭外部点击');
+
+  // Context：壁纸期望尺寸取屏幕尺寸
+  const savedScreen = vm.screen;
+  vm.screen = { width: 720, height: 1280, density: 1 };
+  assert.equal(call('Landroid/content/Context;', 'getWallpaperDesiredMinimumWidth()I', null), 720);
+  assert.equal(call('Landroid/content/Context;', 'getWallpaperDesiredMinimumHeight()I', null), 1280);
+  vm.screen = savedScreen;
+
+  // EdgeEffect：onPull 后 draw 真正画辉光，并按时间衰减到结束
+  const EDGE = 'Landroid/widget/EdgeEffect;';
+  const edgePeer = vm.instantiate(EDGE, []).$peer;
+  call(EDGE, 'setSize(II)V', edgePeer, [200, 400]);
+  assert.equal(call(EDGE, 'isFinished()Z', edgePeer), 1);
+  call(EDGE, 'onPull(F)V', edgePeer, [0.6]);
+  assert.equal(call(EDGE, 'isFinished()Z', edgePeer), 0);
+  const painted = { gradients: 0, rects: 0 };
+  const canvasObject = vm.allocateRawObject('Landroid/graphics/Canvas;');
+  canvasObject.$peer = {
+    canvas: {
+      save() {},
+      restore() {},
+      createLinearGradient() { painted.gradients += 1; return { addColorStop() {} }; },
+      fillRect() { painted.rects += 1; },
+    },
+  };
+  assert.equal(call(EDGE, 'draw(Landroid/graphics/Canvas;)Z', edgePeer, [canvasObject]), 1);
+  assert.equal(painted.gradients, 1, '辉光使用线性渐变');
+  assert.equal(painted.rects, 1, '辉光填充到画布');
+}
+
 console.log('framework state OK');
