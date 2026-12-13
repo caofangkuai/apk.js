@@ -120,6 +120,9 @@
 
 - [x] 相机页：修复 `getSupportedPictureFormats` 裸数字导致 ClassCast，页面已显示 2 台相机（需等待后台采集或下拉刷新）。
 - [ ] 应用程序页的 “System Applications” 行由应用自身 UI 生成，宿主列表只返回当前包。
+- [ ] `npm run check:duplicates` 失败：`Landroid/util/Property;` 在 `src/framework/java-core.js` 注册了两次（约 1067 行与 16044 行），后者覆盖前者且丢掉了子类 `setValue/getValue` 派发；需合并成一份并保留 `of`/`toString`。
+- [ ] Markor AppIntro 引导页内容区宽度为 0：`ConstraintLayout$LayoutParams` 的 `app:layout_constraint*` 全部保持 -1，根因是 TypedArray 访问器只接受数组下标，而 ConstraintLayout 传的是 `getIndex(i)` 返回的 attr id。需让访问器同时接受下标与 attr id，且不破坏下标错位语义。
+- [ ] Binary Eye（`de.markusfisch.android.binaryeye`）启动时 CameraX provider 抛 `IllegalStateException`，尚未排查。
 - [x] 温度页数值：修复 String.format 装箱数字解箱与 double 参数解码，已显示 42/41/38/30/36/34 °C。
 - [x] 电池充电速度：同一修复后显示 420.0 mA；内核配置文件/型号已补。
 - [x] 电池电量/健康/状态/电压：补 `onPostResume()` 后 Fragment 恢复，显示 87% / Good / Charging / 4200 mV。
