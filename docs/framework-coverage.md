@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：22
-- 注册的 native 类：563
-- 方法/构造函数键（静态统计）：14504
+- 注册的 native 类：572
+- 方法/构造函数键（静态统计）：14580
 
 ## Native 类清单
 
@@ -116,6 +116,7 @@
 | `Landroid/graphics/Paint$Join;` | registry.js |
 | `Landroid/graphics/Paint$Style;` | registry.js |
 | `Landroid/graphics/Path;` | registry.js |
+| `Landroid/graphics/PathMeasure;` | registry.js |
 | `Landroid/graphics/Point;` | registry.js |
 | `Landroid/graphics/PointF;` | registry.js |
 | `Landroid/graphics/PorterDuff$Mode;` | registry.js |
@@ -204,6 +205,7 @@
 | `Landroid/print/PageRange;` | registry.js |
 | `Landroid/print/PrintDocumentAdapter;` | registry.js |
 | `Landroid/provider/MediaStore;` | registry.js |
+| `Landroid/provider/MediaStore$Files;` | registry.js |
 | `Landroid/system/Os;` | registry.js |
 | `Landroid/system/StructUtsname;` | registry.js |
 | `Landroid/telephony/ServiceState;` | registry.js |
@@ -224,8 +226,10 @@
 | `Landroid/util/AttributeSet;` | registry.js |
 | `Landroid/util/Base64;` | registry.js |
 | `Landroid/util/DisplayMetrics;` | registry.js |
+| `Landroid/util/FloatProperty;` | java-core.js |
 | `Landroid/util/Log;` | registry.js |
 | `Landroid/util/LongSparseArray;` | java-core.js |
+| `Landroid/util/Pair;` | java-core.js |
 | `Landroid/util/Property;` | java-core.js |
 | `Landroid/util/Range;` | registry.js |
 | `Landroid/util/Size;` | registry.js |
@@ -262,6 +266,7 @@
 | `Landroid/view/MenuItem;` | registry.js |
 | `Landroid/view/MotionEvent;` | registry.js |
 | `Landroid/view/PointerIcon;` | registry.js |
+| `Landroid/view/ScaleGestureDetector;` | registry.js |
 | `Landroid/view/VelocityTracker;` | registry.js |
 | `Landroid/view/View;` | registry.js |
 | `Landroid/view/View$AccessibilityDelegate;` | registry.js |
@@ -393,6 +398,7 @@
 | `Ljava/io/InterruptedIOException;` | java-core.js |
 | `Ljava/io/IOException;` | java-core.js |
 | `Ljava/io/OutputStream;` | java-core.js |
+| `Ljava/io/OutputStreamWriter;` | java-core.js |
 | `Ljava/io/PrintStream;` | java-core.js |
 | `Ljava/io/PrintWriter;` | java-core.js |
 | `Ljava/io/RandomAccessFile;` | java-core.js |
@@ -409,6 +415,7 @@
 | `Ljava/lang/CharSequence;` | java-core.js |
 | `Ljava/lang/Class;` | java-core.js |
 | `Ljava/lang/ClassCastException;` | java-core.js |
+| `Ljava/lang/ClassLoader;` | java-core.js |
 | `Ljava/lang/Enum;` | java-core.js |
 | `Ljava/lang/Exception;` | java-core.js |
 | `Ljava/lang/IllegalArgumentException;` | java-core.js |
@@ -523,6 +530,7 @@
 | `Ljava/util/concurrent/ThreadFactory;` | java-core.js |
 | `Ljava/util/concurrent/ThreadLocalRandom;` | java-core.js |
 | `Ljava/util/concurrent/ThreadPoolExecutor;` | java-core.js |
+| `Ljava/util/concurrent/TimeoutException;` | java-core.js |
 | `Ljava/util/concurrent/TimeUnit;` | java-core.js |
 | `Ljava/util/Date;` | java-core.js |
 | `Ljava/util/Enumeration;` | java-core.js |
@@ -572,4 +580,5 @@
 | `Lorg/json/JSONArray;` | registry.js |
 | `Lorg/json/JSONObject;` | registry.js |
 | `Lorg/xmlpull/v1/XmlPullParser;` | registry.js |
+| `Lorg/xmlpull/v1/XmlPullParserException;` | java-core.js |
 | `Lsun/misc/Unsafe;` | java-core.js |
