@@ -1064,68 +1064,6 @@ export const JAVA_CORE_CLASSES = {
       },
     },
   }),
-  'Landroid/util/Property;': nativeDef('Landroid/util/Property;', {
-    super: 'Ljava/lang/Object;',
-    ctor: peerClass(function () {
-      this.name = '';
-      this.type = null;
-    }, { name: '', type: null }),
-    methods: {
-      '<init>(Ljava/lang/Class;Ljava/lang/String;)V': (self, [type, name]) => {
-        self.type = type ?? null;
-        self.name = jsString(name) ?? '';
-      },
-      'getName()Ljava/lang/String;': (self) => self.name || '',
-      'getType()Ljava/lang/Class;': (self) => self.type ?? null,
-      'isReadOnly()Z': () => 0,
-      'set(Ljava/lang/Object;Ljava/lang/Object;)V': (self, [target, value], vm) => {
-        const object = self.object || self.$object || self;
-        try {
-          vm.invokeByName('setValue', '(Ljava/lang/Object;F)V', object, [target, Number(value) || 0]);
-        } catch (_error) {
-          // 未覆写的子类保持无操作。
-        }
-      },
-      'get(Ljava/lang/Object;)Ljava/lang/Object;': (self, [target], vm) => {
-        const object = self.object || self.$object || self;
-        try {
-          const value = vm.invokeByName('getValue', '(Ljava/lang/Object;)F', object, [target]);
-          const boxed = vm.allocateRawObject('Ljava/lang/Float;');
-          boxed.$peer = { value: Number(value) || 0, vm };
-          return boxed;
-        } catch (_error) {
-          return null;
-        }
-      },
-    },
-  }),
-  'Landroid/util/FloatProperty;': nativeDef('Landroid/util/FloatProperty;', {
-    super: 'Landroid/util/Property;',
-    methods: {
-      '<init>(Ljava/lang/String;)V': (self, [name]) => {
-        self.name = jsString(name) ?? '';
-      },
-      'set(Ljava/lang/Object;Ljava/lang/Float;)V': (self, [target, value], vm) => {
-        const object = self.object || self.$object || self;
-        try {
-          vm.invokeByName('setValue', '(Ljava/lang/Object;F)V', object, [target, Number(value) || 0]);
-        } catch (_error) {
-          // 未覆写时忽略。
-        }
-      },
-      'get(Ljava/lang/Object;)Ljava/lang/Float;': (self, [target], vm) => {
-        const object = self.object || self.$object || self;
-        try {
-          const value = vm.invokeByName('getValue', '(Ljava/lang/Object;)F', object, [target]);
-          const boxed = vm.allocateRawObject('Ljava/lang/Float;');
-          boxed.$peer = { value: Number(value) || 0, vm };
-          return boxed;
-        } catch (_error) {
-          return null;
-        }
-      },
-    },
-  }),
   'Ljava/lang/StackTraceElement;': nativeDef('Ljava/lang/StackTraceElement;', {
     super: 'Ljava/lang/Object;',
     ctor: peerClass(function () {
@@ -16041,6 +15979,15 @@ JAVA_CORE_CLASSES['Landroid/animation/ArgbEvaluator;'] = nativeDef('Landroid/ani
   },
 });
 
+function propertySubclassOverrides(vm, object, methodName, proto) {
+  const descriptor = vm?.registry?.classNameOf?.(object);
+  if (!descriptor) return false;
+  const resolution = vm.findVirtual?.(descriptor, methodName, proto);
+  if (!resolution) return false;
+  if (resolution.kind === 'dex') return resolution.method?.classDesc !== 'Landroid/util/Property;';
+  return resolution.def?.descriptor && resolution.def.descriptor !== 'Landroid/util/Property;';
+}
+
 JAVA_CORE_CLASSES['Landroid/util/Property;'] = nativeDef('Landroid/util/Property;', {
   super: 'Ljava/lang/Object;',
   ctor: peerClass(function (_vm, _object, type, name) {
@@ -16053,9 +16000,23 @@ JAVA_CORE_CLASSES['Landroid/util/Property;'] = nativeDef('Landroid/util/Property
       self.propertyType = type ?? null;
       self.name = jsString(name);
     },
-    'get(Ljava/lang/Object;)Ljava/lang/Object;': () => null,
-    'set(Ljava/lang/Object;Ljava/lang/Object;)V': (self, [target, value]) => {
-      if (self.name) setAnimationTargetValue(self.vm, target, { propertyName: self.name, valueType: typeof value === 'number' ? 'float' : 'object' }, unboxAnimationValue(value));
+    'get(Ljava/lang/Object;)Ljava/lang/Object;': (self, [target], vm) => {
+      const object = self.object || self.$object || self;
+      if (propertySubclassOverrides(vm, object, 'getValue', '(Ljava/lang/Object;)F')) {
+        const value = vm.invokeByName('getValue', '(Ljava/lang/Object;)F', object, [target]);
+        const boxed = vm.allocateRawObject('Ljava/lang/Float;');
+        boxed.$peer = { value: Number(value) || 0, vm };
+        return boxed;
+      }
+      return null;
+    },
+    'set(Ljava/lang/Object;Ljava/lang/Object;)V': (self, [target, value], vm) => {
+      const object = self.object || self.$object || self;
+      if (propertySubclassOverrides(vm, object, 'setValue', '(Ljava/lang/Object;F)V')) {
+        vm.invokeByName('setValue', '(Ljava/lang/Object;F)V', object, [target, Number(unboxAnimationValue(value)) || 0]);
+        return;
+      }
+      if (self.name) setAnimationTargetValue(self.vm || vm, target, { propertyName: self.name, valueType: typeof value === 'number' ? 'float' : 'object' }, unboxAnimationValue(value));
     },
     'getName()Ljava/lang/String;': (self) => self.name ?? '',
     'getType()Ljava/lang/Class;': (self) => self.propertyType ?? null,
@@ -16063,9 +16024,10 @@ JAVA_CORE_CLASSES['Landroid/util/Property;'] = nativeDef('Landroid/util/Property
     'toString()Ljava/lang/String;': (self) => `Property{${self.name ?? ''}}`,
   },
   staticMethods: {
-    'of(Ljava/lang/Class;Ljava/lang/Class;Ljava/lang/String;)Landroid/util/Property;': (_self, [type, name], vm) => {
+    'of(Ljava/lang/Class;Ljava/lang/Class;Ljava/lang/String;)Landroid/util/Property;': (_self, [type, valueType, name], vm) => {
       const object = vm.allocateRawObject('Landroid/util/Property;');
-      object.$peer = { vm, propertyType: type ?? null, name: jsString(name), readOnly: false };
+      const propertyName = jsString(name) ?? '';
+      object.$peer = { vm, object, propertyType: type ?? null, valueType: valueType ?? null, name: propertyName, readOnly: false };
       return object;
     },
   },

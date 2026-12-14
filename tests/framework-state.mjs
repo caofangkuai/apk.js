@@ -9143,6 +9143,24 @@ assert.equal(cfg.locales, null);
   assert.equal(call(EDGE, 'draw(Landroid/graphics/Canvas;)Z', edgePeer, [canvasObject]), 1);
   assert.equal(painted.gradients, 1, '辉光使用线性渐变');
   assert.equal(painted.rects, 1, '辉光填充到画布');
+
+  // Property：单一注册（check:duplicates 必须通过），保留 of/toString 与子类 setValue 派发
+  const PROP = 'Landroid/util/Property;';
+  const propDef = defOf(PROP);
+  assert.ok(propDef.staticMethods.has('of(Ljava/lang/Class;Ljava/lang/Class;Ljava/lang/String;)Landroid/util/Property;'), 'Property.of 必须存在');
+  const stringClass = vm.getClassObject('Ljava/lang/String;');
+  const madeProp = propDef.staticMethods.get('of(Ljava/lang/Class;Ljava/lang/Class;Ljava/lang/String;)Landroid/util/Property;')(null, [stringClass, stringClass, 'alpha'], vm);
+  assert.equal(propDef.methods.get('getName()Ljava/lang/String;')(madeProp.$peer, [], vm), 'alpha');
+  assert.equal(propDef.methods.get('toString()Ljava/lang/String;')(madeProp.$peer, [], vm), 'Property{alpha}');
+
+  // 协变返回类型：FrameLayout.generateDefaultLayoutParams 返回子类 LayoutParams，
+  // 通过父类 proto 查询时也必须命中 FrameLayout 自身实现（MATCH_PARENT 而非 WRAP_CONTENT）。
+  const frameDef = defOf('Landroid/widget/FrameLayout;');
+  const frameDefault = frameDef.findInstanceMethod('generateDefaultLayoutParams', '()Landroid/view/ViewGroup$LayoutParams;');
+  assert.ok(frameDefault, '按父类返回类型也应找到 FrameLayout 的默认 LayoutParams 实现');
+  const frameLp = frameDefault({}, [], vm);
+  assert.equal(frameLp.$layoutParams.width, -1, 'FrameLayout 默认宽度为 MATCH_PARENT');
+  assert.equal(frameLp.$layoutParams.height, -1, 'FrameLayout 默认高度为 MATCH_PARENT');
 }
 
 console.log('framework state OK');

@@ -41212,9 +41212,25 @@ function typedArrayColorStateList(vm, data) {
 function makeTypedArrayPeer(vm, values, present = null, attrIds = null) {
   const presentSet = present || values.__present || null;
   // 有原始 attr 数组时按数组下标取 id；没有才回退到 Map 键序。
-  const indexAttrId = (index) => (attrIds
-    ? (attrIds[index | 0] === undefined ? undefined : (attrIds[index | 0] >>> 0))
-    : [...values.keys()][index | 0]);
+  // TypedArray 访问器既可能收到数组下标（0..size-1），也可能收到 attr id
+  // （ConstraintLayout 的典型写法：`a.getIndex(i)` 后把 attr id 传回访问器）。
+  // 先按下标取；下标越界/该位置缺失时按 attr id 直接识别，避免把 id 当越界下标。
+  const indexAttrId = (index) => {
+    const raw = Number(index);
+    if (!Number.isFinite(raw)) return undefined;
+    const asIndex = raw | 0;
+    if (!attrIds) {
+      return [...values.keys()][asIndex];
+    }
+    const list = Array.isArray(attrIds) ? attrIds : (typeof attrIds.get === 'function' ? [...attrIds.values()] : null);
+    if (!list) return undefined;
+    if (asIndex >= 0 && asIndex < list.length && list[asIndex] !== undefined) return list[asIndex] >>> 0;
+    const asId = raw >>> 0;
+    if (raw >= list.length || list[asIndex] === undefined) {
+      if (values.has(asId) || presentSet?.has?.(asId) || list.includes(asId)) return asId;
+    }
+    return undefined;
+  };
   const isPresent = (index) => {
     if (!presentSet) return true;
     const attrId = indexAttrId(index);

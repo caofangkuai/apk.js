@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：22
-- 注册的 native 类：572
-- 方法/构造函数键（静态统计）：14580
+- 注册的 native 类：571
+- 方法/构造函数键（静态统计）：14571
 
 ## Native 类清单
 
@@ -226,7 +226,6 @@
 | `Landroid/util/AttributeSet;` | registry.js |
 | `Landroid/util/Base64;` | registry.js |
 | `Landroid/util/DisplayMetrics;` | registry.js |
-| `Landroid/util/FloatProperty;` | java-core.js |
 | `Landroid/util/Log;` | registry.js |
 | `Landroid/util/LongSparseArray;` | java-core.js |
 | `Landroid/util/Pair;` | java-core.js |

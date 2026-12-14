@@ -14,6 +14,9 @@ const source = fs.readFileSync(new URL('../src/framework/registry.js', import.me
 // 结构断言：原始 attr 数组必须被一路传到 peer
 assert.ok(source.includes('function makeTypedArrayPeer(vm, values, present = null, attrIds = null)'), 'peer 应接收原始 attr 数组');
 assert.ok(source.includes('makeTypedArrayPeer(vm, values, null, ids)'), 'createTypedArray 应把 attr 数组传下去');
+// 访问器同时接受下标与 attr id（ConstraintLayout 的 for(getIndex) + 以 attr id 调用访问器）。
+assert.ok(source.includes('list.includes(asId)'), '越界下标应按 attr id 反查而非直接丢弃');
+assert.ok(source.includes('const asId = raw >>> 0;'), 'attr id 分支必须保留原始无符号 id');
 
 // 行为断言：用与实现相同的下标解析逻辑验证错位场景
 const resolveIndex = (attrIds, index) => {

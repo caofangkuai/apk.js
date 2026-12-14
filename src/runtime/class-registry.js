@@ -20,6 +20,7 @@ export class NativeClassDef {
       this.methods.get(key) ||
       this.methods.get(`${name}${proto}`) ||
       matchWildcard(this.methods, key) ||
+      matchCovariantReturn(this.methods, name, proto) ||
       null
     );
   }
@@ -30,6 +31,7 @@ export class NativeClassDef {
       this.staticMethods.get(key) ||
       this.staticMethods.get(`${name}${proto}`) ||
       matchWildcard(this.staticMethods, key) ||
+      matchCovariantReturn(this.staticMethods, name, proto) ||
       null
     );
   }
@@ -74,6 +76,26 @@ function matchWildcard(map, key) {
   if (open === -1) return null;
   const wildcard = `${key.slice(0, open)}(*)`;
   return map.get(wildcard) || null;
+}
+
+/**
+ * 协变返回类型派发：Java 里子类可以覆写父类方法并收窄返回类型
+ * （例如 FrameLayout.generateDefaultLayoutParams 返回 FrameLayout.LayoutParams，
+ * 而父类声明返回 ViewGroup.LayoutParams）。DEX/宿主定义里两者的 proto 不同，
+ * 但运行时按「方法名 + 参数列表」分派，此时必须忽略返回类型匹配。
+ */
+function matchCovariantReturn(map, name, proto) {
+  const close = String(proto).indexOf(')');
+  if (close === -1) return null;
+  const params = proto.slice(0, close + 1);
+  const prefix = `${name}${params}`;
+  for (const [key, value] of map) {
+    if (key === prefix || key.startsWith(prefix)) {
+      if (key.length > prefix.length && !prefix.endsWith(')')) continue;
+      return value;
+    }
+  }
+  return null;
 }
 
 export class RuntimeClass {
