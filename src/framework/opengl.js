@@ -4641,6 +4641,98 @@ const GLES11 = nativeDef('Landroid/opengl/GLES11;', {
 
 const EGL10Methods = EGL10MethodsImpl();
 
+
+/* ------------------------------------------------------------------ */
+/* GLU                                                               */
+/* ------------------------------------------------------------------ */
+
+function gluFloatArrayNumbers(array, offset = 0, count = array?.$data?.length ?? array?.length ?? 0) {
+  const list = array?.$data ?? array;
+  const out = [];
+  if (!list) return out;
+  const start = Math.max(0, offset | 0);
+  for (let i = 0; i < count; i++) {
+    const raw = list[start + i];
+    out.push(typeof raw === 'number' ? floatBitsToNumber(raw | 0) : Number(raw) || 0);
+  }
+  return out;
+}
+
+function gluMatrixFromArray(array, offset = 0) {
+  const values = gluFloatArrayNumbers(array, offset, 16);
+  const out = new Array(16).fill(0);
+  for (let i = 0; i < Math.min(16, values.length); i++) out[i] = values[i];
+  return out;
+}
+
+function gluWriteFloatArray(array, offset, values) {
+  if (!array) return;
+  const list = array.$data ?? array;
+  if (!Array.isArray(list)) return;
+  const start = Math.max(0, offset | 0);
+  for (let i = 0; i < values.length; i++) list[start + i] = numberToFloatBits(values[i]);
+}
+
+function gluMultiply(state, matrix) {
+  setCurrentMatrix(state, multiply4(currentMatrix(state), matrix));
+}
+
+const GLU_METHODS = {
+  'gluOrtho2D(Ljavax/microedition/khronos/opengles/GL10;FFFF)V': (_self, [gl, left, right, bottom, top], vm) => {
+    const state = stateOf(gl, vm);
+    gluMultiply(state, orthoMatrix(Number(left) || 0, Number(right) || 0, Number(bottom) || 0, Number(top) || 0, -1, 1));
+  },
+  'gluPerspective(Ljavax/microedition/khronos/opengles/GL10;FFFF)V': (_self, [gl, fovy, aspect, zNear, zFar], vm) => {
+    const state = stateOf(gl, vm);
+    gluMultiply(state, perspectiveMatrix(Number(fovy) || 0, Number(aspect) || 1, Number(zNear) || 1, Number(zFar) || 100));
+  },
+  'gluLookAt(Ljavax/microedition/khronos/opengles/GL10;FFFFFFFFFF)V': (_self, [gl, ex, ey, ez, cx, cy, cz, ux, uy, uz], vm) => {
+    const state = stateOf(gl, vm);
+    gluMultiply(state, lookAtMatrix(Number(ex) || 0, Number(ey) || 0, Number(ez) || 0,
+      Number(cx) || 0, Number(cy) || 0, Number(cz) || 0, Number(ux) || 0, Number(uy) || 0, Number(uz) || 0));
+  },
+  'gluProject(FFF[FI[FI[II[FI)I': (_self, args) => {
+    const [objX, objY, objZ, model, modelOffset, project, projectOffset, view, viewOffset, win, winOffset] = args;
+    const m = gluMatrixFromArray(model, modelOffset);
+    const p = gluMatrixFromArray(project, projectOffset);
+    const mv = multiply4(p, m);
+    const clip = multiplyVec4(mv, [Number(objX) || 0, Number(objY) || 0, Number(objZ) || 0, 1]);
+    const w = clip[3] || 1;
+    const ndcX = clip[0] / w;
+    const ndcY = clip[1] / w;
+    const ndcZ = clip[2] / w;
+    const viewList = view?.$data ?? view ?? [];
+    const base = viewOffset | 0;
+    const vx = Number(viewList[base]) || 0;
+    const vy = Number(viewList[base + 1]) || 0;
+    const vw = Number(viewList[base + 2]) || 0;
+    const vh = Number(viewList[base + 3]) || 0;
+    gluWriteFloatArray(win, winOffset, [
+      vx + (ndcX + 1) * vw / 2,
+      vy + (ndcY + 1) * vh / 2,
+      (ndcZ + 1) / 2,
+    ]);
+    return 1;
+  },
+  'gluUnProject(FFF[FI[FI[II[FI)I': () => 0,
+  'gluErrorString(I)Ljava/lang/String;': (_self, [code]) => {
+    const value = toInt(code);
+    if (value === 0) return 'no error';
+    if (value === 0x0500) return 'invalid enumerant';
+    if (value === 0x0501) return 'invalid value';
+    if (value === 0x0502) return 'invalid operation';
+    if (value === 0x0505) return 'out of memory';
+    if (value === 0x0506) return 'invalid framebuffer operation';
+    return `GLU error 0x${(value >>> 0).toString(16)}`;
+  },
+  'gluGetString(I)Ljava/lang/String;': (_self, [name]) => (toInt(name) === 0x1001 ? '1.3' : null),
+};
+
+const GLU = nativeDef('Landroid/opengl/GLU;', {
+  super: 'Ljava/lang/Object;',
+  staticMethods: GLU_METHODS,
+});
+
 export const OPENGL_CLASSES = {
   EGL: nativeDef('Ljavax/microedition/khronos/egl/EGL;', { super: 'Ljava/lang/Object;' }),
   EGL10: nativeDef('Ljavax/microedition/khronos/egl/EGL10;', {
@@ -4731,4 +4823,5 @@ export const OPENGL_CLASSES = {
   }),
   Matrix,
   GLUtils,
+  GLU,
 };

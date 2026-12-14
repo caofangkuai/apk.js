@@ -75,7 +75,12 @@ import { DRAWABLE_CLASSES, OUTLINE_CLASSES, SHADER_CLASSES, drawableObject } fro
 import { WEBKIT_CLASSES, uriObject, createWebMessagePortPair } from './webkit.js';
 import { OPENGL_CLASSES } from './opengl.js';
 import { NIO_CLASSES } from './nio.js';
+import { TabHostView, TabWidgetView, ANDROID_ID_TABHOST, ANDROID_ID_TABS, ANDROID_ID_TABCURRENT, toHostView } from './tabs.js';
+import { registerViewHostClass } from './layout-inflater.js';
 import { handleBrowserIntent, uriVirtualPath, triggerBrowserDownload } from './browser-io.js';
+
+registerViewHostClass('android.widget.TabHost', 'Landroid/widget/TabHost;', TabHostView);
+registerViewHostClass('android.widget.TabWidget', 'Landroid/widget/TabWidget;', TabWidgetView);
 
 export const FRAMEWORK_CLASSES = {};
 
@@ -1517,6 +1522,8 @@ const NATIVE_VIEW_CLASSES = {
   'Landroid/widget/ToggleButton;': ToggleButton,
   'Landroid/widget/Switch;': Switch,
   'Landroid/webkit/WebView;': WebView,
+  'Landroid/widget/TabHost;': TabHostView,
+  'Landroid/widget/TabWidget;': TabWidgetView,
 };
 
 function stateSetStatic(ids) {
@@ -3023,6 +3030,26 @@ function dialogShow(peer) {
             try { peer.vm.invokeInterface(listener, 'onClick', '(Landroid/content/DialogInterface;I)V', [peer.dialogObject || peer, kind === 'positive' ? -1 : (kind === 'negative' ? -2 : -3)]); } catch (_) {}
             return true;
           }
+        }
+        const contentView = peer.contentView ? unwrapView(peer.contentView) : null;
+        if (contentView) {
+          const originX = layout.left + 20;
+          const originY = layout.top + 20;
+          const contentEvent = {
+            ...event,
+            x: event.x - originX,
+            y: event.y - originY,
+            rawX: event.x - originX,
+            rawY: event.y - originY,
+          };
+          let handled = false;
+          try {
+            handled = !!contentView.dispatchTouchEvent(contentEvent);
+          } catch (_error) {
+            handled = false;
+          }
+          screen.invalidate?.();
+          return handled || true;
         }
         return true;
       }
@@ -5381,7 +5408,10 @@ export function buildFrameworkDefinitions(vm) {
         'getSystemService(Ljava/lang/Class;)Ljava/lang/Object;': (self, [clazz], vm) => vm.getSystemServiceByClass?.(clazz) ?? null,
         'getMainLooper()Landroid/os/Looper;': (self, _args, vm) => vm.mainLooper ?? null,
         'getString(I)Ljava/lang/String;': (self, [resId], vm) => vm.resources.getString(resId >>> 0),
-        'getString(I[Ljava/lang/Object;)Ljava/lang/String;': (self, [resId, args], vm) => vm.resources.getString(resId >>> 0),
+        'getString(I[Ljava/lang/Object;)Ljava/lang/String;': (self, [resId, args], vm) => {
+          const values = Array.isArray(args?.$data) ? args.$data : Array.isArray(args) ? args : [];
+          return vm.resources.getString(resId >>> 0, ...values);
+        },
         'getText(I)Ljava/lang/CharSequence;': (self, [resId], vm) => vm.resources.getString(resId >>> 0),
         'getColor(I)I': (self, [resId], vm) => vm.resources.getColor(resId >>> 0),
         'getDrawable(I)Landroid/graphics/drawable/Drawable;': (self, [resId], vm) => drawableObject(vm, vm.resources.getDrawable(resId >>> 0)),
@@ -8012,6 +8042,13 @@ export function buildFrameworkDefinitions(vm) {
     })
   );
 
+  const peerHandler = (self, looper = null, callback = null, async = false) => {
+    const handler = new Handler(self.vm, looper ?? null, callback ?? null);
+    handler.owner = self.object || null;
+    handler.async = !!async;
+    return handler;
+  };
+
   defs.push(
     nativeDef('Landroid/os/Handler;', {
       super: 'Ljava/lang/Object;',
@@ -8025,24 +8062,24 @@ export function buildFrameworkDefinitions(vm) {
       },
       methods: {
         '<init>()V': (self) => {
-          self.handler = new Handler(self.vm);
+          self.handler = peerHandler(self);
         },
         '<init>(Landroid/os/Looper;)V': (self) => {
-          self.handler = new Handler(self.vm);
+          self.handler = peerHandler(self);
           self.looper = self.vm.mainLooper;
         },
         'post(Ljava/lang/Runnable;)Z': (self, [runnable]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           self.handler.post(runnable);
           return true;
         },
         'postDelayed(Ljava/lang/Runnable;J)Z': (self, [runnable, delay]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           self.handler.postDelayed(runnable, Number(delay) || 0);
           return true;
         },
         'postAtFrontOfQueue(Ljava/lang/Runnable;)Z': (self, [runnable]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           self.handler.post(runnable);
           return true;
         },
@@ -8094,14 +8131,14 @@ export function buildFrameworkDefinitions(vm) {
         'handleMessage(Landroid/os/Message;)V': () => undefined,
         'getLooper()Landroid/os/Looper;': (self) => self.vm.mainLooper,
         '<init>(Landroid/os/Handler$Callback;)V': (self, [callback]) => {
-          self.handler = new Handler(self.vm, null, callback ?? null);
+          self.handler = peerHandler(self, null, callback);
         },
         '<init>(Landroid/os/Looper;Landroid/os/Handler$Callback;)V': (self, [looper, callback]) => {
           self.looper = looper || self.vm.mainLooper;
-          self.handler = new Handler(self.vm, self.looper, callback ?? null);
+          self.handler = peerHandler(self, self.looper, callback);
         },
         'dispatchMessage(Landroid/os/Message;)V': (self, [message]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           self.handler.dispatchMessage(message);
         },
         'getMessageName(Landroid/os/Message;)Ljava/lang/String;': (self, [message]) => `what=${message?.what | 0}`,
@@ -8113,34 +8150,34 @@ export function buildFrameworkDefinitions(vm) {
           return message;
         },
         'postAtTime(Ljava/lang/Runnable;J)Z': (self, [runnable, uptime]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           const delay = Math.max(0, Number(uptime) - Date.now());
           return self.handler.postDelayed(runnable, delay);
         },
         'postAtTime(Ljava/lang/Runnable;Ljava/lang/Object;J)Z': (self, [runnable, _token, uptime]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           const delay = Math.max(0, Number(uptime) - Date.now());
           return self.handler.postDelayed(runnable, delay);
         },
         'postDelayed(Ljava/lang/Runnable;Ljava/lang/Object;J)Z': (self, [runnable, _token, delay]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           return self.handler.postDelayed(runnable, Number(delay) || 0);
         },
         'removeCallbacks(Ljava/lang/Runnable;Ljava/lang/Object;)V': (self, [runnable]) => {
           self.handler?.removeCallbacks(runnable);
         },
         'sendEmptyMessageAtTime(IJ)Z': (self, [what, uptime]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           const delay = Math.max(0, Number(uptime) - Date.now());
           return self.handler.sendEmptyMessageDelayed(what, delay);
         },
         'sendMessageAtTime(Landroid/os/Message;J)Z': (self, [message, uptime]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           const delay = Math.max(0, Number(uptime) - Date.now());
           return self.handler.sendMessageDelayed(message, delay);
         },
         'sendMessageAtFrontOfQueue(Landroid/os/Message;)Z': (self, [message]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           return self.handler.sendMessage(message);
         },
         'removeMessages(ILjava/lang/Object;)V': (self, [what]) => {
@@ -8159,22 +8196,19 @@ export function buildFrameworkDefinitions(vm) {
         'dump(Landroid/util/Printer;Ljava/lang/String;)V': () => undefined,
         'toString()Ljava/lang/String;': () => 'Handler (apk.js)',
         '<init>(Z)V': (self, [async]) => {
-          self.handler = new Handler(self.vm);
-          self.handler.async = !!async;
+          self.handler = peerHandler(self, null, null, async);
         },
         '<init>(Landroid/os/Handler$Callback;Z)V': (self, [callback, async]) => {
-          self.handler = new Handler(self.vm, null, callback ?? null);
-          self.handler.async = !!async;
+          self.handler = peerHandler(self, null, callback, async);
         },
         '<init>(Landroid/os/Looper;Landroid/os/Handler$Callback;Z)V': (self, [looper, callback, async]) => {
           self.looper = looper || self.vm.mainLooper;
-          self.handler = new Handler(self.vm, self.looper, callback ?? null);
-          self.handler.async = !!async;
+          self.handler = peerHandler(self, self.looper, callback, async);
         },
         'getTraceName(Landroid/os/Message;)Ljava/lang/String;': (self, [message]) =>
           `${self.handler?.callback ? 'callback' : 'handler'}: what=${message?.what | 0}`,
         'postDelayed(Ljava/lang/Runnable;IJ)Z': (self, [runnable, what, delay]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           return self.handler.enqueue(runnable, Number(delay) || 0, { what: what | 0, obj: null });
         },
         'runWithScissors(Ljava/lang/Runnable;J)Z': (self, [runnable]) => {
@@ -8188,7 +8222,7 @@ export function buildFrameworkDefinitions(vm) {
           }
         },
         'executeOrSendMessage(Landroid/os/Message;)Z': (self, [message]) => {
-          if (!self.handler) self.handler = new Handler(self.vm);
+          if (!self.handler) self.handler = peerHandler(self);
           const callback = message?.$peer?.callback ?? message?.callback ?? null;
           if (callback) {
             self.vm.runRunnable(callback);
@@ -11686,7 +11720,8 @@ function inputMethodManagerInstance(vm) {
         'onViewAdded(Landroid/view/View;)V': () => undefined,
         'onViewRemoved(Landroid/view/View;)V': () => undefined,
         'setOnHierarchyChangeListener(Landroid/view/ViewGroup$OnHierarchyChangeListener;)V': () => undefined,
-        'setDescendantFocusability(I)V': () => undefined,
+        'setDescendantFocusability(I)V': (self, [value]) => { if (self) self.descendantFocusability = value | 0; },
+        'getDescendantFocusability()I': (self) => self?.descendantFocusability ?? 0x20000,
         'getLayoutMode()I': () => 0,
         'setLayoutMode(I)V': () => undefined,
         'getLayoutTransition()Landroid/animation/LayoutTransition;': (self) => self?.layoutTransition ?? null,
@@ -17572,7 +17607,11 @@ function vmShowChild(self, index) {
         },
         'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = jsString(title); },
         'setContentView(Landroid/view/View;)V': (self, [view]) => { self.contentView = view ?? null; },
-        'findViewById(I)Landroid/view/View;': (self, [id]) => self.contentView?.findViewById?.(id) ?? null,
+        'findViewById(I)Landroid/view/View;': (self, [id], vm) => {
+          const content = unwrapView(self.contentView);
+          const found = content?.findViewById?.(id >>> 0) ?? null;
+          return found ? viewObject(vm || self.vm, found) : null;
+        },
         'setOnDismissListener(Landroid/content/DialogInterface$OnDismissListener;)V': (self, [listener]) => { self.dismissListener = listener; },
         'getWindow()Landroid/view/Window;': (self, _args, vm) => dialogEnsureWindow(self, vm),
         'setOnShowListener(Landroid/content/DialogInterface$OnShowListener;)V': (self, [listener]) => { self.showListener = listener; },
@@ -17609,10 +17648,11 @@ function vmShowChild(self, index) {
           const focused = findFocusedDescendant(root);
           return focused ? viewObject(self.vm, focused) : null;
         },
-        'requireViewById(I)Landroid/view/View;': (self, [id]) => {
-          const view = self.contentView?.findViewById?.(id) ?? null;
+        'requireViewById(I)Landroid/view/View;': (self, [id], vm) => {
+          const content = unwrapView(self.contentView);
+          const view = content?.findViewById?.(id >>> 0) ?? null;
           if (!view) throw new Error(`requireViewById: 找不到 id 0x${(id >>> 0).toString(16)}`);
-          return view;
+          return viewObject(vm || self.vm, view);
         },
         'setContentView(I)V': (self, [resId], vm) => {
           self.vm = vm;
@@ -33450,19 +33490,29 @@ function resolveArrayItems(vm, resId) {
           const id = Number(resId) >>> 0;
           const table = vm.resources?.table;
           let bytes = null;
-          for (const typeName of ['raw', 'xml']) {
-            const entry = table?.getTypeEntries?.(typeName)?.get(id);
-            if (!entry) continue;
-            const name = String(entry.key || '');
-            for (const candidate of [`res/${typeName}/${name}`, `${typeName}/${name}`, name]) {
-              try {
-                bytes = vm.resources.getAssets().readBytes(candidate);
-                break;
-              } catch (e) {
-                void e;
-              }
+          const entry = table?.getEntry?.(id);
+          if (entry && typeof entry.value === 'string') {
+            try { bytes = vm.resources.apk?.zipEntry?.(entry.value) ?? null; } catch (e) { void e; }
+            if (!bytes) {
+              try { bytes = vm.resources.openRawResource?.(id)?.bytes ?? null; } catch (e) { void e; }
             }
-            if (bytes) break;
+          }
+          if (!bytes) {
+            for (const typeName of ['raw', 'xml']) {
+              const typed = table?.getTypeEntries?.(typeName)?.get(id);
+              if (!typed) continue;
+              const name = String(typed.key || '');
+              const candidates = [];
+              if (typeof typed.value === 'string') candidates.push(typed.value);
+              candidates.push(`res/${typeName}/${name}`, `${typeName}/${name}`, name);
+              for (const candidate of candidates) {
+                try {
+                  bytes = vm.resources.apk?.zipEntry?.(candidate) ?? null;
+                  if (bytes) break;
+                } catch (e) { void e; }
+              }
+              if (bytes) break;
+            }
           }
           if (!bytes) return makeAssetStream(vm, new Uint8Array(0));
           return makeAssetStream(vm, bytes);
@@ -34065,7 +34115,10 @@ function resolveArrayItems(vm, resId) {
       super: 'Ljava/lang/Object;',
       ctor: class AnimationPeer {
         static $descriptor = 'Landroid/view/animation/Animation;';
-        constructor() {
+        constructor(vm, object) {
+          this.vm = vm;
+          this.object = object;
+          this.view = null;
           this.duration = 0;
           this.startOffset = 0;
           this.fillBefore = true;
@@ -34112,9 +34165,21 @@ function resolveArrayItems(vm, resId) {
         'setAnimationListener(Landroid/view/animation/Animation$AnimationListener;)V': (self, [listener]) => {
           self.listener = listener ?? null;
         },
-        'start()V': (self) => { self.started = true; self.ended = false; },
-        'startNow()V': (self) => { self.started = true; self.ended = false; },
-        'cancel()V': (self) => { self.started = false; },
+        'initialize(IIII)V': (self) => {
+          if (!self.initializedWidth) {
+            self.initializedWidth = true;
+          }
+        },
+        'start()V': (self, _args, vm) => startViewAnimationRuntime(self, vm),
+        'startNow()V': (self, _args, vm) => startViewAnimationRuntime(self, vm),
+        'cancel()V': (self) => {
+          self.started = false;
+          self.cancelled = true;
+          if (self.$endTimer) {
+            clearTimeout(self.$endTimer);
+            self.$endTimer = null;
+          }
+        },
         'reset()V': (self) => { self.started = false; self.ended = false; },
         'hasStarted()Z': (self) => (self.started ? 1 : 0),
         'hasEnded()Z': (self) => (self.ended ? 1 : 0),
@@ -34783,6 +34848,1334 @@ function resolveArrayItems(vm, resId) {
         },
         'jumpToCurrentState()V': (self) => { self.jumped = true; },
         'isRunning()Z': (self) => (self.current ? 1 : 0),
+      },
+    })
+  );
+
+
+  /* ---- BitmapFactory ---- */
+  const imageDimensionsFromBytes = (bytes) => {
+    if (!bytes || bytes.length < 24) return { width: 1, height: 1 };
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return { width: view.getUint32(16, false), height: view.getUint32(20, false) };
+    }
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+      let offset = 2;
+      while (offset + 8 < bytes.length) {
+        if (bytes[offset] !== 0xff) { offset += 1; continue; }
+        const marker = bytes[offset + 1];
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          const height = (bytes[offset + 5] << 8) | bytes[offset + 6];
+          const width = (bytes[offset + 7] << 8) | bytes[offset + 8];
+          return { width, height };
+        }
+        const length = (bytes[offset + 2] << 8) | bytes[offset + 3];
+        offset += 2 + Math.max(2, length);
+      }
+    }
+    return { width: 1, height: 1 };
+  };
+  const bitmapFromBytes = (vm, bytes) => {
+    const raw = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes || []);
+    if (!raw.length) return null;
+    const { width, height } = imageDimensionsFromBytes(raw);
+    return makeBitmapObject(vm, width, height, null);
+  };
+  const bitmapFromResource = (vm, resId) => {
+    const info = vm.resources?.getDrawable?.(resId >>> 0);
+    if (!info || info.type !== 'bitmap' || !info.bitmap) return null;
+    const bitmap = info.bitmap;
+    const object = vm.allocateRawObject('Landroid/graphics/Bitmap;');
+    object.$peer = bitmap;
+    if (bitmap && typeof bitmap === 'object') bitmap.vm = vm;
+    return object;
+  };
+  defs.push(
+    nativeDef('Landroid/graphics/BitmapFactory;', {
+      super: 'Ljava/lang/Object;',
+      staticMethods: {
+        'decodeResource(Landroid/content/res/Resources;I)Landroid/graphics/Bitmap;': (_self, [_resources, resId], vm) =>
+          bitmapFromResource(vm, resId),
+        'decodeResource(Landroid/content/res/Resources;ILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;': (_self, [_resources, resId], vm) =>
+          bitmapFromResource(vm, resId),
+        'decodeResourceStream(Landroid/content/res/Resources;Landroid/util/TypedValue;Ljava/io/InputStream;Landroid/graphics/Rect;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;': (_self, [_res, _value, stream], vm) => {
+          if (!stream) return null;
+          try { return bitmapFromBytes(vm, inputStreamData(stream?.$peer ?? stream)); } catch (_error) { return null; }
+        },
+        'decodeStream(Ljava/io/InputStream;)Landroid/graphics/Bitmap;': (_self, [stream], vm) => {
+          if (!stream) return null;
+          try { return bitmapFromBytes(vm, inputStreamData(stream?.$peer ?? stream)); } catch (_error) { return null; }
+        },
+        'decodeStream(Ljava/io/InputStream;Landroid/graphics/Rect;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;': (_self, [stream], vm) => {
+          if (!stream) return null;
+          try { return bitmapFromBytes(vm, inputStreamData(stream?.$peer ?? stream)); } catch (_error) { return null; }
+        },
+        'decodeFile(Ljava/lang/String;)Landroid/graphics/Bitmap;': (_self, [path], vm) => {
+          try {
+            const key = VIRTUAL_FS.normalize(jsString(path));
+            const bytes = VIRTUAL_FS.read(key);
+            return bitmapFromBytes(vm, bytes);
+          } catch (_error) { return null; }
+        },
+        'decodeFile(Ljava/lang/String;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;': (_self, [path], vm) => {
+          try {
+            const key = VIRTUAL_FS.normalize(jsString(path));
+            return bitmapFromBytes(vm, VIRTUAL_FS.read(key));
+          } catch (_error) { return null; }
+        },
+        'decodeByteArray([BII)Landroid/graphics/Bitmap;': (_self, [data, offset, length], vm) => {
+          const bytes = data?.$data ?? data ?? [];
+          const start = offset | 0;
+          const end = length | 0;
+          const slice = Uint8Array.from(bytes.slice(start, start + end));
+          return bitmapFromBytes(vm, slice);
+        },
+        'decodeByteArray([BIILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;': (_self, [data, offset, length], vm) => {
+          const bytes = data?.$data ?? data ?? [];
+          const start = offset | 0;
+          const end = length | 0;
+          const slice = Uint8Array.from(bytes.slice(start, start + end));
+          return bitmapFromBytes(vm, slice);
+        },
+        'decodeFileDescriptor(Ljava/io/FileDescriptor;)Landroid/graphics/Bitmap;': () => null,
+        'decodeFileDescriptor(Ljava/io/FileDescriptor;Landroid/graphics/Rect;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;': () => null,
+      },
+    }),
+    nativeDef('Landroid/database/DataSetObservable;', {
+      super: 'Landroid/database/Observable;',
+    })
+  );
+
+  /* ---- 视图动画（Animation 子类）与 Interpolator ---- */
+  function startViewAnimationRuntime(self, vm) {
+    const activeVm = vm || self.vm;
+    if (typeof process !== 'undefined' && process.env?.APKJS_DBG_ANIM) {
+      console.error('[DBG_ANIM] start', self?.constructor?.name, 'duration=', self?.duration, 'listener=', !!self?.listener, 'vm=', !!activeVm, 'object=', !!self?.object);
+    }
+    self.cancelled = false;
+    if (self.$endTimer) {
+      clearTimeout(self.$endTimer);
+      self.$endTimer = null;
+    }
+    self.started = true;
+    self.ended = false;
+    const notify = (method) => {
+      if (typeof process !== 'undefined' && process.env?.APKJS_DBG_ANIM) {
+        console.error('[DBG_ANIM] notify', method, 'listener=', !!self.listener, 'vm=', !!activeVm);
+      }
+      if (!self.listener || !activeVm) return;
+      try {
+        const r = activeVm.invokeInterface(self.listener, method,
+          '(Landroid/view/animation/Animation;)V', [self.object || self]);
+        if (typeof process !== 'undefined' && process.env?.APKJS_DBG_ANIM) {
+          console.error('[DBG_ANIM] notify result', method, r, 'listener desc=', self.listener?.$dexClass?.descriptor, self.listener?.$nativeClass);
+        }
+      } catch (error) {
+        if (typeof process !== 'undefined' && process.env?.APKJS_DBG_ANIM) {
+          console.error('[DBG_ANIM] notify error', method, error?.stack || error);
+        }
+        activeVm.log?.('warn', 'Animation', `${method} 回调异常: ${error?.message ?? error}`);
+      }
+    };
+    notify('onAnimationStart');
+    const duration = Math.max(0, Number(self.duration) || 0);
+    const finish = () => {
+      self.$endTimer = null;
+      if (self.cancelled) return;
+      self.started = false;
+      self.ended = true;
+      notify('onAnimationEnd');
+    };
+    if (typeof setTimeout === 'function') {
+      const timer = setTimeout(finish, duration);
+      timer?.unref?.();
+      self.$endTimer = timer;
+    } else {
+      finish();
+    }
+  }
+
+  function animationPeerClass(descriptor, init = null) {
+    return class AnimationSubclassPeer {
+      static $descriptor = descriptor;
+      constructor(vm, object) {
+        this.vm = vm;
+        this.object = object;
+        this.view = null;
+        this.duration = 0;
+        this.startOffset = 0;
+        this.fillBefore = true;
+        this.fillAfter = false;
+        this.repeatCount = 0;
+        this.repeatMode = 1;
+        this.started = false;
+        this.ended = false;
+        this.interpolator = null;
+        this.listener = null;
+        if (typeof init === 'function') init(this);
+      }
+    };
+  }
+
+  const animationCtorProxy = (descriptor, init, bodies) => nativeDef(descriptor, {
+    super: 'Landroid/view/animation/Animation;',
+    ctor: animationPeerClass(descriptor, init),
+    methods: {
+      '<init>()V': (self) => { if (init) init(self); },
+      '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self) => { if (init) init(self); },
+      ...bodies,
+    },
+  });
+
+  defs.push(
+    animationCtorProxy('Landroid/view/animation/ScaleAnimation;', (self) => {
+      self.fromX = 0; self.toX = 1; self.fromY = 0; self.toY = 1;
+      self.pivotXType = 0; self.pivotXValue = 0; self.pivotYType = 0; self.pivotYValue = 0;
+    }, {
+      '<init>(FFFF)V': (self, [fromX, toX, fromY, toY]) => {
+        self.fromX = Number(fromX) || 0; self.toX = Number(toX) || 0;
+        self.fromY = Number(fromY) || 0; self.toY = Number(toY) || 0;
+      },
+      '<init>(FFFFIFIF)V': (self, [fromX, toX, fromY, toY, pivotXType, pivotXValue, pivotYType, pivotYValue]) => {
+        self.fromX = Number(fromX) || 0; self.toX = Number(toX) || 0;
+        self.fromY = Number(fromY) || 0; self.toY = Number(toY) || 0;
+        self.pivotXType = toInt(pivotXType); self.pivotXValue = Number(pivotXValue) || 0;
+        self.pivotYType = toInt(pivotYType); self.pivotYValue = Number(pivotYValue) || 0;
+      },
+    }),
+    animationCtorProxy('Landroid/view/animation/AlphaAnimation;', (self) => {
+      self.fromAlpha = 1; self.toAlpha = 1;
+    }, {
+      '<init>(FF)V': (self, [from, to]) => { self.fromAlpha = Number(from) || 0; self.toAlpha = Number(to) || 0; },
+      '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self) => { self.fromAlpha = 1; self.toAlpha = 1; },
+    }),
+    animationCtorProxy('Landroid/view/animation/TranslateAnimation;', (self) => {
+      self.fromXDelta = 0; self.toXDelta = 0; self.fromYDelta = 0; self.toYDelta = 0;
+    }, {
+      '<init>(FFFF)V': (self, [fx, tx, fy, ty]) => {
+        self.fromXDelta = Number(fx) || 0; self.toXDelta = Number(tx) || 0;
+        self.fromYDelta = Number(fy) || 0; self.toYDelta = Number(ty) || 0;
+      },
+      '<init>(IFIFFI)V': (self) => undefined,
+      '<init>(IFIFIFIF)V': (self) => undefined,
+    }),
+    animationCtorProxy('Landroid/view/animation/RotateAnimation;', (self) => {
+      self.fromDegrees = 0; self.toDegrees = 0; self.pivotXType = 0; self.pivotXValue = 0; self.pivotYType = 0; self.pivotYValue = 0;
+    }, {
+      '<init>(FF)V': (self, [from, to]) => { self.fromDegrees = Number(from) || 0; self.toDegrees = Number(to) || 0; },
+      '<init>(FFFF)V': (self, [from, to, px, py]) => {
+        self.fromDegrees = Number(from) || 0; self.toDegrees = Number(to) || 0;
+        self.pivotXValue = Number(px) || 0; self.pivotYValue = Number(py) || 0;
+      },
+      '<init>(FFIFIFFI)V': (self) => undefined,
+      '<init>(FFIFIF)V': (self) => undefined,
+    }),
+    animationCtorProxy('Landroid/view/animation/AnimationSet;', (self) => {
+      self.animations = [];
+      self.shareInterpolator = false;
+    }, {
+      '<init>(Z)V': (self, [share]) => { self.animations = []; self.shareInterpolator = !!share; },
+      'addAnimation(Landroid/view/animation/Animation;)V': (self, [animation]) => {
+        if (animation) (self.animations ||= []).push(animation);
+      },
+      'getAnimations()Ljava/util/List;': (self, _args, vm) => {
+        const list = vm.allocateRawObject('Ljava/util/ArrayList;');
+        list.$peer = { items: [...(self.animations || [])] };
+        return list;
+      },
+    }),
+    nativeDef('Landroid/view/animation/Interpolator;', { super: 'Ljava/lang/Object;' }),
+    nativeDef('Landroid/view/animation/LinearInterpolator;', {
+      super: 'Ljava/lang/Object;',
+      interfaces: ['Landroid/view/animation/Interpolator;'],
+      methods: {
+        '<init>()V': () => undefined,
+        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': () => undefined,
+        'getInterpolation(F)F': (_self, [input]) => Number(input) || 0,
+      },
+    }),
+    nativeDef('Landroid/view/animation/AccelerateInterpolator;', {
+      super: 'Ljava/lang/Object;',
+      interfaces: ['Landroid/view/animation/Interpolator;'],
+      methods: {
+        '<init>()V': (self) => { self.factor = 1; },
+        '<init>(F)V': (self, [factor]) => { self.factor = Number(factor) || 0; },
+        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self) => { self.factor = 1; },
+        'getInterpolation(F)F': (self, [input]) => {
+          const f = Number(self.factor) || 0;
+          const x = Number(input) || 0;
+          return f === 1 ? x * x : Math.pow(x, 2 * f);
+        },
+      },
+    }),
+    nativeDef('Landroid/view/animation/DecelerateInterpolator;', {
+      super: 'Ljava/lang/Object;',
+      interfaces: ['Landroid/view/animation/Interpolator;'],
+      methods: {
+        '<init>()V': (self) => { self.factor = 1; },
+        '<init>(F)V': (self, [factor]) => { self.factor = Number(factor) || 0; },
+        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self) => { self.factor = 1; },
+        'getInterpolation(F)F': (self, [input]) => {
+          const f = Number(self.factor) || 0;
+          const x = Number(input) || 0;
+          return f === 1 ? 1 - (1 - x) * (1 - x) : 1 - Math.pow(1 - x, 2 * f);
+        },
+      },
+    }),
+    nativeDef('Landroid/view/animation/AccelerateDecelerateInterpolator;', {
+      super: 'Ljava/lang/Object;',
+      interfaces: ['Landroid/view/animation/Interpolator;'],
+      methods: {
+        '<init>()V': () => undefined,
+        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': () => undefined,
+        'getInterpolation(F)F': (_self, [input]) => Math.cos((Number(input) + 1) * Math.PI) / 2 + 0.5,
+      },
+    }),
+    nativeDef('Landroid/view/animation/CycleInterpolator;', {
+      super: 'Ljava/lang/Object;',
+      interfaces: ['Landroid/view/animation/Interpolator;'],
+      methods: {
+        '<init>(F)V': (self, [cycles]) => { self.cycles = Number(cycles) || 0; },
+        'getInterpolation(F)F': (self, [input]) => {
+          const cycles = Number(self.cycles) || 0;
+          return Math.sin((Number(input) || 0) * 2 * Math.PI * cycles);
+        },
+      },
+    }),
+    nativeDef('Landroid/view/animation/OvershootInterpolator;', {
+      super: 'Ljava/lang/Object;',
+      interfaces: ['Landroid/view/animation/Interpolator;'],
+      methods: {
+        '<init>()V': (self) => { self.tension = 2; },
+        '<init>(F)V': (self, [tension]) => { self.tension = Number(tension) || 2; },
+        'getInterpolation(F)F': (self, [input]) => {
+          let t = (Number(input) || 0) - 1;
+          const tension = Number(self.tension) || 2;
+          return t * t * ((tension + 1) * t + tension) + 1;
+        },
+      },
+    }),
+    nativeDef('Landroid/view/animation/AnimationUtils;', {
+      super: 'Ljava/lang/Object;',
+      staticMethods: {
+        'loadAnimation(Landroid/content/Context;I)Landroid/view/animation/Animation;': (_self, [_context, resId], vm) => {
+          const animation = vm.allocateRawObject('Landroid/view/animation/Animation;');
+          const peer = vm.registry.getPeer(animation, 'Landroid/view/animation/Animation;');
+          if (peer) peer.duration = 300;
+          return animation;
+        },
+        'loadInterpolator(Landroid/content/Context;I)Landroid/view/animation/Interpolator;': (_self, _args, vm) => {
+          const object = vm.allocateRawObject('Landroid/view/animation/LinearInterpolator;');
+          vm.registry.getPeer(object, 'Landroid/view/animation/LinearInterpolator;');
+          return object;
+        },
+        'currentAnimationTimeMillis()J': () => BigInt(Date.now()),
+      },
+    })
+  );
+
+  /* ---- PowerManager / WakeLock ---- */
+  class WakeLockPeer {
+    constructor(vm, object) {
+      this.vm = vm;
+      this.object = object;
+      this.held = false;
+      this.flags = 0;
+      this.tag = '';
+    }
+  }
+  defs.push(
+    nativeDef('Landroid/os/PowerManager;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        'newWakeLock(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;': (_self, [flags, tag], vm) => {
+          const object = vm.allocateRawObject('Landroid/os/PowerManager$WakeLock;');
+          const peer = vm.registry.getPeer(object, 'Landroid/os/PowerManager$WakeLock;');
+          if (peer) {
+            peer.vm = vm;
+            peer.flags = toInt(flags);
+            peer.tag = tag === null || tag === undefined ? '' : jsString(tag);
+            peer.held = false;
+          }
+          return object;
+        },
+        'isScreenOn()Z': () => 1,
+        'isInteractive()Z': () => 1,
+        'isDeviceIdleMode()Z': () => 0,
+        'isPowerSaveMode()Z': () => 0,
+        'isIgnoringBatteryOptimizations(Ljava/lang/String;)Z': () => 1,
+        'userActivity(JZ)V': () => undefined,
+        'goToSleep(J)V': () => undefined,
+        'wakeUp(J)V': () => undefined,
+        'getLocationPowerSaveMode()I': () => 0,
+        'getBatteryLevel()I': () => 88,
+        'getBatteryLevelLow()Z': () => 0,
+      },
+      staticFields: {'PARTIAL_WAKE_LOCK:I': 1, 'FULL_WAKE_LOCK:I': 26, 'SCREEN_DIM_WAKE_LOCK:I': 6, 'SCREEN_BRIGHT_WAKE_LOCK:I': 10, 'ACQUIRE_CAUSES_WAKEUP:I': 0x10000000, 'ON_AFTER_RELEASE:I': 0x20000000},
+    }),
+    nativeDef('Landroid/os/PowerManager$WakeLock;', {
+      super: 'Ljava/lang/Object;',
+      ctor: WakeLockPeer,
+      methods: {
+        'acquire()V': (self) => { self.held = true; },
+        'acquire(J)V': (self) => { self.held = true; },
+        'release()V': (self) => { self.held = false; },
+        'release(I)V': (self, [count]) => { if (toInt(count) === 0) self.held = false; },
+        'isHeld()Z': (self) => (self.held ? 1 : 0),
+        'setReferenceCounted(Z)V': (self, [value]) => { self.referenceCounted = !!value; },
+        'setWorkSource(Landroid/os/WorkSource;)V': () => undefined,
+        'toString()Ljava/lang/String;': (self) => `WakeLock{${self.tag ?? ''}}`,
+      },
+    })
+  );
+
+  /* ---- PathEffect 家族 ---- */
+  const pathEffectFloatArray = (value) => {
+    const list = value?.$data ?? value;
+    if (!Array.isArray(list)) return [];
+    return Array.from(list, (item) => (typeof item === 'number' ? floatBitsToNumber(item | 0) : Number(item) || 0));
+  };
+  const pathEffectPeerClass = (kind) => class PathEffectPeer {
+    constructor(vm, object) {
+      this.vm = vm;
+      this.object = object;
+      this.kind = kind;
+    }
+  };
+  defs.push(
+    nativeDef('Landroid/graphics/PathEffect;', {
+      super: 'Ljava/lang/Object;',
+      ctor: pathEffectPeerClass('PathEffect'),
+      methods: {
+        '<init>()V': () => undefined,
+      },
+    }),
+    nativeDef('Landroid/graphics/DashPathEffect;', {
+      super: 'Landroid/graphics/PathEffect;',
+      ctor: pathEffectPeerClass('DashPathEffect'),
+      methods: {
+        '<init>([FF)V': (self, [intervals, phase]) => {
+          self.intervals = pathEffectFloatArray(intervals);
+          self.phase = Number(phase) || 0;
+        },
+        '<init>([FI)V': (self, [intervals, phase]) => {
+          self.intervals = pathEffectFloatArray(intervals);
+          self.phase = Number(phase) || 0;
+        },
+        'getIntervals()[F': (self, _args, vm) => vm.newArray('[F', self.intervals?.length ?? 0,
+          (self.intervals || []).map((value) => numberToFloatBits(value))),
+      },
+    }),
+    nativeDef('Landroid/graphics/CornerPathEffect;', {
+      super: 'Landroid/graphics/PathEffect;',
+      ctor: pathEffectPeerClass('CornerPathEffect'),
+      methods: {
+        '<init>(F)V': (self, [radius]) => { self.radius = Number(radius) || 0; },
+        'getRadius()F': (self) => Number(self.radius) || 0,
+      },
+    }),
+    nativeDef('Landroid/graphics/ComposePathEffect;', {
+      super: 'Landroid/graphics/PathEffect;',
+      ctor: pathEffectPeerClass('ComposePathEffect'),
+      methods: {
+        '<init>(Landroid/graphics/PathEffect;Landroid/graphics/PathEffect;)V': (self, [outer, inner]) => {
+          self.outer = outer ?? null;
+          self.inner = inner ?? null;
+        },
+      },
+    }),
+    nativeDef('Landroid/graphics/DiscretePathEffect;', {
+      super: 'Landroid/graphics/PathEffect;',
+      ctor: pathEffectPeerClass('DiscretePathEffect'),
+      methods: {
+        '<init>(FF)V': (self, [segmentLength, deviation]) => {
+          self.segmentLength = Number(segmentLength) || 0;
+          self.deviation = Number(deviation) || 0;
+        },
+      },
+    }),
+    nativeDef('Landroid/graphics/SumPathEffect;', {
+      super: 'Landroid/graphics/PathEffect;',
+      ctor: pathEffectPeerClass('SumPathEffect'),
+      methods: {
+        '<init>(Landroid/graphics/PathEffect;Landroid/graphics/PathEffect;)V': (self, [first, second]) => {
+          self.first = first ?? null;
+          self.second = second ?? null;
+        },
+      },
+    })
+  );
+
+  /* ---- TabActivity / TabHost / LocalActivityManager ---- */
+  const TABHOST_DESC = 'Landroid/widget/TabHost;';
+  const TABSPEC_DESC = 'Landroid/widget/TabHost$TabSpec;';
+  const TABFACTORY_DESC = 'Landroid/widget/TabHost$TabContentFactory;';
+  const TABLISTENER_DESC = 'Landroid/widget/TabHost$OnTabChangeListener;';
+  const TABWIDGET_DESC = 'Landroid/widget/TabWidget;';
+  const TABACTIVITY_DESC = 'Landroid/app/TabActivity;';
+  const LOCALMANAGER_DESC = 'Landroid/app/LocalActivityManager;';
+
+  function tabHostViewOf(self) {
+    return self?.view || null;
+  }
+
+  function findHostViewByDescriptor(root, descriptor) {
+    if (!root) return null;
+    if (root.$descriptor === descriptor) return root;
+    for (const child of root.children || []) {
+      const found = findHostViewByDescriptor(child, descriptor);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function resourceContext(vm, _object) {
+    return vm?.contextObject || null;
+  }
+
+  function makeTabHostView(vm, object, resId) {
+    const context = resourceContext(vm, object);
+    const inflater = new LayoutInflater(context);
+    inflater.vm = vm;
+    const view = inflater.inflate(resId);
+    if (view && vm) view.$vm = vm;
+    return view;
+  }
+
+  function createProgrammaticTabHost(self, vm) {
+    const context = resourceContext(vm, self.object);
+    const tabHost = new TabHostView(context);
+    tabHost.$vm = vm;
+    tabHost.id = ANDROID_ID_TABHOST;
+    const tabWidget = new TabWidgetView(context);
+    tabWidget.$vm = vm;
+    tabWidget.id = ANDROID_ID_TABS;
+    const content = new FrameLayout(context);
+    content.$vm = vm;
+    content.id = ANDROID_ID_TABCURRENT;
+    tabHost.addView(tabWidget, { width: -1, height: -2 });
+    tabHost.addView(content, { width: -1, height: -1 });
+    tabHost.tabWidgetView = tabWidget;
+    tabHost.contentFrame = content;
+    return tabHost;
+  }
+
+  function attachTabHost(self, vm) {
+    let hostView = findHostViewByDescriptor(self.contentView, TABHOST_DESC);
+    if (!hostView && self.contentView?.findViewById) {
+      const found = self.contentView.findViewById(ANDROID_ID_TABHOST);
+      if (found && found.$descriptor === TABHOST_DESC) hostView = found;
+    }
+    if (!hostView) hostView = findHostViewByDescriptor(self.contentView, TABHOST_DESC);
+    if (!hostView) {
+      hostView = createProgrammaticTabHost(self, vm);
+      self.setContentView(hostView);
+    }
+    if (!hostView.vm) hostView.vm = vm;
+    self.tabHostView = hostView;
+    ensureTabHostObject(self, vm, hostView);
+    const managerObject = ensureLocalActivityManagerObject(self, vm);
+    hostView.setup(managerObject);
+    self.tabHostObject = viewObject(vm, hostView);
+    return hostView;
+  }
+
+  function ensureTabHostObject(self, vm, hostView) {
+    if (!hostView) return null;
+    const object = viewObject(vm, hostView);
+    self.tabHostObject = object;
+    return object;
+  }
+
+  function ensureLocalActivityManagerObject(self, vm) {
+    if (self.localActivityManagerObject) return self.localActivityManagerObject;
+    const object = vm.allocateRawObject(LOCALMANAGER_DESC);
+    const peer = vm.registry.getPeer(object, LOCALMANAGER_DESC);
+    if (peer) {
+      peer.parent = self.object || self;
+      peer.singleMode = true;
+      peer.vm = vm;
+    }
+    self.localActivityManagerObject = object;
+    return object;
+  }
+
+  function tabActivityPeerClass() {
+    return class TabActivityPeer extends ActivityHost {
+      constructor(vm, object) {
+        super(vm, object);
+        this.activity = this;
+        this.tabHostView = null;
+        this.tabHostObject = null;
+        this.localActivityManagerObject = null;
+      }
+
+      getContextObject() {
+        return this.object;
+      }
+
+      setContentViewView(view) {
+        this.setContentView(unwrapView(view) || view);
+      }
+
+      finishActivity() {
+        this.finish();
+      }
+    };
+  }
+
+  function invokeTabActivityState(view, vm, name, proto, args) {
+    if (!view) return;
+    try {
+      vm.invokeByName(name, proto, view, args);
+    } catch (error) {
+      vm.log?.('warn', 'TabActivity', `${name} 失败: ${error?.message ?? error}`);
+    }
+  }
+
+  function runActivityLifecycle(vm, rec, name, proto, args) {
+    if (!rec?.activityObject) return;
+    const descriptor = vm.registry.classNameOf(rec.activityObject) || rec.descriptor;
+    let resolved = null;
+    try {
+      resolved = vm.findVirtual(descriptor, name, proto);
+    } catch {
+      resolved = null;
+    }
+    if (!resolved) return;
+    try {
+      vm.invokeByName(name, proto, rec.activityObject, args);
+    } catch (error) {
+      vm.log?.('warn', 'LocalActivityManager', `${rec.tag} ${name} 失败: ${error?.message ?? error}`);
+    }
+  }
+
+  class LocalActivityManagerPeer {
+    constructor(vm, object) {
+      this.vm = vm;
+      this.object = object;
+      this.parent = null;
+      this.singleMode = true;
+      this.records = new Map();
+      this.currentTag = null;
+      this.started = false;
+    }
+  }
+
+  class TabSpecPeer {
+    constructor(vm, object) {
+      this.vm = vm;
+      this.object = object;
+      this.hostView = null;
+      this.tag = '';
+      this.indicatorView = null;
+      this.indicatorLabel = null;
+      this.indicatorDrawable = null;
+      this.contentIntent = null;
+      this.contentView = null;
+      this.contentViewId = 0;
+      this.contentFactory = null;
+    }
+  }
+
+  function textOf(value) {
+    if (value === null || value === undefined) return null;
+    return jsString(value);
+  }
+
+  defs.push(
+    nativeDef(TABSPEC_DESC, {
+      super: 'Ljava/lang/Object;',
+      ctor: TabSpecPeer,
+      methods: {
+        '<init>(Ljava/lang/String;)V': (self, [tag]) => {
+          self.tag = textOf(tag) ?? '';
+          self.indicatorView = null;
+          self.indicatorLabel = null;
+          self.indicatorDrawable = null;
+          self.contentIntent = null;
+          self.contentView = null;
+          self.contentViewId = 0;
+          self.contentFactory = null;
+        },
+        'setIndicator(Landroid/view/View;)Landroid/widget/TabHost$TabSpec;': (self, [view]) => {
+          self.indicatorView = view ?? null;
+          self.indicatorLabel = null;
+          self.indicatorDrawable = null;
+          return self.object;
+        },
+        'setIndicator(Ljava/lang/CharSequence;)Landroid/widget/TabHost$TabSpec;': (self, [label]) => {
+          self.indicatorView = null;
+          self.indicatorLabel = textOf(label);
+          self.indicatorDrawable = null;
+          return self.object;
+        },
+        'setIndicator(Ljava/lang/CharSequence;Landroid/graphics/drawable/Drawable;)Landroid/widget/TabHost$TabSpec;': (self, [label, drawable]) => {
+          self.indicatorView = null;
+          self.indicatorLabel = textOf(label);
+          self.indicatorDrawable = drawable ?? null;
+          return self.object;
+        },
+        'setContent(Landroid/content/Intent;)Landroid/widget/TabHost$TabSpec;': (self, [intent]) => {
+          self.contentIntent = intent ?? null;
+          self.contentView = null;
+          self.contentViewId = 0;
+          self.contentFactory = null;
+          return self.object;
+        },
+        'setContent(I)Landroid/widget/TabHost$TabSpec;': (self, [viewId]) => {
+          self.contentIntent = null;
+          self.contentView = null;
+          self.contentViewId = viewId | 0;
+          self.contentFactory = null;
+          return self.object;
+        },
+        'setContent(Landroid/widget/TabHost$TabContentFactory;)Landroid/widget/TabHost$TabSpec;': (self, [factory]) => {
+          self.contentIntent = null;
+          self.contentView = null;
+          self.contentViewId = 0;
+          self.contentFactory = factory ?? null;
+          return self.object;
+        },
+        'getTag()Ljava/lang/String;': (self) => self.tag,
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef(TABFACTORY_DESC, { super: 'Ljava/lang/Object;' }),
+    nativeDef(TABLISTENER_DESC, { super: 'Ljava/lang/Object;' })
+  );
+
+  defs.push(
+    nativeDef(TABWIDGET_DESC, {
+      super: 'Landroid/widget/LinearLayout;',
+      ctor: viewPeerConstructor(TABWIDGET_DESC, 'Landroid/widget/LinearLayout;'),
+      methods: {
+        'setCurrentTab(I)V': (self, [index]) => { self.view?.setCurrentTab?.(index | 0); },
+        'getCurrentTab()I': (self) => self.view?.currentTab ?? -1,
+        'getTabCount()I': (self) => self.view?.children?.length ?? 0,
+        'setDividerDrawable(Landroid/graphics/drawable/Drawable;)V': (self, [drawable]) => { if (self.view) self.view.dividerDrawable = drawable ?? null; },
+        'setDividerDrawable(I)V': (self, [resId], vm) => {
+          if (self.view) self.view.dividerDrawable = vm?.resources?.getDrawable?.(resId >>> 0) ?? null;
+        },
+        'setDividerPadding(I)V': (self, [padding]) => { if (self.view) self.view.dividerPadding = padding | 0; },
+        'setLeftStripDrawable(Landroid/graphics/drawable/Drawable;)V': () => undefined,
+        'setLeftStripDrawable(I)V': () => undefined,
+        'setRightStripDrawable(Landroid/graphics/drawable/Drawable;)V': () => undefined,
+        'setRightStripDrawable(I)V': () => undefined,
+        'setStripEnabled(Z)V': (self, [enabled]) => {
+          if (self.view) {
+            self.view.leftStripEnabled = !!enabled;
+            self.view.rightStripEnabled = !!enabled;
+          }
+        },
+        'isStripEnabled()Z': (self) => (self.view?.leftStripEnabled ? 1 : 0),
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef(TABHOST_DESC, {
+      super: 'Landroid/widget/FrameLayout;',
+      ctor: viewPeerConstructor(TABHOST_DESC, 'Landroid/widget/FrameLayout;'),
+      methods: {
+        'setup()V': (self) => { tabHostViewOf(self)?.setup?.(null); },
+        'setup(Landroid/app/LocalActivityManager;)V': (self, [manager]) => { tabHostViewOf(self)?.setup?.(manager ?? null); },
+        'newTabSpec(Ljava/lang/String;)Landroid/widget/TabHost$TabSpec;': (self, [tag], vm) => {
+          const object = vm.allocateRawObject(TABSPEC_DESC);
+          const peer = vm.registry.getPeer(object, TABSPEC_DESC);
+          if (peer) {
+            peer.hostView = tabHostViewOf(self);
+            peer.tag = textOf(tag) ?? '';
+          }
+          return object;
+        },
+        'addTab(Landroid/widget/TabHost$TabSpec;)V': (self, [spec], vm) => {
+          const peer = spec?.$peer || (spec ? vm.registry.getPeer(spec, TABSPEC_DESC) : null);
+          if (!peer) vm.throwException('Ljava/lang/NullPointerException;', 'addTab 的 TabSpec 为空');
+          tabHostViewOf(self)?.addTab?.(peer, spec);
+        },
+        'setCurrentTab(I)V': (self, [index]) => { tabHostViewOf(self)?.setCurrentTab?.(index | 0); },
+        'setCurrentTabByTag(Ljava/lang/String;)V': (self, [tag]) => {
+          const view = tabHostViewOf(self);
+          if (!view) return;
+          const found = view.getTabIndexByTag(textOf(tag));
+          if (found >= 0) view.setCurrentTab(found);
+        },
+        'setOnTabChangedListener(Landroid/widget/TabHost$OnTabChangeListener;)V': (self, [listener]) => {
+          const view = tabHostViewOf(self);
+          if (view) view.tabChangeListener = listener ?? null;
+        },
+        'getCurrentTab()I': (self) => tabHostViewOf(self)?.currentTab ?? -1,
+        'getCurrentTabTag()Ljava/lang/String;': (self) => tabHostViewOf(self)?.currentTabTag ?? null,
+        'getCurrentTabView()Landroid/view/View;': (self) => tabHostViewOf(self)?.getCurrentTabView?.() ?? null,
+        'getTabView(I)Landroid/view/View;': (self, [index]) => tabHostViewOf(self)?.getTabView?.(index | 0) ?? null,
+        'getTabWidget()Landroid/widget/TabWidget;': (self) => tabHostViewOf(self)?.getTabWidget?.() ?? null,
+        'getTabContentView()Landroid/widget/FrameLayout;': (self) => tabHostViewOf(self)?.getTabContentView?.() ?? null,
+        'clearAllTabs()V': (self) => { tabHostViewOf(self)?.clearAllTabs?.(); },
+        'addTabWidget(Landroid/widget/TabWidget;)V': (self, [widget], vm) => {
+          const view = tabHostViewOf(self);
+          const widgetView = toHostView(widget);
+          if (!view || !widgetView) return;
+          view.addView(widgetView, { width: -1, height: -2 });
+          view.tabWidgetView = widgetView;
+          if (view.contentFrame) {
+            view.removeView(widgetView);
+            view.addView(widgetView, { width: -1, height: -2 });
+          }
+        },
+        'addTabContent(Landroid/view/View;)V': (self, [content]) => {
+          const view = tabHostViewOf(self);
+          const contentView = toHostView(content);
+          if (!view || !contentView) return;
+          view.contentFrame = contentView;
+          view.addView(contentView, { width: -1, height: -1 });
+        },
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef(LOCALMANAGER_DESC, {
+      super: 'Ljava/lang/Object;',
+      ctor: LocalActivityManagerPeer,
+      methods: {
+        '<init>(Landroid/app/Activity;Z)V': (self, [parent, single]) => {
+          self.parent = parent ?? null;
+          self.singleMode = !!single;
+          self.records = new Map();
+          self.currentTag = null;
+        },
+        'startActivity(Ljava/lang/String;Landroid/content/Intent;)Landroid/view/Window;': (self, [tag, intent], vm) => {
+          const tagText = textOf(tag) ?? '';
+          let rec = self.records.get(tagText);
+          if (!rec) {
+            const intentPeer = intent?.$peer || intent || null;
+            const className = intentPeer?.className || null;
+            if (!className) {
+              vm.log?.('warn', 'LocalActivityManager', `startActivity 缺少目标 Activity: ${tagText}`);
+              return null;
+            }
+            const descriptor = `L${String(className).replace(/\./g, '/')};`;
+            const declared = vm.registry.findDexClass?.(descriptor);
+            if (!declared && !vm.registry.nativeDefs?.has?.(descriptor)) {
+              vm.log?.('warn', 'LocalActivityManager', `无法找到 Activity: ${className}`);
+              return null;
+            }
+            let activityObject = null;
+            try {
+              activityObject = vm.instantiate(descriptor, []);
+            } catch (error) {
+              vm.log?.('warn', 'LocalActivityManager', `实例化 Activity 失败 ${className}: ${error?.message ?? error}`);
+              return null;
+            }
+            const peer = vm.registry.getPeer(activityObject, descriptor);
+            if (peer) {
+              // 子 Activity 不接管全局屏幕，它的 DecorView 会嵌入 TabHost 的内容容器。
+              peer.screen = null;
+              try { peer.ensureWindow?.(); } catch (error) {
+                vm.log?.('warn', 'LocalActivityManager', `创建 Activity 窗口失败 ${className}: ${error?.message ?? error}`);
+              }
+              if (peer.decorView) {
+                peer.decorView.showStatusBar = false;
+                peer.decorView.showNavigationBar = false;
+              }
+              if (intent) {
+                peer.intent = intent;
+                activityObject.$fields?.set?.('Landroid/app/Activity;->mIntent:Landroid/content/Intent;', intent);
+              }
+              if (peer.window?.$javaObject) peer.window.$javaObject.$peer.vm = vm;
+            }
+            rec = {
+              tag: tagText,
+              descriptor,
+              activityObject,
+              peer,
+              intent: intent ?? null,
+              resumed: false,
+              started: false,
+            };
+            self.records.set(tagText, rec);
+            runActivityLifecycle(vm, rec, 'onCreate', '(Landroid/os/Bundle;)V', [null]);
+            rec.started = true;
+            runActivityLifecycle(vm, rec, 'onStart', '()V', []);
+          } else if (intent && rec.intent !== intent) {
+            rec.intent = intent;
+          }
+          const previous = self.currentTag ? self.records.get(self.currentTag) : null;
+          if (previous && previous !== rec && previous.resumed) {
+            runActivityLifecycle(vm, previous, 'onPause', '()V', []);
+            previous.resumed = false;
+          }
+          self.currentTag = tagText;
+          if (!rec.resumed) {
+            runActivityLifecycle(vm, rec, 'onResume', '()V', []);
+            runActivityLifecycle(vm, rec, 'onPostResume', '()V', []);
+            rec.resumed = true;
+          }
+          return rec.peer?.window?.$javaObject ?? null;
+        },
+        'destroyActivity(Ljava/lang/String;Z)Landroid/view/Window;': (self, [tag, finish], vm) => {
+          const tagText = textOf(tag) ?? '';
+          const rec = self.records.get(tagText);
+          if (!rec) return null;
+          const windowObject = rec.peer?.window?.$javaObject ?? null;
+          if (rec.resumed) {
+            runActivityLifecycle(vm, rec, 'onPause', '()V', []);
+            rec.resumed = false;
+          }
+          if (finish) {
+            runActivityLifecycle(vm, rec, 'onStop', '()V', []);
+            runActivityLifecycle(vm, rec, 'onDestroy', '()V', []);
+          }
+          if (rec.peer) {
+            rec.peer.finished = !!finish;
+            rec.peer.$resumed = false;
+          }
+          self.records.delete(tagText);
+          if (self.currentTag === tagText) self.currentTag = null;
+          return windowObject;
+        },
+        'removeAllActivities()V': (self, _args, vm) => {
+          for (const tag of Array.from(self.records.keys())) {
+            const rec = self.records.get(tag);
+            if (rec?.resumed) runActivityLifecycle(vm, rec, 'onPause', '()V', []);
+            if (rec?.peer) {
+              runActivityLifecycle(vm, rec, 'onStop', '()V', []);
+              runActivityLifecycle(vm, rec, 'onDestroy', '()V', []);
+              rec.peer.finished = true;
+            }
+          }
+          self.records.clear();
+          self.currentTag = null;
+        },
+        'getActivity(Ljava/lang/String;)Landroid/app/Activity;': (self, [tag]) => {
+          const rec = self.records.get(textOf(tag) ?? '');
+          return rec?.activityObject ?? null;
+        },
+        'getCurrentActivity()Landroid/app/Activity;': (self) => (
+          self.currentTag ? self.records.get(self.currentTag)?.activityObject ?? null : null
+        ),
+        'getCurrentId()Ljava/lang/String;': (self) => self.currentTag,
+        'saveInstanceState()Landroid/os/Bundle;': (_self, _args, vm) => vm.allocateRawObject('Landroid/os/Bundle;'),
+        'dispatchCreate(Landroid/os/Bundle;)V': () => undefined,
+        'dispatchResume()V': (self, _args, vm) => {
+          const rec = self.currentTag ? self.records.get(self.currentTag) : null;
+          if (rec && !rec.resumed) {
+            runActivityLifecycle(vm, rec, 'onResume', '()V', []);
+            rec.resumed = true;
+          }
+        },
+        'dispatchPause(Z)V': (self, _args, vm) => {
+          for (const rec of self.records.values()) {
+            if (rec.resumed) {
+              runActivityLifecycle(vm, rec, 'onPause', '()V', []);
+              rec.resumed = false;
+            }
+          }
+        },
+        'dispatchStop()V': (self, _args, vm) => {
+          for (const rec of self.records.values()) {
+            if (rec.started) {
+              runActivityLifecycle(vm, rec, 'onStop', '()V', []);
+              rec.started = false;
+            }
+          }
+        },
+        'dispatchDestroy(Z)V': (self, [finish], vm) => {
+          const tags = Array.from(self.records.keys());
+          for (const tag of tags) {
+            const rec = self.records.get(tag);
+            if (finish) runActivityLifecycle(vm, rec, 'onDestroy', '()V', []);
+            self.records.delete(tag);
+          }
+          self.currentTag = null;
+        },
+        'dispatchStart()V': (self, _args, vm) => {
+          for (const rec of self.records.values()) {
+            if (!rec.started) {
+              runActivityLifecycle(vm, rec, 'onStart', '()V', []);
+              rec.started = true;
+            }
+          }
+        },
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef(TABACTIVITY_DESC, {
+      super: 'Landroid/app/Activity;',
+      ctor: tabActivityPeerClass(),
+      methods: {
+        '<init>()V': () => undefined,
+        'onCreate(Landroid/os/Bundle;)V': (self, _args, vm) => {
+          ensureLocalActivityManagerObject(self, vm);
+        },
+        'setContentView(I)V': (self, [resId], vm) => {
+          const view = makeTabHostView(vm, self.object, resId);
+          self.setContentView(view);
+          attachTabHost(self, vm);
+        },
+        'setContentView(Landroid/view/View;)V': (self, [view], vm) => {
+          self.setContentView(unwrapView(view) || view);
+          attachTabHost(self, vm);
+        },
+        'setContentView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V': (self, [view], vm) => {
+          self.setContentView(unwrapView(view) || view);
+          attachTabHost(self, vm);
+        },
+        'onContentChanged()V': (self, _args, vm) => {
+          if (self.contentView) attachTabHost(self, vm);
+        },
+        'getTabHost()Landroid/widget/TabHost;': (self, _args, vm) => {
+          let hostView = self.tabHostView;
+          if (!hostView) hostView = findHostViewByDescriptor(self.contentView, TABHOST_DESC);
+          if (!hostView) hostView = attachTabHost(self, vm);
+          if (hostView && !hostView.setupDone) {
+            hostView.setup(ensureLocalActivityManagerObject(self, vm));
+          }
+          return ensureTabHostObject(self, vm, hostView);
+        },
+        'getLocalActivityManager()Landroid/app/LocalActivityManager;': (self, _args, vm) =>
+          ensureLocalActivityManagerObject(self, vm),
+        'getCurrentActivity()Landroid/app/Activity;': (self, _args, vm) => {
+          const manager = ensureLocalActivityManagerObject(self, vm);
+          return manager ? vm.invokeByName('getCurrentActivity', '()Landroid/app/Activity;', manager, []) : null;
+        },
+        'getCurrentId()Ljava/lang/String;': (self, _args, vm) => {
+          const manager = ensureLocalActivityManagerObject(self, vm);
+          return manager ? vm.invokeByName('getCurrentId', '()Ljava/lang/String;', manager, []) : null;
+        },
+        'onStart()V': () => undefined,
+        'onStop()V': () => undefined,
+        'onResume()V': () => undefined,
+        'onPause()V': () => undefined,
+        'onDestroy()V': (self, _args, vm) => {
+          const manager = ensureLocalActivityManagerObject(self, vm);
+          if (manager) {
+            try { vm.invokeByName('dispatchDestroy', '(Z)V', manager, [true]); } catch (_error) { /* 忽略清理失败 */ }
+          }
+        },
+        'onSaveInstanceState(Landroid/os/Bundle;)V': (self, [state], vm) => {
+          if (!state) return;
+          const view = self.tabHostView;
+          const tag = view?.currentTabTag ?? null;
+          if (tag !== null && tag !== undefined) {
+            try { vm.invokeByName('putString', '(Ljava/lang/String;Ljava/lang/String;)V', state, ['tab', tag]); } catch (_error) { /* 忽略 */ }
+          }
+        },
+        'onRestoreInstanceState(Landroid/os/Bundle;)V': (self, [state], vm) => {
+          if (!state) return;
+          let tag = null;
+          try { tag = vm.invokeByName('getString', '(Ljava/lang/String;)Ljava/lang/String;', state, ['tab']); } catch (_error) { tag = null; }
+          if (tag === null || tag === undefined) return;
+          const view = self.tabHostView || findHostViewByDescriptor(self.contentView, TABHOST_DESC);
+          if (view) {
+            const index = view.getTabIndexByTag(textOf(tag));
+            if (index >= 0) view.setCurrentTab(index);
+          }
+        },
+        'getTabHostView()Landroid/widget/TabHost;': (self, _args, vm) => ensureTabHostObject(self, vm, self.tabHostView),
+      },
+    })
+  );
+
+  /* ---- java.security.MessageDigest ---- */
+  function md5Bytes(bytes) {
+    const data = Array.from(bytes || []);
+    const bitLength = data.length * 8;
+    data.push(0x80);
+    while (data.length % 64 !== 56) data.push(0);
+    const hi = Math.floor(bitLength / 0x100000000) >>> 0;
+    const lo = bitLength >>> 0;
+    data.push(lo & 0xff, (lo >>> 8) & 0xff, (lo >>> 16) & 0xff, (lo >>> 24) & 0xff);
+    data.push(hi & 0xff, (hi >>> 8) & 0xff, (hi >>> 16) & 0xff, (hi >>> 24) & 0xff);
+    const S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+      5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+      4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+      6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
+    const K = new Array(64);
+    for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+    let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    for (let chunk = 0; chunk < data.length; chunk += 64) {
+      const M = new Array(16);
+      for (let i = 0; i < 16; i++) {
+        M[i] = (data[chunk + i * 4] | (data[chunk + i * 4 + 1] << 8) | (data[chunk + i * 4 + 2] << 16) | (data[chunk + i * 4 + 3] << 24)) >>> 0;
+      }
+      let A = a0, B = b0, C = c0, D = d0;
+      for (let i = 0; i < 64; i++) {
+        let F, g;
+        if (i < 16) { F = (B & C) | (~B & D); g = i; }
+        else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+        else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+        else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+        F = (F + A + K[i] + M[g]) >>> 0;
+        A = D; D = C; C = B;
+        B = (B + (((F << S[i]) | (F >>> (32 - S[i]))) >>> 0)) >>> 0;
+      }
+      a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+    }
+    const out = [];
+    for (const word of [a0, b0, c0, d0]) {
+      out.push(word & 0xff, (word >>> 8) & 0xff, (word >>> 16) & 0xff, (word >>> 24) & 0xff);
+    }
+    return out;
+  }
+  const SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  function sha256Bytes(bytes) {
+    const data = Array.from(bytes || []);
+    const bitLength = data.length * 8;
+    data.push(0x80);
+    while (data.length % 64 !== 56) data.push(0);
+    const hi = Math.floor(bitLength / 0x100000000) >>> 0;
+    const lo = bitLength >>> 0;
+    data.push((hi >>> 24) & 0xff, (hi >>> 16) & 0xff, (hi >>> 8) & 0xff, hi & 0xff);
+    data.push((lo >>> 24) & 0xff, (lo >>> 16) & 0xff, (lo >>> 8) & 0xff, lo & 0xff);
+    const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    for (let chunk = 0; chunk < data.length; chunk += 64) {
+      const w = new Array(64);
+      for (let i = 0; i < 16; i++) w[i] = ((data[chunk + i * 4] << 24) | (data[chunk + i * 4 + 1] << 16) | (data[chunk + i * 4 + 2] << 8) | data[chunk + i * 4 + 3]) >>> 0;
+      for (let i = 16; i < 64; i++) {
+        const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+        const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      let [a, b, c, d, e, f, g, h] = H;
+      for (let i = 0; i < 64; i++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const ch = (e & f) ^ (~e & g);
+        const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const temp2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + temp1) >>> 0;
+        d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+      }
+      H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+      H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+    }
+    const out = [];
+    for (const word of H) out.push((word >>> 24) & 0xff, (word >>> 16) & 0xff, (word >>> 8) & 0xff, word & 0xff);
+    return out;
+  }
+  function digestBytes(algorithm, input) {
+    const name = String(algorithm || '').toUpperCase().replace(/[-_\s]/g, '');
+    if (name === 'MD5') return md5Bytes(input);
+    if (name === 'SHA1') return sha1(Array.from(input || []));
+    if (name === 'SHA256') return sha256Bytes(input);
+    if (name === 'SHA224') return sha256Bytes(input).slice(0, 28);
+    return md5Bytes(input);
+  }
+  defs.push(
+    nativeDef('Ljava/security/MessageDigest;', {
+      super: 'Ljava/lang/Object;',
+      ctor: class MessageDigestPeer {
+        constructor(vm, object) {
+          this.vm = vm;
+          this.object = object;
+          this.algorithm = 'MD5';
+          this.buffer = [];
+        }
+      },
+      methods: {
+        'update([B)V': (self, [input]) => {
+          self.buffer.push(...Array.from(bytesOfValue(input)));
+        },
+        'update([BII)V': (self, [input, offset, length]) => {
+          const data = Array.from(bytesOfValue(input));
+          const start = Number(offset) | 0;
+          const len = Number(length) | 0;
+          self.buffer.push(...data.slice(start, start + len));
+        },
+        'update(B)V': (self, [value]) => { self.buffer.push(Number(value) & 0xff); },
+        'update(Ljava/nio/ByteBuffer;)V': (self, [buffer]) => {
+          const data = buffer?.$peer?.values || buffer?.$data || [];
+          self.buffer.push(...Array.from(data));
+        },
+        'digest()[B': (self, _args, vm) => javaBytes(vm, digestBytes(self.algorithm, self.buffer)),
+        'digest([B)[B': (self, [input], vm) => {
+          self.buffer.push(...Array.from(bytesOfValue(input)));
+          return javaBytes(vm, digestBytes(self.algorithm, self.buffer));
+        },
+        'digest([BII)I': (self, [out, offset, length], vm) => {
+          const result = digestBytes(self.algorithm, self.buffer);
+          const target = out?.$data || out;
+          const start = Number(offset) | 0;
+          const count = Math.min(result.length, Number(length) | 0 || result.length);
+          for (let i = 0; i < count && target && start + i < target.length; i++) target[start + i] = result[i];
+          return count;
+        },
+        'reset()V': (self) => { self.buffer = []; },
+        'getAlgorithm()Ljava/lang/String;': (self) => self.algorithm || 'MD5',
+        'getDigestLength()I': (self, _args, vm) => {
+          const name = String(self.algorithm || '').toUpperCase().replace(/[-_\s]/g, '');
+          return name === 'SHA1' ? 20 : name === 'SHA256' ? 32 : 16;
+        },
+        'clone()Ljava/lang/Object;': (self, _args, vm) => {
+          const copy = vm.allocateRawObject('Ljava/security/MessageDigest;');
+          copy.$peer = { vm, object: copy, algorithm: self.algorithm, buffer: [...(self.buffer || [])] };
+          return copy;
+        },
+      },
+      staticMethods: {
+        'getInstance(Ljava/lang/String;)Ljava/security/MessageDigest;': (_self, [algorithm], vm) => {
+          const object = vm.allocateRawObject('Ljava/security/MessageDigest;');
+          object.$peer = { vm, object, algorithm: jsString(algorithm), buffer: [] };
+          return object;
+        },
+        'getInstance(Ljava/lang/String;Ljava/lang/String;)Ljava/security/MessageDigest;': (_self, [algorithm], vm) => {
+          const object = vm.allocateRawObject('Ljava/security/MessageDigest;');
+          object.$peer = { vm, object, algorithm: jsString(algorithm), buffer: [] };
+          return object;
+        },
+        'getInstance(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/MessageDigest;': (_self, [algorithm], vm) => {
+          const object = vm.allocateRawObject('Ljava/security/MessageDigest;');
+          object.$peer = { vm, object, algorithm: jsString(algorithm), buffer: [] };
+          return object;
+        },
+        'isEqual([B[B)Z': (_self, [a, b]) => {
+          const left = bytesOfValue(a);
+          const right = bytesOfValue(b);
+          if (left.length !== right.length) return 0;
+          for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return 0;
+          return 1;
+        },
+      },
+    })
+  );
+
+  /* ---- org.json.JSONStringer ---- */
+  function jsonStringerPlain(value) {
+    if (value === null || value === undefined) return null;
+    if (typeof value === 'bigint') return Number(value);
+    if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') return value;
+    if (typeof value === 'object') {
+      const peer = value.$peer ?? value;
+      if (peer && Array.isArray(peer.items)) return peer.items.map(jsonStringerPlain);
+      if (peer && peer.map && typeof peer.map === 'object') {
+        const out = {};
+        for (const [k, v] of Object.entries(peer.map)) out[k] = jsonStringerPlain(v);
+        return out;
+      }
+      if (Object.prototype.hasOwnProperty.call(peer, 'value')) return peer.value;
+      const text = jsString(value);
+      return text;
+    }
+    return String(value);
+  }
+  function jsonStringerSerialize(node) {
+    if (!node) return null;
+    if (node.kind === 'object') {
+      const out = {};
+      for (const [key, value] of node.entries) out[key] = jsonStringerSerialize(value);
+      return out;
+    }
+    if (node.kind === 'array') return node.items.map(jsonStringerSerialize);
+    return node.value;
+  }
+  defs.push(
+    nativeDef('Lorg/json/JSONStringer;', {
+      super: 'Ljava/lang/Object;',
+      ctor: class JSONStringerPeer {
+        static $descriptor = 'Lorg/json/JSONStringer;';
+        constructor(vm, object) {
+          this.vm = vm;
+          this.object = object;
+          this.stack = [];
+          this.root = null;
+          this.pendingKey = null;
+        }
+      },
+      methods: {
+        '<init>()V': (self) => {
+          self.stack = [];
+          self.root = null;
+          self.pendingKey = null;
+        },
+        'object()Lorg/json/JSONStringer;': (self) => {
+          const node = { kind: 'object', entries: [] };
+          if (self.stack.length === 0) self.root = node;
+          else {
+            const parent = self.stack[self.stack.length - 1];
+            if (parent.kind === 'array') parent.items.push(node);
+            else { parent.entries.push([self.pendingKey ?? 'null', node]); self.pendingKey = null; }
+          }
+          self.stack.push(node);
+          return self.object ?? self;
+        },
+        'endObject()Lorg/json/JSONStringer;': (self) => {
+          if (self.stack.length > 0) self.stack.pop();
+          return self.object ?? self;
+        },
+        'array()Lorg/json/JSONStringer;': (self) => {
+          const node = { kind: 'array', items: [] };
+          if (self.stack.length === 0) self.root = node;
+          else {
+            const parent = self.stack[self.stack.length - 1];
+            if (parent.kind === 'array') parent.items.push(node);
+            else { parent.entries.push([self.pendingKey ?? 'null', node]); self.pendingKey = null; }
+          }
+          self.stack.push(node);
+          return self.object ?? self;
+        },
+        'endArray()Lorg/json/JSONStringer;': (self) => {
+          if (self.stack.length > 0) self.stack.pop();
+          return self.object ?? self;
+        },
+        'key(Ljava/lang/String;)Lorg/json/JSONStringer;': (self, [name]) => {
+          self.pendingKey = jsString(name);
+          return self.object ?? self;
+        },
+        'value(Ljava/lang/Object;)Lorg/json/JSONStringer;': (self, [value]) => {
+          const plain = jsonStringerPlain(value);
+          const parent = self.stack[self.stack.length - 1];
+          if (!parent) self.root = { kind: 'value', value: plain };
+          else if (parent.kind === 'array') parent.items.push({ kind: 'value', value: plain });
+          else {
+            parent.entries.push([self.pendingKey ?? 'null', { kind: 'value', value: plain }]);
+            self.pendingKey = null;
+          }
+          return self.object ?? self;
+        },
+        'value(J)Lorg/json/JSONStringer;': (self, [value], vm, ctx) => {
+          const plain = jsonStringerPlain(value);
+          const parent = self.stack[self.stack.length - 1];
+          if (!parent) self.root = { kind: 'value', value: plain };
+          else if (parent.kind === 'array') parent.items.push({ kind: 'value', value: plain });
+          else { parent.entries.push([self.pendingKey ?? 'null', { kind: 'value', value: plain }]); self.pendingKey = null; }
+          return self.object ?? self;
+        },
+        'value(Z)Lorg/json/JSONStringer;': (self, [value]) => {
+          const parent = self.stack[self.stack.length - 1];
+          const node = { kind: 'value', value: !!value };
+          if (!parent) self.root = node;
+          else if (parent.kind === 'array') parent.items.push(node);
+          else { parent.entries.push([self.pendingKey ?? 'null', node]); self.pendingKey = null; }
+          return self.object ?? self;
+        },
+        'toString()Ljava/lang/String;': (self) => {
+          try {
+            return JSON.stringify(jsonStringerSerialize(self.root));
+          } catch (_error) {
+            return 'null';
+          }
+        },
+        'toString(J)Ljava/lang/String;': () => { throw 0; },
+      },
+      staticMethods: {
+        'toString(J)Ljava/lang/String;': (_self, [value]) => String(Number(value)),
       },
     })
   );
@@ -38789,8 +40182,21 @@ function viewMethods() {
       return makeViewPropertyAnimator(vm, view);
     },
     'getAnimation()Landroid/view/animation/Animation;': (self) => self.view?.animation ?? null,
-    'startAnimation(Landroid/view/animation/Animation;)V': (self, [anim]) => {
+    'startAnimation(Landroid/view/animation/Animation;)V': (self, [anim], vm) => {
       if (self.view) self.view.animation = anim;
+      const peer = anim?.$peer ?? null;
+      if (peer && typeof peer === 'object') {
+        peer.view = self.view || null;
+        if (!peer.vm) peer.vm = vm || self.view?.$vm || null;
+      }
+      if (anim) {
+        const targetVm = vm || peer?.vm || self.view?.$vm || null;
+        try {
+          targetVm?.invokeByName?.('startNow', '()V', anim, []);
+        } catch (error) {
+          targetVm?.log?.('warn', 'Animation', `startAnimation 启动失败: ${error?.message ?? error}`);
+        }
+      }
     },
     'clearAnimation()V': (self) => {
       if (self.view) self.view.animation = null;

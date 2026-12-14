@@ -500,12 +500,21 @@ export function parseColorString(value) {
   return null;
 }
 
+function unwrapFormatValue(value) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'object') {
+    if (Object.prototype.hasOwnProperty.call(value, 'value')) return value.value;
+    if (value.$peer && typeof value.$peer === 'object' && Object.prototype.hasOwnProperty.call(value.$peer, 'value')) return value.$peer.value;
+  }
+  return value;
+}
+
 export function formatStringArgs(template, args) {
   let index = 0;
   return template.replace(/%(\d+\$)?([sdifxX%])/g, (match, positional, type) => {
     if (type === '%') return '%';
     const explicit = positional ? parseInt(positional, 10) - 1 : index++;
-    const value = args[explicit];
+    const value = unwrapFormatValue(args[explicit]);
     switch (type) {
       case 'd':
         return String(Math.trunc(Number(value) || 0));

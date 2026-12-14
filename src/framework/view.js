@@ -1652,8 +1652,12 @@ export class View {
 
   findViewById(id) {
     if (this.id === id) return this;
-    for (const child of this.children) {
-      const found = child.findViewById(id);
+    for (const child of this.children || []) {
+      const found = child?.findViewById?.(id);
+      if (found) return found;
+    }
+    if (this.child && this.child !== this) {
+      const found = typeof this.child.findViewById === 'function' ? this.child.findViewById(id) : null;
       if (found) return found;
     }
     return null;

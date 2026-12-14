@@ -1057,7 +1057,126 @@ const PLUGIN_LIST_METHODS = {
   },
 };
 
+
+/* ------------------------------------------------------------------ */
+/* UriMatcher                                                         */
+/* ------------------------------------------------------------------ */
+
+function splitUriPattern(path) {
+  const text = String(path ?? '');
+  return text.split('/').filter((segment) => segment.length > 0);
+}
+
+function splitUriPath(parts) {
+  const path = String(parts?.$path ?? '');
+  return path.split('/').filter((segment) => segment.length > 0).map((segment) => safeDecode(segment));
+}
+
+function matchUriSegments(pattern, actual, pIndex = 0, aIndex = 0) {
+  if (pIndex >= pattern.length) return aIndex >= actual.length;
+  const token = pattern[pIndex];
+  if (token === '#') {
+    // '#' 匹配剩余任意段（包括为空）。
+    return true;
+  }
+  if (aIndex >= actual.length) return false;
+  if (token === '*' || safeDecode(token) === actual[aIndex]) {
+    return matchUriSegments(pattern, actual, pIndex + 1, aIndex + 1);
+  }
+  return false;
+}
+
+function matchUriSpecificity(pattern) {
+  let score = 0;
+  for (const token of pattern) {
+    if (token === '#') score += 1;
+    else if (token === '*') score += 2;
+    else score += 4;
+  }
+  return score;
+}
+
+class UriMatcherPeer {
+  constructor(vm, object) {
+    this.vm = vm;
+    this.object = object;
+    this.noMatch = -1;
+    this.rules = [];
+  }
+}
+
+const URI_MATCHER_METHODS = {
+  '<init>(I)V': (self, [noMatch]) => {
+    self.noMatch = noMatch === undefined || noMatch === null ? -1 : (noMatch | 0);
+    self.rules = [];
+  },
+  'addURI(Ljava/lang/String;Ljava/lang/String;I)V': (self, [authority, path, code]) => {
+    self.rules = self.rules || [];
+    const auth = authority === null || authority === undefined ? null : jsString(authority);
+    const segments = splitUriPattern(path === null || path === undefined ? '' : jsString(path));
+    self.rules.push({
+      authority: auth,
+      segments,
+      code: code | 0,
+      specificity: matchUriSpecificity(segments),
+    });
+  },
+  'match(Landroid/net/Uri;)I': (self, [uri]) => {
+    const noMatch = self.noMatch === undefined ? -1 : self.noMatch;
+    if (uri === null || uri === undefined) return noMatch;
+    let parts = uri?.$peer;
+    if (!parts || !parts.$path && !parts.$authority) {
+      if (typeof uri === 'string') parts = parseUriParts(uri);
+      else {
+        const text = uiTextOrNull(uri);
+        if (text === null) return noMatch;
+        parts = parseUriParts(text);
+      }
+    }
+    const authority = parts.$authority === null || parts.$authority === undefined
+      ? null
+      : safeDecode(parts.$authority);
+    const rawPath = String(parts.$path ?? '');
+    const actual = rawPath.split('/').filter((segment) => segment.length > 0).map((segment) => safeDecode(segment));
+    let best = null;
+    let bestScore = -1;
+    for (const rule of self.rules || []) {
+      if (rule.authority !== authority) continue;
+      if (!matchUriSegments(rule.segments, actual)) continue;
+      const hasHash = rule.segments.includes('#');
+      // 含 '#' 时必须真正消费到路径末尾的任意剩余；精确/单段通配优先。
+      if (rule.specificity > bestScore) {
+        best = rule;
+        bestScore = rule.specificity;
+      }
+      if (!hasHash && rule.specificity === bestScore && best === rule) {
+        // 继续比较后续规则，但保留同等或更高优先级。
+      }
+    }
+    return best ? best.code : noMatch;
+  },
+};
+
+function uiTextOrNull(uri) {
+  try {
+    const peer = uri?.$peer;
+    if (peer && typeof peer.$value === 'string') return peer.$value;
+    if (uri && typeof uri.toString === 'function') {
+      const text = uri.toString();
+      if (typeof text === 'string') return text;
+    }
+  } catch (_error) {
+    return null;
+  }
+  return null;
+}
+
 export const WEBKIT_CLASSES = {
+  'Landroid/content/UriMatcher;': nativeDef('Landroid/content/UriMatcher;', {
+    super: 'Ljava/lang/Object;',
+    ctor: UriMatcherPeer,
+    methods: URI_MATCHER_METHODS,
+  }),
   'Landroid/net/Uri;': nativeDef(URI_DESCRIPTOR, {
     super: 'Ljava/lang/Object;',
     methods: URI_METHODS,

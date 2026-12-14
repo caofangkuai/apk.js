@@ -13,6 +13,7 @@ import {
 import { descriptorToName, nameToDescriptor } from '../dex/dexfile.js';
 import { parseBinaryXml } from '../res/axml.js';
 import { matchesStateSpec } from './drawables.js';
+import { ensureNativeRuntime } from '../native/runtime.js';
 
 export function nativeDef(descriptor, options = {}) {
   return new NativeClassDef(descriptor, options);
@@ -2035,29 +2036,42 @@ export const JAVA_CORE_CLASSES = {
         if (self.runnable) vm.runRunnable(self.runnable);
       },
       'start()V': (self, _args, vm) => {
+        const queue = vm.messageQueue;
+        const schedule = (fn, delay = 0) => {
+          if (queue && typeof queue.post === 'function') queue.post(fn, delay);
+          else setTimeout(fn, delay);
+        };
         const task = () => {
           try {
             // start() 意味着新线程，任务运行期间应表现为非主线程。
             runAsWorkerThread(vm, () => {
-              if (self.runnable) {
-                vm.runRunnable(self.runnable);
-                return;
-              }
-              const object = self.$object || self.object || null;
-              if (object && typeof vm.invokeByName === 'function') {
-                vm.invokeByName('run', '()V', object, []);
+              vm.workerYieldable = true;
+              try {
+                if (self.runnable) {
+                  vm.runRunnable(self.runnable);
+                  return;
+                }
+                const object = self.$object || self.object || null;
+                if (object && typeof vm.invokeByName === 'function') {
+                  vm.invokeByName('run', '()V', object, []);
+                }
+              } finally {
+                vm.workerYieldable = false;
               }
             });
           } catch (error) {
+            if (error && error.$apkjsThreadYield) {
+              // 单线程宿主里无法真正挂起 Java 栈：在 Thread.sleep 处退栈，延迟后重新进入 run()。
+              schedule(task, Math.max(1, Number(error.delay) || 1));
+              return;
+            }
             if (error && error.message === 'vm-thread-exit') return;
             // 独立 Java 线程的未捕获异常不会回卷调用 start() 的线程栈。
             vm.uncaughtThreadError = vm.uncaughtThreadError || error;
             vm.log?.('error', 'thread', `未捕获的线程异常: ${error?.message || error}`);
           }
         };
-        const queue = vm.messageQueue;
-        if (queue && typeof queue.post === 'function') queue.post(task, 0);
-        else setTimeout(task, 0);
+        schedule(task, 0);
       },
       'startAsync()V': (self, _args, vm) => {
         const object = self.$object || self.object || null;
@@ -5620,8 +5634,20 @@ JAVA_CORE_CLASSES['Ljava/lang/Runtime;'] = nativeDef('Ljava/lang/Runtime;', {
     'halt(I)V': () => undefined,
     'addShutdownHook(Ljava/lang/Thread;)V': () => undefined,
     'removeShutdownHook(Ljava/lang/Thread;)Z': () => false,
-    'loadLibrary(Ljava/lang/String;)V': () => undefined,
-    'load(Ljava/lang/String;)V': () => undefined,
+    'loadLibrary(Ljava/lang/String;)V': (_self, [name], vm) => {
+      const raw = jsString(name);
+      if (!ensureNativeRuntime(vm).loadLibrary(raw)) {
+        vm.throwException('Ljava/lang/UnsatisfiedLinkError;', `dlopen failed: library "${systemLibraryName(raw)}" not found`);
+      }
+    },
+    'load(Ljava/lang/String;)V': (_self, [path], vm) => {
+      const raw = jsString(path);
+      const base = raw.split('/').pop();
+      const runtime = ensureNativeRuntime(vm);
+      if (!(runtime.loadLibrary(raw) || runtime.loadLibrary(base) || runtime.loadLibrary(systemLibraryName(base)))) {
+        vm.throwException('Ljava/lang/UnsatisfiedLinkError;', `dlopen failed: library "${raw}" not found`);
+      }
+    },
   },
 });
 JAVA_CORE_CLASSES['Ljava/io/Writer;'] = nativeDef('Ljava/io/Writer;', {
@@ -8572,6 +8598,18 @@ function seedHardwareFs() {
     'Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32',
     '',
   ].join('\n'));
+  write('/proc/stat', [
+    'cpu  152340 2350 41230 9876540 12030 0 1520 0 0 0',
+    'cpu0 76200 1180 20650 4938250 6030 0 760 0 0 0',
+    'cpu1 76140 1170 20580 4938290 6000 0 760 0 0 0',
+    'intr 1234567 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0',
+    'ctxt 2345678',
+    'btime 1700000000',
+    'processes 34567',
+    'procs_running 2',
+    'procs_blocked 0',
+    '',
+  ].join('\n'));
   write('/proc/cmdline', 'console=ttyS0,115200n8 androidboot.hardware=' + identity.arch + ' androidboot.soc=' + identity.tag + '\n');
   write('/proc/meminfo', [
     'MemTotal:        7956184 kB',
@@ -11231,6 +11269,12 @@ let THREAD_ID_SEQUENCE = 0;
 function performThreadSleep(vm, milliseconds) {
   const duration = Number(milliseconds) || 0;
   if (duration <= 0) return undefined;
+  if (vm?.workerYieldable) {
+    const signal = new Error('thread-sleep');
+    signal.$apkjsThreadYield = true;
+    signal.delay = Math.min(duration, 60000);
+    throw signal;
+  }
   const canBlock = typeof SharedArrayBuffer !== 'undefined' && typeof Atomics !== 'undefined'
     && typeof window === 'undefined';
   if (canBlock) {
@@ -17818,10 +17862,18 @@ SYSTEM_STATIC.set('runFinalizersOnExit(Z)V', (_self, [enabled], vm) => {
   vm.__runFinalizersOnExit = !!enabled;
 });
 SYSTEM_STATIC.set('load(Ljava/lang/String;)V', (_self, [path], vm) => {
-  vm.throwException('Ljava/lang/UnsatisfiedLinkError;', `dlopen failed: library "${jsString(path)}" not found`);
+  const raw = jsString(path);
+  const runtime = ensureNativeRuntime(vm);
+  const base = raw.split('/').pop();
+  const ok = runtime.loadLibrary(raw) || runtime.loadLibrary(base) || runtime.loadLibrary(systemLibraryName(base));
+  if (!ok) vm.throwException('Ljava/lang/UnsatisfiedLinkError;', `dlopen failed: library "${raw}" not found`);
 });
 SYSTEM_STATIC.set('loadLibrary(Ljava/lang/String;)V', (_self, [name], vm) => {
-  vm.throwException('Ljava/lang/UnsatisfiedLinkError;', `dlopen failed: library "${systemLibraryName(jsString(name))}" not found`);
+  const raw = jsString(name);
+  const runtime = ensureNativeRuntime(vm);
+  if (!runtime.loadLibrary(raw)) {
+    vm.throwException('Ljava/lang/UnsatisfiedLinkError;', `dlopen failed: library "${systemLibraryName(raw)}" not found`);
+  }
 });
 SYSTEM_STATIC.set('mapLibraryName(Ljava/lang/String;)Ljava/lang/String;', (_self, [name]) =>
   systemLibraryName(jsString(name)));

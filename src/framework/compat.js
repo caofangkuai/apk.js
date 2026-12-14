@@ -187,9 +187,14 @@ const VIEW_METHODS = {
     const view = viewOf(self);
     return !!view && (view.windowToken != null || !!view.parent);
   },
-  'setAnimation(Landroid/view/animation/Animation;)V': (self, [animation]) => {
+  'setAnimation(Landroid/view/animation/Animation;)V': (self, [animation], vm) => {
     const view = viewOf(self);
     if (view) view.animation = animation ?? null;
+    const peer = animation?.$peer ?? null;
+    if (peer && typeof peer === 'object') {
+      peer.view = view || null;
+      if (!peer.vm) peer.vm = vm || view?.$vm || null;
+    }
   },
   'getAnimation()Landroid/view/animation/Animation;': (self) => viewOf(self)?.animation ?? null,
   'isHardwareAccelerated()Z': (self) => viewOf(self)?.hardwareAccelerated ?? true,

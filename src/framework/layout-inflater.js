@@ -77,6 +77,20 @@ const RESOLVED_CLASSES = {
   'android.webkit.WebView': WebView,
 };
 
+
+/** 宿主侧扩展视图类（如 TabHost/TabWidget）通过这里注册，避免与框架模块循环依赖。 */
+const EXTRA_VIEW_CLASSES = new Map();
+const EXTRA_VIEW_BASES = new Map();
+
+export function registerViewHostClass(fullName, descriptor, ctor) {
+  if (fullName) EXTRA_VIEW_CLASSES.set(fullName, ctor);
+  if (descriptor) EXTRA_VIEW_BASES.set(descriptor, ctor);
+}
+
+function resolveHostViewClass(name) {
+  return RESOLVED_CLASSES[name] || EXTRA_VIEW_CLASSES.get(name) || null;
+}
+
 function findNestedLayoutParamsClass(vm, parentDescriptor) {
   if (!vm.__layoutParamsClassCache) vm.__layoutParamsClassCache = new Map();
   if (vm.__layoutParamsClassCache.has(parentDescriptor)) return vm.__layoutParamsClassCache.get(parentDescriptor);
@@ -494,7 +508,7 @@ export class LayoutInflater {
       if (vm) stub.$vm = vm;
       return stub;
     }
-    const ctor = RESOLVED_CLASSES[fullName] || RESOLVED_CLASSES[tag] || VIEW_CLASSES[tag];
+    const ctor = resolveHostViewClass(fullName) || resolveHostViewClass(tag) || VIEW_CLASSES[tag];
     if (!ctor) {
       const base = this.baseFromDexSuperclass(fullName) || View;
       const fallback = new base(this.context);
@@ -584,6 +598,7 @@ export class LayoutInflater {
       if (!desc || visited.has(desc)) return null;
       visited.add(desc);
       if (nativeBaseBySuper[desc]) return nativeBaseBySuper[desc];
+      if (EXTRA_VIEW_BASES.has(desc)) return EXTRA_VIEW_BASES.get(desc);
       // dex 类查 dex 父类；框架类（如 TextClock）走宿主 nativeDef 的 superDescriptor。
       const superDesc = vm.registry.findDexClass?.(desc)?.superclass
         || vm.registry.resolve?.(desc)?.superDescriptor
@@ -1223,6 +1238,6 @@ export function createViewFromTag(context, tag) {
   if (fullName === 'android.widget.ViewStub' || fullName === 'android.view.ViewStub') {
     return new ViewStub(context);
   }
-  const ctor = RESOLVED_CLASSES[fullName] || VIEW_CLASSES[tag];
+  const ctor = resolveHostViewClass(fullName) || resolveHostViewClass(tag) || VIEW_CLASSES[tag];
   return ctor ? new ctor(context) : new View(context);
 }

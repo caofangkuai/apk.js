@@ -17,6 +17,7 @@ import {
   toLong,
 } from './values.js';
 import { DBG, debugFlag } from './debug.js';
+import { ensureNativeRuntime } from '../native/runtime.js';
 
 export class VMRuntimeError extends Error {
   constructor(javaException, message) {
@@ -782,11 +783,29 @@ export class JavaVM {
   }
 
   /** 真正执行一个已解析的方法（dex 解释执行或 native 宿主实现）。 */
+  getNativeRuntime() {
+    return ensureNativeRuntime(this);
+  }
+
   _dispatchResolution(resolution, receiver, args, ref, mode) {
     let result;
     if (resolution.kind === 'dex') {
-      if (mode === 'static') this.ensureClassInitialized(this.registry.resolve(resolution.method.classDesc));
-      result = this.executeMethod(resolution.method, mode === 'static' ? null : receiver, args);
+      const dexMethod = resolution.method;
+      if ((dexMethod.accessFlags & 0x0100) !== 0 && !dexMethod.code) {
+        if (mode === 'static') this.ensureClassInitialized(this.registry.resolve(dexMethod.classDesc));
+        try {
+          result = this.getNativeRuntime().invokeNativeMethod(dexMethod, receiver, args, mode);
+        } catch (error) {
+          if (error instanceof VMRuntimeError) throw error;
+          if (error && error.nativeAbort) {
+            throw new VMRuntimeError(null, `原生方法中止: ${dexMethod.name} (${error.message})`);
+          }
+          this.throwException('Ljava/lang/UnsatisfiedLinkError;', `原生方法执行失败 ${descriptorToName(dexMethod.classDesc)}.${dexMethod.name}: ${error.message}`);
+        }
+      } else {
+        if (mode === 'static') this.ensureClassInitialized(this.registry.resolve(dexMethod.classDesc));
+        result = this.executeMethod(dexMethod, mode === 'static' ? null : receiver, args);
+      }
     } else {
       result = this.invokeNative(resolution, receiver, args, ref, mode);
     }
@@ -857,7 +876,7 @@ export class JavaVM {
       return normalizeNativeResult(result, ref?.proto?.returnType);
     } catch (error) {
       if (error instanceof VMRuntimeError) throw error;
-      if (error && error.message === 'vm-thread-exit') throw error;
+      if (error && (error.message === 'vm-thread-exit' || error.$apkjsThreadYield)) throw error;
       this.throwException('Ljava/lang/RuntimeException;', `${ref.name}: ${error.message}`);
     } finally {
       if (swapTheme) this.themeAttributes = previousTheme;
@@ -959,6 +978,9 @@ export class JavaVM {
     if (typeof target === 'function') return target(...args);
     if (isJavaObject(target)) {
       const descriptor = target.$dexClass?.descriptor || target.$nativeClass || 'Ljava/lang/Object;';
+      if (typeof process !== 'undefined' && process.env?.APKJS_DBG_IFACE && descriptor.startsWith('Lcom/qihoo360')) {
+        console.error('[IFACE]', descriptor, name, proto);
+      }
       const ref = {
         classDesc: descriptor,
         name,

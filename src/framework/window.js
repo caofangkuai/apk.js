@@ -347,10 +347,14 @@ export class DecorView extends ViewGroup {
     const height = this.getHeight();
     const ctx = canvas.context;
     ctx.save();
-    ctx.fillStyle = cssColor(this.statusBarColor);
-    ctx.fillRect(0, 0, width, this.statusBarHeight);
-    ctx.fillStyle = cssColor(this.navigationBarColor);
-    ctx.fillRect(0, height - this.navigationBarHeight, width, this.navigationBarHeight);
+    if (this.showStatusBar !== false) {
+      ctx.fillStyle = cssColor(this.statusBarColor);
+      ctx.fillRect(0, 0, width, this.statusBarHeight);
+    }
+    if (this.showNavigationBar !== false) {
+      ctx.fillStyle = cssColor(this.navigationBarColor);
+      ctx.fillRect(0, height - this.navigationBarHeight, width, this.navigationBarHeight);
+    }
     ctx.restore();
     if (this.contentView) {
       canvas.save();
