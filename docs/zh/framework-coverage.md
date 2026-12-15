@@ -2,9 +2,9 @@
 
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
-- 源文件：22
-- 注册的 native 类：571
-- 方法/构造函数键（静态统计）：14571
+- 源文件：23
+- 注册的 native 类：585
+- 方法/构造函数键（静态统计）：14735
 
 ## Native 类清单
 
@@ -75,8 +75,10 @@
 | `Landroid/content/res/TypedArray;` | registry.js |
 | `Landroid/content/SharedPreferences;` | java-core.js |
 | `Landroid/content/SharedPreferences$Editor;` | java-core.js |
+| `Landroid/content/UriMatcher;` | webkit.js |
 | `Landroid/database/ContentObserver;` | registry.js |
 | `Landroid/database/Cursor;` | java-core.js |
+| `Landroid/database/DataSetObservable;` | registry.js |
 | `Landroid/database/Observable;` | registry.js |
 | `Landroid/database/sqlite/SQLiteClosable;` | java-core.js |
 | `Landroid/database/sqlite/SQLiteCursor;` | java-core.js |
@@ -86,10 +88,15 @@
 | `Landroid/database/sqlite/SQLiteQuery;` | java-core.js |
 | `Landroid/database/sqlite/SQLiteStatement;` | java-core.js |
 | `Landroid/graphics/Bitmap;` | registry.js |
+| `Landroid/graphics/BitmapFactory;` | registry.js |
 | `Landroid/graphics/Canvas;` | registry.js |
 | `Landroid/graphics/Color;` | registry.js |
 | `Landroid/graphics/ColorFilter;` | registry.js |
 | `Landroid/graphics/ColorMatrixColorFilter;` | registry.js |
+| `Landroid/graphics/ComposePathEffect;` | registry.js |
+| `Landroid/graphics/CornerPathEffect;` | registry.js |
+| `Landroid/graphics/DashPathEffect;` | registry.js |
+| `Landroid/graphics/DiscretePathEffect;` | registry.js |
 | `Landroid/graphics/drawable/AnimatedVectorDrawable;` | drawables.js |
 | `Landroid/graphics/drawable/BitmapDrawable;` | drawables.js |
 | `Landroid/graphics/drawable/ColorDrawable;` | java-core.js |
@@ -116,6 +123,7 @@
 | `Landroid/graphics/Paint$Join;` | registry.js |
 | `Landroid/graphics/Paint$Style;` | registry.js |
 | `Landroid/graphics/Path;` | registry.js |
+| `Landroid/graphics/PathEffect;` | registry.js |
 | `Landroid/graphics/PathMeasure;` | registry.js |
 | `Landroid/graphics/Point;` | registry.js |
 | `Landroid/graphics/PointF;` | registry.js |
@@ -127,6 +135,7 @@
 | `Landroid/graphics/RectF;` | registry.js |
 | `Landroid/graphics/Shader;` | drawables.js |
 | `Landroid/graphics/Shader$TileMode;` | drawables.js |
+| `Landroid/graphics/SumPathEffect;` | registry.js |
 | `Landroid/graphics/SweepGradient;` | drawables.js |
 | `Landroid/graphics/Typeface;` | registry.js |
 | `Landroid/hardware/Camera;` | registry.js |
@@ -158,6 +167,7 @@
 | `Landroid/opengl/GLES30;` | opengl.js |
 | `Landroid/opengl/GLSurfaceView;` | opengl.js |
 | `Landroid/opengl/GLSurfaceView$Renderer;` | opengl.js |
+| `Landroid/opengl/GLU;` | opengl.js |
 | `Landroid/opengl/GLUtils;` | opengl.js |
 | `Landroid/opengl/Matrix;` | opengl.js |
 | `Landroid/os/AsyncTask;` | registry.js |
@@ -174,6 +184,8 @@
 | `Landroid/os/Looper;` | registry.js |
 | `Landroid/os/Message;` | registry.js |
 | `Landroid/os/MessageQueue;` | registry.js |
+| `Landroid/os/PowerManager;` | registry.js |
+| `Landroid/os/PowerManager$WakeLock;` | registry.js |
 | `Landroid/os/Process;` | registry.js |
 | `Landroid/os/Process$ProcessStartResult;` | registry.js |
 | `Landroid/os/StatFs;` | java-core.js |
@@ -473,6 +485,7 @@
 | `Ljava/nio/charset/Charset;` | java-core.js |
 | `Ljava/nio/charset/StandardCharsets;` | java-core.js |
 | `Ljava/security/KeyFactory;` | registry.js |
+| `Ljava/security/MessageDigest;` | registry.js |
 | `Ljava/security/ProtectionDomain;` | java-core.js |
 | `Ljava/security/PublicKey;` | registry.js |
 | `Ljava/security/spec/X509EncodedKeySpec;` | registry.js |
@@ -578,6 +591,7 @@
 | `Ljavax/net/ssl/SSLException;` | java-core.js |
 | `Lorg/json/JSONArray;` | registry.js |
 | `Lorg/json/JSONObject;` | registry.js |
+| `Lorg/json/JSONStringer;` | registry.js |
 | `Lorg/xmlpull/v1/XmlPullParser;` | registry.js |
 | `Lorg/xmlpull/v1/XmlPullParserException;` | java-core.js |
 | `Lsun/misc/Unsafe;` | java-core.js |

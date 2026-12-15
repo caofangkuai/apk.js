@@ -1072,6 +1072,18 @@ function contentResolverInputStream(vm, uri) {
   return object;
 }
 
+/**
+ * ContentResolver.insert：真实实现返回「新建行」的 URI（基础 URI 追加自增行号），
+ * 调用方普遍用 getLastPathSegment() 取回行号。直接回传原 URI 会让这些调用拿到非数字段。
+ */
+function insertedRowUri(self, uri, vm) {
+  const base = String(uri?.$peer?.$value ?? uri ?? '');
+  if (!base) return uri ?? null;
+  self.insertedRowId = (self.insertedRowId || 0) + 1;
+  const separator = base.endsWith('/') ? '' : '/';
+  return uriObject(vm, `${base}${separator}${self.insertedRowId}`);
+}
+
 const SHELL_LS_LINE = (name) => `lrwxrwxrwx 1 root root 16 2026-01-01 00:00 ${name} -> /dev/block/mmcblk0p1`;
 
 function runShellCommand(command) {
@@ -5144,7 +5156,7 @@ function startActivityAsUserFrom(self, intent, requestCode, options, user, resul
   const activityObject = self.object || self;
   const code = requestCode | 0;
   if (handleBrowserIntent(vm, activityObject, intent, code)) return null;
-  const started = vm.startActivity(intent, self);
+  const started = vm.startActivity(intent, self, code, resultWho);
   const peer = started ? vm.registry.getPeer(started, vm.activityDescriptor) : null;
   if (peer) {
     const userId = (user?.$peer?.id | 0);
@@ -5448,11 +5460,11 @@ export function buildFrameworkDefinitions(vm) {
         },
         'startActivityForResult(Landroid/content/Intent;I)V': (self, [intent, requestCode], vm) => {
           if (handleBrowserIntent(vm, self.object || self.$object || vm.activity, intent, requestCode | 0)) return;
-          vm.startActivity(intent, self);
+          vm.startActivity(intent, self, requestCode | 0);
         },
         'startActivityIfNeeded(Landroid/content/Intent;I)Z': (self, [intent, requestCode], vm) => {
           if (handleBrowserIntent(vm, self.object || self.$object || vm.activity, intent, requestCode | 0)) return true;
-          vm.startActivity(intent, self);
+          vm.startActivity(intent, self, requestCode | 0);
           return true;
         },
         'requestWindowFeature(I)Z': () => true,
@@ -5583,26 +5595,26 @@ export function buildFrameworkDefinitions(vm) {
         'onCreateView(Landroid/view/View;Ljava/lang/String;Landroid/content/Context;Landroid/util/AttributeSet;)Landroid/view/View;': () => null,
 
         // —— 启动 Activity / 结果 ——
-        'startActivityForResult(Landroid/content/Intent;ILandroid/os/Bundle;)V': (self, [intent], vm) => {
-          vm.startActivity(intent, self);
+        'startActivityForResult(Landroid/content/Intent;ILandroid/os/Bundle;)V': (self, [intent, requestCode], vm) => {
+          vm.startActivity(intent, self, requestCode | 0);
         },
-        'startActivityIfNeeded(Landroid/content/Intent;ILandroid/os/Bundle;)Z': (self, [intent], vm) => {
-          vm.startActivity(intent, self);
+        'startActivityIfNeeded(Landroid/content/Intent;ILandroid/os/Bundle;)Z': (self, [intent, requestCode], vm) => {
+          vm.startActivity(intent, self, requestCode | 0);
           return true;
         },
         'startNextMatchingActivity(Landroid/content/Intent;)Z': () => false,
         'startNextMatchingActivity(Landroid/content/Intent;Landroid/os/Bundle;)Z': () => false,
-        'startActivityFromChild(Landroid/app/Activity;Landroid/content/Intent;I)V': (self, [child, intent], vm) => {
-          vm.startActivity(intent, self);
+        'startActivityFromChild(Landroid/app/Activity;Landroid/content/Intent;I)V': (self, [child, intent, requestCode], vm) => {
+          vm.startActivity(intent, self, requestCode | 0);
         },
-        'startActivityFromChild(Landroid/app/Activity;Landroid/content/Intent;ILandroid/os/Bundle;)V': (self, [child, intent], vm) => {
-          vm.startActivity(intent, self);
+        'startActivityFromChild(Landroid/app/Activity;Landroid/content/Intent;ILandroid/os/Bundle;)V': (self, [child, intent, requestCode], vm) => {
+          vm.startActivity(intent, self, requestCode | 0);
         },
-        'startActivityFromFragment(Landroid/app/Fragment;Landroid/content/Intent;I)V': (self, [fragment, intent], vm) => {
-          vm.startActivity(intent, self);
+        'startActivityFromFragment(Landroid/app/Fragment;Landroid/content/Intent;I)V': (self, [fragment, intent, requestCode], vm) => {
+          vm.startActivity(intent, self, requestCode | 0);
         },
-        'startActivityFromFragment(Landroid/app/Fragment;Landroid/content/Intent;ILandroid/os/Bundle;)V': (self, [fragment, intent], vm) => {
-          vm.startActivity(intent, self);
+        'startActivityFromFragment(Landroid/app/Fragment;Landroid/content/Intent;ILandroid/os/Bundle;)V': (self, [fragment, intent, requestCode], vm) => {
+          vm.startActivity(intent, self, requestCode | 0);
         },
         'startIntentSenderForResult(Landroid/content/IntentSender;ILandroid/content/Intent;III)V': () => undefined,
         'startIntentSenderForResult(Landroid/content/IntentSender;ILandroid/content/Intent;IIILandroid/os/Bundle;)V': () => undefined,
@@ -34687,6 +34699,66 @@ function resolveArrayItems(vm, resId) {
     }
   }
 
+  /** 按 res/anim 里的 XML 节点创建真实补间动画（alpha/scale/translate/rotate/set）。 */
+  function loadAnimationObject(vm, resId) {
+    const root = resourceXmlRoot(vm, resId);
+    const build = (node) => {
+      const tag = String(node?.name || '');
+      const descriptorByTag = {
+        alpha: 'Landroid/view/animation/AlphaAnimation;',
+        scale: 'Landroid/view/animation/ScaleAnimation;',
+        translate: 'Landroid/view/animation/TranslateAnimation;',
+        rotate: 'Landroid/view/animation/RotateAnimation;',
+        set: 'Landroid/view/animation/AnimationSet;',
+      };
+      const descriptor = descriptorByTag[tag];
+      if (!descriptor) return null;
+      const object = vm.allocateRawObject(descriptor);
+      const peer = vm.registry.getPeer(object, descriptor);
+      if (!peer) return null;
+      peer.duration = nodeAttrFloat(node, 'duration', 300);
+      peer.startOffset = nodeAttrFloat(node, 'startOffset', 0);
+      peer.fillAfter = nodeAttrBool(node, 'fillAfter');
+      peer.fillBefore = !nodeAttrBool(node, 'fillEnabled') || true;
+      peer.repeatCount = nodeAttrFloat(node, 'repeatCount', 0) | 0;
+      if (tag === 'alpha') {
+        peer.fromAlpha = nodeAttrFloat(node, 'fromAlpha', 1);
+        peer.toAlpha = nodeAttrFloat(node, 'toAlpha', 1);
+      } else if (tag === 'scale') {
+        peer.fromX = nodeAttrFloat(node, 'fromXScale', 1);
+        peer.toX = nodeAttrFloat(node, 'toXScale', 1);
+        peer.fromY = nodeAttrFloat(node, 'fromYScale', 1);
+        peer.toY = nodeAttrFloat(node, 'toYScale', 1);
+        peer.pivotXValue = nodeAttrFloat(node, 'pivotX', 0);
+        peer.pivotYValue = nodeAttrFloat(node, 'pivotY', 0);
+      } else if (tag === 'translate') {
+        peer.fromXDelta = nodeAttrFloat(node, 'fromXDelta', 0);
+        peer.toXDelta = nodeAttrFloat(node, 'toXDelta', 0);
+        peer.fromYDelta = nodeAttrFloat(node, 'fromYDelta', 0);
+        peer.toYDelta = nodeAttrFloat(node, 'toYDelta', 0);
+      } else if (tag === 'rotate') {
+        peer.fromDegrees = nodeAttrFloat(node, 'fromDegrees', 0);
+        peer.toDegrees = nodeAttrFloat(node, 'toDegrees', 0);
+        peer.pivotXValue = nodeAttrFloat(node, 'pivotX', 0);
+        peer.pivotYValue = nodeAttrFloat(node, 'pivotY', 0);
+      } else if (tag === 'set') {
+        peer.animations = (node.children || [])
+          .filter((child) => child.type === 'element')
+          .map(build)
+          .filter(Boolean);
+        peer.shareInterpolator = nodeAttrBool(node, 'shareInterpolator');
+      }
+      return object;
+    };
+    const built = build(root);
+    if (built) return built;
+    // 资源缺失或标签不认识时退回基类 Animation，避免调用方拿到 null
+    const fallback = vm.allocateRawObject('Landroid/view/animation/Animation;');
+    const peer = vm.registry.getPeer(fallback, 'Landroid/view/animation/Animation;');
+    if (peer) peer.duration = 300;
+    return fallback;
+  }
+
   /** 解析 res/animator 里的 animator XML，构造真实的 ValueAnimator/ObjectAnimator/AnimatorSet。 */
   function loadAnimatorObject(vm, resId) {
     const root = resourceXmlRoot(vm, resId);
@@ -34740,6 +34812,8 @@ function resolveArrayItems(vm, resId) {
     nativeDef('Landroid/view/animation/AnimationUtils;', {
       super: 'Ljava/lang/Object;',
       staticMethods: {
+        'loadAnimation(Landroid/content/Context;I)Landroid/view/animation/Animation;': (_self, [_context, resId], vm) =>
+          loadAnimationObject(vm, toInt(resId)),
         'loadInterpolator(Landroid/content/Context;I)Landroid/view/animation/Interpolator;': (_self, [_context, resId], vm) =>
           loadInterpolatorObject(vm, toInt(resId)),
         'currentAnimationTimeMillis()J': () => BigInt(Date.now()),
@@ -34950,9 +35024,6 @@ function resolveArrayItems(vm, resId) {
   /* ---- 视图动画（Animation 子类）与 Interpolator ---- */
   function startViewAnimationRuntime(self, vm) {
     const activeVm = vm || self.vm;
-    if (typeof process !== 'undefined' && process.env?.APKJS_DBG_ANIM) {
-      console.error('[DBG_ANIM] start', self?.constructor?.name, 'duration=', self?.duration, 'listener=', !!self?.listener, 'vm=', !!activeVm, 'object=', !!self?.object);
-    }
     self.cancelled = false;
     if (self.$endTimer) {
       clearTimeout(self.$endTimer);
@@ -34961,20 +35032,11 @@ function resolveArrayItems(vm, resId) {
     self.started = true;
     self.ended = false;
     const notify = (method) => {
-      if (typeof process !== 'undefined' && process.env?.APKJS_DBG_ANIM) {
-        console.error('[DBG_ANIM] notify', method, 'listener=', !!self.listener, 'vm=', !!activeVm);
-      }
       if (!self.listener || !activeVm) return;
       try {
-        const r = activeVm.invokeInterface(self.listener, method,
+        activeVm.invokeInterface(self.listener, method,
           '(Landroid/view/animation/Animation;)V', [self.object || self]);
-        if (typeof process !== 'undefined' && process.env?.APKJS_DBG_ANIM) {
-          console.error('[DBG_ANIM] notify result', method, r, 'listener desc=', self.listener?.$dexClass?.descriptor, self.listener?.$nativeClass);
-        }
       } catch (error) {
-        if (typeof process !== 'undefined' && process.env?.APKJS_DBG_ANIM) {
-          console.error('[DBG_ANIM] notify error', method, error?.stack || error);
-        }
         activeVm.log?.('warn', 'Animation', `${method} 回调异常: ${error?.message ?? error}`);
       }
     };
@@ -35085,94 +35147,6 @@ function resolveArrayItems(vm, resId) {
         return list;
       },
     }),
-    nativeDef('Landroid/view/animation/Interpolator;', { super: 'Ljava/lang/Object;' }),
-    nativeDef('Landroid/view/animation/LinearInterpolator;', {
-      super: 'Ljava/lang/Object;',
-      interfaces: ['Landroid/view/animation/Interpolator;'],
-      methods: {
-        '<init>()V': () => undefined,
-        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': () => undefined,
-        'getInterpolation(F)F': (_self, [input]) => Number(input) || 0,
-      },
-    }),
-    nativeDef('Landroid/view/animation/AccelerateInterpolator;', {
-      super: 'Ljava/lang/Object;',
-      interfaces: ['Landroid/view/animation/Interpolator;'],
-      methods: {
-        '<init>()V': (self) => { self.factor = 1; },
-        '<init>(F)V': (self, [factor]) => { self.factor = Number(factor) || 0; },
-        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self) => { self.factor = 1; },
-        'getInterpolation(F)F': (self, [input]) => {
-          const f = Number(self.factor) || 0;
-          const x = Number(input) || 0;
-          return f === 1 ? x * x : Math.pow(x, 2 * f);
-        },
-      },
-    }),
-    nativeDef('Landroid/view/animation/DecelerateInterpolator;', {
-      super: 'Ljava/lang/Object;',
-      interfaces: ['Landroid/view/animation/Interpolator;'],
-      methods: {
-        '<init>()V': (self) => { self.factor = 1; },
-        '<init>(F)V': (self, [factor]) => { self.factor = Number(factor) || 0; },
-        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': (self) => { self.factor = 1; },
-        'getInterpolation(F)F': (self, [input]) => {
-          const f = Number(self.factor) || 0;
-          const x = Number(input) || 0;
-          return f === 1 ? 1 - (1 - x) * (1 - x) : 1 - Math.pow(1 - x, 2 * f);
-        },
-      },
-    }),
-    nativeDef('Landroid/view/animation/AccelerateDecelerateInterpolator;', {
-      super: 'Ljava/lang/Object;',
-      interfaces: ['Landroid/view/animation/Interpolator;'],
-      methods: {
-        '<init>()V': () => undefined,
-        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': () => undefined,
-        'getInterpolation(F)F': (_self, [input]) => Math.cos((Number(input) + 1) * Math.PI) / 2 + 0.5,
-      },
-    }),
-    nativeDef('Landroid/view/animation/CycleInterpolator;', {
-      super: 'Ljava/lang/Object;',
-      interfaces: ['Landroid/view/animation/Interpolator;'],
-      methods: {
-        '<init>(F)V': (self, [cycles]) => { self.cycles = Number(cycles) || 0; },
-        'getInterpolation(F)F': (self, [input]) => {
-          const cycles = Number(self.cycles) || 0;
-          return Math.sin((Number(input) || 0) * 2 * Math.PI * cycles);
-        },
-      },
-    }),
-    nativeDef('Landroid/view/animation/OvershootInterpolator;', {
-      super: 'Ljava/lang/Object;',
-      interfaces: ['Landroid/view/animation/Interpolator;'],
-      methods: {
-        '<init>()V': (self) => { self.tension = 2; },
-        '<init>(F)V': (self, [tension]) => { self.tension = Number(tension) || 2; },
-        'getInterpolation(F)F': (self, [input]) => {
-          let t = (Number(input) || 0) - 1;
-          const tension = Number(self.tension) || 2;
-          return t * t * ((tension + 1) * t + tension) + 1;
-        },
-      },
-    }),
-    nativeDef('Landroid/view/animation/AnimationUtils;', {
-      super: 'Ljava/lang/Object;',
-      staticMethods: {
-        'loadAnimation(Landroid/content/Context;I)Landroid/view/animation/Animation;': (_self, [_context, resId], vm) => {
-          const animation = vm.allocateRawObject('Landroid/view/animation/Animation;');
-          const peer = vm.registry.getPeer(animation, 'Landroid/view/animation/Animation;');
-          if (peer) peer.duration = 300;
-          return animation;
-        },
-        'loadInterpolator(Landroid/content/Context;I)Landroid/view/animation/Interpolator;': (_self, _args, vm) => {
-          const object = vm.allocateRawObject('Landroid/view/animation/LinearInterpolator;');
-          vm.registry.getPeer(object, 'Landroid/view/animation/LinearInterpolator;');
-          return object;
-        },
-        'currentAnimationTimeMillis()J': () => BigInt(Date.now()),
-      },
-    })
   );
 
   /* ---- PowerManager / WakeLock ---- */
@@ -38152,8 +38126,8 @@ function settingsDefs() {
         'canonicalizeOrElse(Landroid/net/Uri;)Landroid/net/Uri;': (self, [uri]) => uri ?? null,
         'refresh(Landroid/net/Uri;Landroid/os/Bundle;Landroid/os/CancellationSignal;)Z': () => false,
         'checkUriPermission(Landroid/net/Uri;II)I': () => 0,
-        'insert(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;': (self, [uri]) => uri ?? null,
-        'insert(Landroid/net/Uri;Landroid/content/ContentValues;Landroid/os/Bundle;)Landroid/net/Uri;': (self, [uri]) => uri ?? null,
+        'insert(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;': (self, [uri], vm) => insertedRowUri(self, uri, vm),
+        'insert(Landroid/net/Uri;Landroid/content/ContentValues;Landroid/os/Bundle;)Landroid/net/Uri;': (self, [uri], vm) => insertedRowUri(self, uri, vm),
         'bulkInsert(Landroid/net/Uri;[Landroid/content/ContentValues;)I': () => 0,
         'delete(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I': () => 0,
         'delete(Landroid/net/Uri;Landroid/os/Bundle;)I': () => 0,

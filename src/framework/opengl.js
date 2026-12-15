@@ -3223,6 +3223,9 @@ class GLSurfaceViewPeer {
     try {
       this.ensureState(this.lastWidth, this.lastHeight);
       if (this.vm) this.vm._glState = this.glState;
+      // 原生 GL 基准按帧耗时换算帧率，帧间隔受垂直同步约束（60fps 上限）
+      const nativeRuntime = this.vm?.nativeRuntime;
+      nativeRuntime?.beginGpuFrame?.();
       this.invokeRenderer('onDrawFrame', [this.currentGl()]);
       this.needFrame = false;
     } finally {
@@ -3241,13 +3244,19 @@ class GLSurfaceViewPeer {
 
   scheduleFrame() {
     if (this.frameScheduled || this.renderMode !== 1 || this.paused || this.destroyed) return;
-    if (typeof requestAnimationFrame !== 'function') return;
     this.frameScheduled = true;
-    requestAnimationFrame(() => {
+    const step = () => {
       this.frameScheduled = false;
       if (this.paused || this.destroyed || !this.renderer) return;
       this.requestRender();
-    });
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this.frameHandle = requestAnimationFrame(step);
+    } else {
+      // Node 等无 rAF 环境用定时器回退，保证 GLSurfaceView 持续出帧（unref 避免阻止进程退出）
+      this.frameHandle = setTimeout(step, 16);
+      if (typeof this.frameHandle?.unref === 'function') this.frameHandle.unref();
+    }
   }
 
   present(canvas) {

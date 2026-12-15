@@ -16,6 +16,14 @@ export class ActivityHost {
     this.$resumed = false;
     this.title = '';
     this.intent = null;
+    // startActivityForResult 结果回传：记录调用方、请求码与启动前的根 DecorView。
+    this.$callerPeer = null;
+    this.$requestCode = -1;
+    this.$resultWho = null;
+    this.$resultCode = 0;
+    this.$resultData = null;
+    this.$resultDelivered = false;
+    this.$previousScreenDecor = null;
   }
 
   ensureWindow() {
@@ -142,6 +150,21 @@ export class ActivityHost {
       this.vm.screen?.invalidate?.();
     }
     this.vm.onActivityFinished?.(this);
+    // 把 setResult 的结果回传给 startActivityForResult 的调用方。
+    const caller = this.$callerPeer;
+    if (caller && caller !== this && !this.$resultDelivered) {
+      this.$resultDelivered = true;
+      this.$callerPeer = null;
+      const requestCode = this.$requestCode | 0;
+      const resultCode = this.$resultCode | 0;
+      const resultData = this.$resultData ?? null;
+      try {
+        const callerObject = caller.object || caller;
+        this.vm.invokeByName('onActivityResult', '(IILandroid/content/Intent;)V', callerObject, [requestCode, resultCode, resultData]);
+      } catch (error) {
+        this.vm.log?.('warn', 'Activity', `onActivityResult 回调失败: ${error?.message ?? error}`);
+      }
+    }
   }
 
   getTitle() {

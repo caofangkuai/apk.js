@@ -4,6 +4,8 @@
  * 支持 ARMv7 常见整数指令（Thumb-16、Thumb-32、ARM 32 位）与 VFPv3 单/双精度浮点，
  * 用于运行 Android APK 中的 armeabi / armeabi-v7a 原生动态库。
  */
+import { MACHINE } from './elf.js';
+
 export const ARM_RETURN_SENTINEL = 0xfffffff0;
 
 const tmpBuf = new ArrayBuffer(8);
@@ -52,6 +54,7 @@ export class ArmCpu {
   constructor(memory, runtime, options = {}) {
     this.memory = memory;
     this.runtime = runtime;
+    this.machine = MACHINE.ARM;
     this.r = new Uint32Array(16);
     // VFP 寄存器：以 64 个 32 位字存储 s0..s63，d(n) 对应 s[2n], s[2n+1]。
     this.s = new Uint32Array(64);
@@ -69,6 +72,8 @@ export class ArmCpu {
     this._cflag = 0;
     this.instructionCount = 0;
     this.maxInstructions = options.maxInstructions || 40_000_000;
+    // JNI 返回类型提示：'J' 表示 64 位整数返回（32 位 ABI 下用 r1:r0）。
+    this.returnType = options.returnType || null;
     this.halted = false;
     this.returnAddress = options.returnAddress !== undefined ? options.returnAddress : ARM_RETURN_SENTINEL;
     this.threadId = options.threadId || 0;
@@ -95,6 +100,120 @@ export class ArmCpu {
 
   restoreRegs(snapshot) {
     this.r.set(snapshot);
+  }
+
+  // ---- 跨架构统一接口 ----
+  // libc 桩与 runtime 都只依赖这几个方法，因此新增架构解释器无需再改桩代码。
+
+  get arch() {
+    return 'arm';
+  }
+
+  /** 宿主桩把返回值写回 r0（32 位）或 r0/r1（64 位）。 */
+  setReturnValue(value) {
+    if (typeof value === 'bigint') {
+      const u = BigInt.asUintN(64, value);
+      this.r[0] = Number(u & 0xffffffffn);
+      this.r[1] = Number((u >> 32n) & 0xffffffffn);
+    } else if (typeof value === 'number') {
+      this.r[0] = value >>> 0;
+    } else if (value && typeof value === 'object') {
+      if (value.r0 !== undefined) this.r[0] = value.r0 >>> 0;
+      if (value.r1 !== undefined) this.r[1] = value.r1 >>> 0;
+    }
+  }
+
+  /** AAPCS 软浮点：双精度返回值放在 r0/r1 寄存器对里。 */
+  setFpReturn(bits, size) {
+    const u = BigInt.asUintN(64, typeof bits === 'bigint' ? bits : BigInt(bits));
+    if (size === 4) {
+      this.r[0] = Number(u & 0xffffffffn);
+      return;
+    }
+    this.r[0] = Number(u & 0xffffffffn);
+    this.r[1] = Number((u >> 32n) & 0xffffffffn);
+  }
+
+  /** libc 桩读取第 index 个参数：r0..r3 为前 4 个，其余从栈上取。 */
+  readArg(index) {
+    if (index < 4) return this.r[index] >>> 0;
+    return this.readU32((this.r[13] + (index - 4) * 4) >>> 0) >>> 0;
+  }
+
+  /** libc 桩读取 64 位参数：AAPCS 软浮点按偶数寄存器对齐传参。 */
+  readArgU64(index) {
+    const reg = index & ~1;
+    if (reg + 1 < 16) {
+      return (BigInt(this.r[reg + 1] >>> 0) << 32n) | BigInt(this.r[reg] >>> 0);
+    }
+    const addr = (this.r[13] + (reg - 4) * 4) >>> 0;
+    const lo = this.readU32(addr) >>> 0;
+    const hi = this.readU32((addr + 4) >>> 0) >>> 0;
+    return (BigInt(hi) << 32n) | BigInt(lo);
+  }
+
+  /** ARM32 无独立浮点参数寄存器，返回 null 让桩走软浮点兼容路径。 */
+  readFpArg() {
+    return null;
+  }
+
+  /** ARM32 软浮点：单精度参数仍在通用寄存器里。 */
+  readFpArgF32() {
+    return null;
+  }
+
+  /** 取 64 位返回值。 */
+  readReturnU64() {
+    // ARM32 的 64 位整数返回值放在 r1:r0；32 位返回值只有 r0 有效。
+    if (this.returnType && this.returnType !== 'J') return BigInt(this.r[0] >>> 0);
+    return (BigInt(this.r[1] >>> 0) << 32n) | BigInt(this.r[0] >>> 0);
+  }
+
+  /** 取双精度返回值的位模式。 */
+  readReturnF64Bits() {
+    return this.readReturnU64();
+  }
+
+  /** 取单精度返回值的位模式（软浮点 ABI 放在 r0 低 32 位）。 */
+  readReturnF32Bits() {
+    return this.r[0] >>> 0;
+  }
+
+  /** 链接寄存器（lr）里的返回地址。 */
+  linkAddress() {
+    return this.r[14] >>> 0;
+  }
+
+  /** 桩调用返回后跳回调用点。 */
+  resumeAfterStub() {
+    const lr = this.r[14] >>> 0;
+    this.thumb = (lr & 1) !== 0;
+    this.pc = (lr & ~1) >>> 0;
+  }
+
+  /** fork 时复制寄存器与标志状态到子进程 CPU。 */
+  copyStateFrom(other) {
+    this.r.set(other.r);
+    this.s.set(other.s);
+    this.fpscr = other.fpscr;
+    this.n = other.n;
+    this.z = other.z;
+    this.c = other.c;
+    this.v = other.v;
+    this.q = other.q;
+    this.itstate = other.itstate;
+    this._skipItAdvance = other._skipItAdvance;
+    this._cflag = other._cflag;
+    this.instructionCount = other.instructionCount;
+    this._virtualCounted = other._virtualCounted;
+  }
+
+  /** fork 后子进程从返回点继续，返回值为 0。 */
+  applyForkResult() {
+    const lr = this.r[14] >>> 0;
+    this.r[0] = 0;
+    this.pc = (lr & ~1) >>> 0;
+    this.thumb = (lr & 1) !== 0;
   }
 
   readReg(index) {
@@ -450,6 +569,9 @@ export class ArmCpu {
     this.hostDepth++;
     try {
       this.runtime.invokeStub(addr, this);
+    } catch (error) {
+      if (error && error.isProcessYield && !error.stubAddr) error.stubAddr = addr >>> 0;
+      throw error;
     } finally {
       this.hostDepth--;
     }
@@ -1326,8 +1448,8 @@ export class ArmCpu {
         this.writeReg(rd, (this.readReg(rn) - imm12) >>> 0);
       } else if (op === 4) {
         const imm16 = ((hw1 & 0xf) << 12) | (i << 11) | (imm3 << 8) | imm8;
-        const old = this.readReg(rd);
-        this.writeReg(rd, ((old & 0xffff0000) | imm16) >>> 0);
+        // MOVW 写入零扩展的 16 位立即数（不能保留 Rd 高 16 位）
+        this.writeReg(rd, imm16 >>> 0);
       } else if (op === 0xc) {
         const imm16 = ((hw1 & 0xf) << 12) | (i << 11) | (imm3 << 8) | imm8;
         const old = this.readReg(rd);
@@ -1402,8 +1524,19 @@ export class ArmCpu {
     // 数据运算（寄存器）：1111 1010 ... / 1111 1011 ...
     if ((hw1 & 0xff00) === 0xfa00) {
       const low = hw1 & 0xff;
+      const rnField = low & 0xf;
       const rm = hw2 & 0xf;
       const rd = (hw2 >> 8) & 0xf;
+      if (rnField !== 15) {
+        // 寄存器移位：LSL/LSR/ASR/ROR (bit4 为 S 标志位，bits7:5 为移位类型)
+        const shiftType = (hw1 >> 5) & 3;
+        const setFlagsFlag = ((hw1 >> 4) & 1) !== 0;
+        const amount = this.readReg(rm) & 0xff;
+        const result = this.shiftValue(this.readReg(rnField), shiftType, amount, this.c);
+        this.writeReg(rd, result >>> 0);
+        if (setFlagsFlag) this.setFlags(result >>> 0, this._cflag, this.v);
+        return;
+      }
       const rot = ((hw2 >> 4) & 3) * 8;
       const op = (low >> 4) & 0xf;
       if (op === 0 || op === 1 || op === 4 || op === 5) {
@@ -1824,7 +1957,8 @@ export class ArmCpu {
     const base = rn === 15 ? ((pc + 8) & ~3) >>> 0 : this.readReg(rn);
     let offset;
     if (I) {
-      offset = ((word >>> 8) & 0xf0) | (word & 0xf);
+      // 立即数偏移：imm8 由 imm4H(bits11:8) 与 imm4L(bits3:0) 拼接
+      offset = (((word >>> 8) & 0xf) << 4) | (word & 0xf);
     } else {
       const rm = word & 0xf;
       offset = this.readReg(rm);
@@ -1839,29 +1973,33 @@ export class ArmCpu {
       addr = base;
       writeback = (base + signedOffset) >>> 0;
     }
-    if (!L) {
-      // STRH / STRD / STREX
-      if (op2 === 1) {
-        this.writeU16(addr, this.readReg(rd));
-      } else if (op2 === 3) {
-        // STRD 可能使用 op2? 此处简单按双字
+    // op2 与 L 组合定义操作：
+    // 01: STRH / LDRH，10: LDRD(L=0) / LDRSB(L=1)，11: STRD(L=0) / LDRSH(L=1)
+    if (op2 === 1) {
+      if (L) this.writeReg(rd, this.readU16(addr));
+      else this.writeU16(addr, this.readReg(rd));
+    } else if (op2 === 2) {
+      if (L) {
+        this.writeReg(rd, (((this.readU8(addr) << 24) >> 24) >>> 0));
+      } else {
+        // LDRD：Rt 位于 bits15:12，Rt2 = Rt + 1
+        const v0 = this.readU32(addr);
+        const v1 = this.readU32((addr + 4) >>> 0);
+        this.writeReg(rd, v0);
+        this.writeReg(rd + 1, v1);
+      }
+    } else if (op2 === 3) {
+      if (L) {
+        this.writeReg(rd, (((this.readU16(addr) << 16) >> 16) >>> 0));
+      } else {
+        // STRD：Rt 位于 bits15:12，Rt2 = Rt + 1
         this.writeU32(addr, this.readReg(rd));
         this.writeU32((addr + 4) >>> 0, this.readReg(rd + 1));
-      } else {
-        this.writeU16(addr, this.readReg(rd));
       }
-      if (writeback !== null) this.writeReg(rn, writeback);
-      return;
-    }
-    if (op2 === 1) {
-      this.writeReg(rd, this.readU16(addr));
-    } else if (op2 === 2) {
-      this.writeReg(rd, (this.readU8(addr) << 24) >> 24 >>> 0);
-    } else if (op2 === 3) {
-      this.writeReg(rd, (this.readU16(addr) << 16) >> 16 >>> 0);
     } else {
-      // SWP / LDREX 等
-      this.writeReg(rd, this.readU32(addr));
+      // op2 === 0：LDREX/STREX/SWP 等独占/交换访存
+      if (L) this.writeReg(rd, this.readU32(addr));
+      else this.writeU32(addr, this.readReg(rd));
     }
     if (writeback !== null) this.writeReg(rn, writeback);
   }
@@ -2095,10 +2233,11 @@ export class ArmCpu {
       return;
     }
 
-    // 二元算术运算: vmla/vmls/vmul/vnmul/vadd/vsub/vdiv
-    if (opc1 === 0 || opc1 === 2 || opc1 === 3 || opc1 === 8) {
+    // 二元算术运算: vmla/vmls/vnmul/vnmla/vnmls/vmul/vadd/vsub/vdiv
+    if (opc1 === 0 || opc1 === 1 || opc1 === 2 || opc1 === 3 || opc1 === 8) {
       let op;
       if (opc1 === 0) op = opBit6 ? 'mls' : 'mla';
+      else if (opc1 === 1) op = opBit6 ? 'vnmla' : 'vnmls';
       else if (opc1 === 2) op = opBit6 ? 'nmul' : 'mul';
       else if (opc1 === 3) op = opBit6 ? 'sub' : 'add';
       else op = opBit6 ? 'nmla' : 'div';
@@ -2117,6 +2256,8 @@ export class ArmCpu {
         else if (op === 'div') result = a / b;
         else if (op === 'mla') result = d + a * b;
         else if (op === 'mls') result = d - a * b;
+        else if (op === 'vnmla') result = d - a * b;
+        else if (op === 'vnmls') result = -(d + a * b);
         else result = -(d + a * b);
         this.setDFromDouble(vd, result);
       } else {
@@ -2134,6 +2275,8 @@ export class ArmCpu {
         else if (op === 'div') result = a / b;
         else if (op === 'mla') result = d + a * b;
         else if (op === 'mls') result = d - a * b;
+        else if (op === 'vnmla') result = d - a * b;
+        else if (op === 'vnmls') result = -(d + a * b);
         else result = -(d + a * b);
         this.setSFromFloat(vd, result);
       }

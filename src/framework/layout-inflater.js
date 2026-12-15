@@ -721,19 +721,18 @@ export class LayoutInflater {
     }
 
     if (has(ATTR_IDS.background)) {
-      const resolved = resolveRaw(raw(ATTR_IDS.background));
-      if (resolved === null || resolved === undefined) {
-        view.background = null;
-      } else if (typeof resolved === 'number') {
-        view.background = { type: 'color', color: resolved >>> 0 };
-      } else if (typeof resolved === 'string' && resolved.endsWith('.xml')) {
-        const reference = raw(ATTR_IDS.background)?.reference;
-        const drawable = typeof reference === 'number' ? this.resources.getDrawable(reference) : null;
-        if (drawable) view.background = drawable;
-      } else if (typeof resolved === 'string') {
-        const color = parseColorString(resolved);
-        if (color !== null) view.background = { type: 'color', color };
-      }
+      const background = resolveBackgroundDrawable(
+        raw(ATTR_IDS.background),
+        this.resources,
+        (value) => {
+          if (value && typeof value === 'object' && value.reference !== undefined) {
+            const resolved = this.resources.resolve?.(value.reference >>> 0);
+            return resolved === null || resolved === undefined ? value : resolved;
+          }
+          return value;
+        },
+      );
+      view.background = background;
     }
     if (has(ATTR_IDS.backgroundTint)) view.backgroundTint = asInt(raw(ATTR_IDS.backgroundTint)) >>> 0;
     if (has(ATTR_IDS.visibility)) view.visibility = asInt(raw(ATTR_IDS.visibility));
@@ -913,25 +912,8 @@ export class LayoutInflater {
 
     const backgroundAttr = get(ATTR_IDS.background);
     if (backgroundAttr) {
-      let resolved = resolveAttrValue(backgroundAttr, resources);
-      if (typeof resolved === 'number' && resolved > 0 && resolved < 0x01000000) {
-        const reference = (backgroundAttr.value && typeof backgroundAttr.value === 'object'
-          ? backgroundAttr.value.reference
-          : resolved) >>> 0;
-        resolved = resources.resolve(reference);
-      }
-      if (typeof resolved === 'number') {
-        view.background = { type: 'color', color: resolved >>> 0 };
-      } else if (typeof resolved === 'string' && resolved.endsWith('.xml')) {
-        const reference = (backgroundAttr.value && typeof backgroundAttr.value === 'object'
-          ? backgroundAttr.value.reference
-          : backgroundAttr.data) >>> 0;
-        const drawable = resources.getDrawable(reference);
-        if (drawable) view.background = drawable;
-      } else if (typeof resolved === 'string') {
-        const color = parseColorString(resolved);
-        if (color !== null) view.background = { type: 'color', color };
-      }
+      const background = resolveBackgroundDrawable(backgroundAttr, resources, (value) => resolveAttrValue(value, resources));
+      if (background) view.background = background;
     }
 
     const backgroundTint = get(ATTR_IDS.backgroundTint);
@@ -959,19 +941,8 @@ export class LayoutInflater {
     // android:foreground / foregroundGravity 属于 View，不是布局的子项 gravity。
     const foregroundAttr = getByName('foreground');
     if (foregroundAttr) {
-      const resolved = resolveAttrValue(foregroundAttr, resources);
-      if (typeof resolved === 'number') {
-        view.foreground = { type: 'color', color: resolved >>> 0 };
-      } else if (typeof resolved === 'string' && resolved.endsWith('.xml')) {
-        const reference = (foregroundAttr.value && typeof foregroundAttr.value === 'object'
-          ? foregroundAttr.value.reference
-          : foregroundAttr.data) >>> 0;
-        const drawable = resources.getDrawable(reference);
-        if (drawable) view.foreground = drawable;
-      } else if (typeof resolved === 'string') {
-        const color = parseColorString(resolved);
-        if (color !== null) view.foreground = { type: 'color', color };
-      }
+      const foreground = resolveBackgroundDrawable(foregroundAttr, resources, (value) => resolveAttrValue(value, resources));
+      if (foreground) view.foreground = foreground;
     }
     const foregroundGravityAttr = getByName('foregroundGravity');
     if (foregroundGravityAttr) view.foregroundGravity = Number(foregroundGravityAttr.value) | 0;
@@ -1219,6 +1190,40 @@ function resolveAttrValue(attr, resources) {
     if (key === 'actionBarSize') return { dimension: { value: 56, unit: 'dp', raw: 1 } };
   }
   return value;
+}
+
+const BITMAP_BACKGROUND_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+
+/**
+ * 解析 android:background。
+ *
+ * 它既可能是颜色，也可能是 drawable（位图 / 9-patch / shape / vector）。
+ * 之前只认以 .xml 结尾的 drawable，指向 .png/.9.png 的位图会落到「按颜色解析」分支，
+ * parseColorString 返回 null，背景被静默丢掉——360 跑分王的对话框正是这样把
+ * 白字画在了白底上，整块对话框看起来是空的。
+ */
+function resolveBackgroundDrawable(attr, resources, resolve) {
+  if (!attr) return null;
+  const reference = attr?.value?.reference ?? (typeof attr?.value === 'number' ? attr.value : null);
+  const resolved = resolve(attr);
+  if (typeof resolved === 'number') {
+    const entry = resources?.table?.getEntry?.(resolved >>> 0);
+    if (entry?.typeName === 'drawable') {
+      const drawable = resources.getDrawable(resolved);
+      if (drawable) return drawable;
+    }
+    return { type: 'color', color: resolved >>> 0 };
+  }
+  if (typeof resolved === 'string') {
+    if (resolved.endsWith('.xml') || BITMAP_BACKGROUND_RE.test(resolved)) {
+      const drawable = reference != null ? resources.getDrawable(reference) : null;
+      if (drawable) return drawable;
+      return null;
+    }
+    const color = parseColorString(resolved);
+    if (color !== null) return { type: 'color', color };
+  }
+  return null;
 }
 
 function resolveDimensionAttr(attr, resources, density) {

@@ -133,8 +133,12 @@ export class DexInterpreter {
             return undefined;
           case 0x0f:
             return toInt(registers[unit >>> 8]);
-          case 0x10:
-            return toLong(registers[unit >>> 8]);
+          case 0x10: {
+            const wide = registers[unit >>> 8];
+            // return-wide 同时用于 long 与 double：BigInt 原样返回，double（number）不能截断成 long
+            if (typeof wide === 'bigint' || typeof wide === 'number') return wide;
+            return toLong(wide);
+          }
           case 0x11: {
             const value = registers[unit >>> 8];
             return value === 0 || value === undefined ? null : value;
@@ -532,7 +536,7 @@ export class DexInterpreter {
               case 0x88: r = BigInt(floatBitsToNumber(value) | 0); break;
               case 0x89: r = floatBitsToNumber(value); break;
               case 0x8a: r = doubleBitsToNumber(value) | 0; break;
-              case 0x8b: r = BigInt(doubleBitsToNumber(value) | 0); break;
+              case 0x8b: r = BigInt(Math.trunc(doubleBitsToNumber(value))); break;
               case 0x8c: r = numberToFloatBits(doubleBitsToNumber(value)); break;
               case 0x8d: r = ((toInt(value) << 24) >> 24) | 0; break;
               case 0x8e: r = toInt(value) & 0xffff; break;

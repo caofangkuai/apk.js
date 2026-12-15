@@ -32,6 +32,16 @@ export class NativeMemory {
     return page;
   }
 
+  clone() {
+    const copy = new NativeMemory();
+    copy.heapBase = this.heapBase;
+    copy.heapTop = this.heapTop;
+    copy.heapEnd = this.heapEnd;
+    copy.allocations = new Map(this.allocations);
+    for (const [pageIndex, page] of this.pages) copy.pages.set(pageIndex, page.slice());
+    return copy;
+  }
+
   hasAddress(addr) {
     const a = toAddr(addr);
     return this.pages.has(a >>> PAGE_SHIFT);

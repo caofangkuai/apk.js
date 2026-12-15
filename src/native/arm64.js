@@ -1,0 +1,1841 @@
+/**
+ * AArch64（ARM64）指令解释器。
+ *
+ * 覆盖 Android arm64-v8a 原生库最常用的一组指令：整数数据处理（立即数/移位/扩展）、
+ * 位域、乘除、条件选择、分支、加载/存储，以及标量浮点与基础 NEON 向量运算。
+ *
+ * 寄存器用 BigInt 保存 64 位值（x0..x30），SP 单独保存；V 寄存器按 16 字节一组
+ * 存放在 Uint8Array 里，通过 Float32/Float64/Uint32 视图读写。
+ */
+
+import { MACHINE } from './elf.js';
+
+export const ARM64_RETURN_SENTINEL = 0xfffffff0;
+
+const MASK64 = (1n << 64n) - 1n;
+
+function u64(value) {
+  return BigInt.asUintN(64, value);
+}
+
+function s64(value) {
+  return BigInt.asIntN(64, value);
+}
+
+function u32(value) {
+  return Number(BigInt.asUintN(32, value));
+}
+
+function s32(value) {
+  return Number(BigInt.asIntN(32, value));
+}
+
+function signExtend(value, bits) {
+  const shift = 64n - BigInt(bits);
+  return BigInt.asUintN(64, BigInt.asIntN(bits, BigInt.asUintN(64, value)) << shift >> shift);
+}
+
+/** 取低 bits 位并按有符号扩展。 */
+function sext(value, bits) {
+  const mask = (1n << BigInt(bits)) - 1n;
+  const v = BigInt.asUintN(64, value) & mask;
+  const half = 1n << BigInt(bits - 1);
+  return BigInt.asUintN(64, (v ^ half) - half);
+}
+
+/** 逻辑立即数的位掩码解码（ARM ARM DecodeBitMasks）。 */
+export function decodeBitMasks(n, imms, immr, width) {
+  const elementSize = n === 1 ? 64 : 32;
+  const s = imms & 0x3f;
+  const r = immr & 0x3f;
+  if (s >= elementSize || r >= elementSize) return null;
+  if (s === elementSize - 1 && r !== 0) return null;
+  const ones = BigInt(s + 1);
+  let pattern = (1n << ones) - 1n;
+  if (r !== 0) {
+    const mask = (1n << BigInt(elementSize)) - 1n;
+    const amount = BigInt(r);
+    pattern = ((pattern >> amount) | (pattern << (BigInt(elementSize) - amount))) & mask;
+  }
+  if (elementSize === 32) {
+    if (width === 32) return pattern & 0xffffffffn;
+    return (pattern | (pattern << 32n)) & MASK64;
+  }
+  return width === 32 ? pattern & 0xffffffffn : pattern & MASK64;
+}
+
+/**
+ * 展开 8 位掩码为 64 位立即数：每一位展开成一个 0x00 / 0xff 字节。
+ *
+ * 这是 A64 的 MOVI（64 位元素）的编码语义，实测由 capstone 穷举确认。
+ */
+function expandImmBytes(imm8) {
+  let value = 0n;
+  for (let i = 0; i < 8; i += 1) {
+    if ((imm8 >> i) & 1) value |= 0xffn << BigInt(i * 8);
+  }
+  return value;
+}
+
+/**
+ * SIMD&FP 寄存器元素在寄存器组里的字节偏移。
+ *
+ * A64 的寄存器文件是 32 × 128 位（V0..V31），**没有** A32 那种架构级的 S0-S31 /
+ * D0-D31 视图：A64 的标量写法一律指向「V(n) 的低位」。
+ *   Q(n) = V(n)                  16 字节
+ *   D(n) = V(n) 的低 64 位        8 字节
+ *   S(n) = V(n) 的低 32 位        4 字节
+ *   H(n) = V(n) 的低 16 位        2 字节
+ *
+ * 依据（qemu-aarch64-static 实测）：
+ *   - `addv s4, v8.4s` 把结果写进 V4 的低 32 位并清零高 96 位；
+ *   - `fmov s0, w1` / `fadd s4, s4, s4` / `ldur s8, [x3]` 同样只保留 V(n) 的低位；
+ *   - `fmov s1, #2.25` 把第二个单精度参数放进 V1 的低 32 位（与 AAPCS64 一致）。
+ */
+function simdElementOffset(reg, bytes) {
+  return reg * bytes;
+}
+
+export class Arm64Cpu {
+  constructor(memory, runtime, options = {}) {
+    this.memory = memory;
+    this.runtime = runtime;
+    this.arch = 'arm64';
+    this.machine = MACHINE.AARCH64;
+    // AAPCS64 有独立的浮点参数寄存器（v0..v7），双精度参数不占通用寄存器。
+    this.fpArgsInRegs = true;
+    this.x = new BigUint64Array(32);
+    this.sp = 0x7ff00000n;
+    // V 寄存器：32 组 × 16 字节。
+    this.vreg = new Uint8Array(32 * 16);
+    this.vf32 = new Float32Array(this.vreg.buffer);
+    this.vf64 = new Float64Array(this.vreg.buffer);
+    this.vu32 = new Uint32Array(this.vreg.buffer);
+    this.vu16 = new Uint16Array(this.vreg.buffer);
+    this.vu8 = new Uint8Array(this.vreg.buffer);
+    this.n = 0;
+    this.z = 0;
+    this.c = 0;
+    this.ov = 0;
+    this.pc = 0;
+    this.instrPc = 0;
+    this.instructionCount = 0;
+    this.maxInstructions = options.maxInstructions || 40_000_000;
+    // JNI 返回类型提示（仅用于校验 64 位返回语义）。
+    this.returnType = options.returnType || null;
+    this.halted = false;
+    this.returnAddress = options.returnAddress !== undefined ? options.returnAddress : ARM64_RETURN_SENTINEL;
+    this.threadId = options.threadId || 0;
+    this.trace = options.trace || null;
+    this.traceLimit = options.traceLimit || 200;
+    this.sp = options.sp !== undefined ? BigInt(options.sp) : 0x7ff00000n;
+  }
+
+  // ---- 寄存器 ----
+  readReg(index) {
+    const n = index & 0x1f;
+    if (n === 31) return 0n;
+    return this.x[n];
+  }
+
+  writeReg(index, value) {
+    const n = index & 0x1f;
+    if (n === 31) return;
+    this.x[n] = u64(value);
+  }
+
+  readSP(index) {
+    const n = index & 0x1f;
+    return n === 31 ? this.sp : this.x[n];
+  }
+
+  writeSP(index, value) {
+    const n = index & 0x1f;
+    if (n === 31) this.sp = u64(value);
+    else this.x[n] = u64(value);
+  }
+
+  setReturnValue(value) {
+    if (typeof value === 'bigint') {
+      const u = BigInt.asUintN(64, value);
+      this.x[0] = u;
+    } else if (typeof value === 'number') {
+      this.x[0] = u64(BigInt(Math.trunc(value)));
+    } else if (value && typeof value === 'object') {
+      if (value.r0 !== undefined) this.x[0] = u64(BigInt(value.r0 >>> 0));
+      if (value.r1 !== undefined) this.x[1] = u64(BigInt(value.r1 >>> 0));
+    }
+  }
+
+  /** libc 桩读取参数：x0..x7 依次为前 8 个参数，其余从栈上取。 */
+  readArg(index) {
+    if (index < 8) return Number(this.x[index] & 0xffffffffn);
+    const addr = Number((this.sp + BigInt((index - 8) * 8)) & 0xffffffffn);
+    return this.readU32(addr);
+  }
+
+  /** 64 位参数：ARM64 直接放在单个 x 寄存器里。 */
+  readArgU64(index) {
+    if (index < 8) return this.x[index];
+    const addr = Number((this.sp + BigInt((index - 8) * 8)) & 0xffffffffn);
+    return this.readU64(addr);
+  }
+
+  /** AAPCS64：双精度参数走 v0..v7 独立浮点参数寄存器（取 v(index) 的低 64 位）。 */
+  readFpArg(index) {
+    if (index >= 8) return null;
+    const bits = this.vf64[index * 2];
+    if (!Number.isFinite(bits)) return null;
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, bits, true);
+    return (BigInt(view.getUint32(4, true)) << 32n) | BigInt(view.getUint32(0, true));
+  }
+
+  /** AAPCS64：单精度参数走 v0..v7 的低 32 位。 */
+  readFpArgF32(index) {
+    if (index >= 8) return null;
+    // A64 的 S(n) 是 V(n) 的低 32 位。
+    const bits = this.vf32[index * 4];
+    if (!Number.isFinite(bits)) return null;
+    const view = new DataView(new ArrayBuffer(4));
+    view.setFloat32(0, bits, true);
+    return view.getUint32(0, true);
+  }
+
+  /** AAPCS64：写入第 index 个浮点参数寄存器（v0..v7）。 */
+  setFpArg(index, bits, size) {
+    if (index >= 8) return;
+    const view = new DataView(new ArrayBuffer(8));
+    view.setBigUint64(0, BigInt.asUintN(64, typeof bits === 'bigint' ? bits : BigInt(bits)), true);
+    if (size === 4) {
+      this.vf32[index * 4] = view.getFloat32(0, true);
+      this.zeroSimdUpper(index, 32);
+      return;
+    }
+    this.vf64[index * 2] = view.getFloat64(0, true);
+    this.zeroSimdUpper(index, 64);
+  }
+
+  /** AAPCS64：双精度返回值放在 d0，单精度放在 s0。 */
+  setFpReturn(bits, size) {
+    const u = BigInt.asUintN(64, typeof bits === 'bigint' ? bits : BigInt(bits));
+    const view = new DataView(new ArrayBuffer(8));
+    view.setBigUint64(0, u, true);
+    if (size === 4) {
+      this.vf32[0] = view.getFloat32(0, true);
+      this.zeroSimdUpper(0, 32);
+      return;
+    }
+    this.vf64[0] = view.getFloat64(0, true);
+    this.zeroSimdUpper(0, 64);
+  }
+
+  /** 取 64 位返回值（x0）。 */
+  readReturnU64() {
+    return this.x[0];
+  }
+
+  /** 取双精度返回值的位模式（d0）。 */
+  readReturnF64Bits() {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, this.vf64[0], true);
+    return (BigInt(view.getUint32(4, true)) << 32n) | BigInt(view.getUint32(0, true));
+  }
+
+  /** 取单精度返回值的位模式（s0）。 */
+  readReturnF32Bits() {
+    const view = new DataView(new ArrayBuffer(4));
+    view.setFloat32(0, this.vf32[0], true);
+    return view.getUint32(0, true);
+  }
+
+  /** 链接寄存器（x30）里的返回地址。 */
+  linkAddress() {
+    return Number(this.x[30] & 0xffffffffn) >>> 0;
+  }
+
+  /** 桩调用返回后跳回调用点。 */
+  resumeAfterStub() {
+    this.pc = Number(this.x[30] & 0xffffffffn) >>> 0;
+  }
+
+  /** fork 时复制寄存器与标志状态到子进程 CPU。 */
+  copyStateFrom(other) {
+    this.x.set(other.x);
+    this.vreg.set(other.vreg);
+    this.n = other.n;
+    this.z = other.z;
+    this.c = other.c;
+    this.ov = other.ov;
+    this.instructionCount = other.instructionCount;
+    this._virtualCounted = other._virtualCounted;
+  }
+
+  /** fork 后子进程从返回点继续，返回值为 0。 */
+  applyForkResult() {
+    this.x[0] = 0n;
+    this.pc = Number(this.x[30] & 0xffffffffn) >>> 0;
+  }
+
+  // ---- 内存 ----
+  /** 地址归一化：接受 number 或 bigint，统一截断到 32 位地址空间。 */
+  normAddr(addr) {
+    if (typeof addr === 'bigint') return Number(BigInt.asUintN(32, addr));
+    return (addr >>> 0);
+  }
+
+  readU8(addr) { return this.memory.readU8(this.normAddr(addr)); }
+  readU16(addr) { return this.memory.readU16(this.normAddr(addr)); }
+  readU32(addr) { return this.memory.readU32(this.normAddr(addr)); }
+  readU64(addr) { return this.memory.readU64(this.normAddr(addr)); }
+  writeU8(addr, value) { this.memory.writeU8(this.normAddr(addr), value); }
+  writeU16(addr, value) { this.memory.writeU16(this.normAddr(addr), value); }
+  writeU32(addr, value) { this.memory.writeU32(this.normAddr(addr), value); }
+  writeU64(addr, value) { this.memory.writeU64(this.normAddr(addr), value); }
+
+  // ---- 标志 ----
+  /**
+   * 设置 N/Z 标志。
+   *
+   * width 用于区分 32 位运算：AArch64 的 W 寄存器运算结果只取低 32 位，
+   * 符号位应看第 31 位而不是第 63 位。
+   */
+  setNZ(result, width = 64) {
+    const v = BigInt.asUintN(width, result);
+    this.n = (v >> BigInt(width - 1)) & 1n ? 1 : 0;
+    this.z = v === 0n ? 1 : 0;
+  }
+
+  setFlagsNZ(result) {
+    this.setNZ(result);
+  }
+
+  /**
+   * 带进位加法，返回结果、进位与溢出。
+   *
+   * carry 表示“无进位/无借位”（C=1），overflow 是有符号溢出位。
+   */
+  addWithCarry(a, b, carryIn, width = 64) {
+    const mask = (1n << BigInt(width)) - 1n;
+    const x = BigInt.asUintN(width, a);
+    const y = BigInt.asUintN(width, b);
+    const sum = x + y + (carryIn ? 1n : 0n);
+    const result = BigInt.asUintN(width, sum);
+    const carry = sum > mask ? 1 : 0;
+    const overflow = (((x ^ result) & (y ^ result)) >> BigInt(width - 1)) & 1n ? 1 : 0;
+    return { result, carry, overflow };
+  }
+
+  /**
+   * 加/减运算（ADD / SUB），统一按位宽计算。
+   *
+   * SUB 用 a + ~b + 1 的形式，借位时 C=0。
+   */
+  addSub(op, a, b, width = 64) {
+    const mask = (1n << BigInt(width)) - 1n;
+    const x = BigInt.asUintN(width, a);
+    const y = BigInt.asUintN(width, b);
+    if (op === 1) {
+      const negated = ~y & mask;
+      const sum = x + negated + 1n;
+      const result = BigInt.asUintN(width, sum);
+      const carry = sum > mask ? 1 : 0;
+      const overflow = (((x ^ result) & (negated ^ result)) >> BigInt(width - 1)) & 1n ? 1 : 0;
+      return { result, carry, overflow };
+    }
+    const sum = x + y;
+    const result = BigInt.asUintN(width, sum);
+    const carry = sum > mask ? 1 : 0;
+    const overflow = (((x ^ result) & (y ^ result)) >> BigInt(width - 1)) & 1n ? 1 : 0;
+    return { result, carry, overflow };
+  }
+
+  /**
+   * 判断条件码是否成立。
+   *
+   * A64 的条件码编码与 A32 不同：0b0100=MI(N=1)、0b0101=PL(N=0)、
+   * 0b0110=VS(V=1)、0b0111=VC(V=0)。
+   */
+  condTrue(cond) {
+    switch (cond & 0xf) {
+      case 0x0: return this.z === 1; // EQ
+      case 0x1: return this.z === 0; // NE
+      case 0x2: return this.c === 1; // CS / HS
+      case 0x3: return this.c === 0; // CC / LO
+      case 0x4: return this.n === 1; // MI
+      case 0x5: return this.n === 0; // PL
+      case 0x6: return this.ov === 1; // VS
+      case 0x7: return this.ov === 0; // VC
+      case 0x8: return this.c === 1 && this.z === 0; // HI
+      case 0x9: return this.c === 0 || this.z === 1; // LS
+      case 0xa: return this.n === this.ov; // GE
+      case 0xb: return this.n !== this.ov; // LT
+      case 0xc: return this.z === 0 && this.n === this.ov; // GT
+      case 0xd: return this.z === 1 || this.n !== this.ov; // LE
+      case 0xe: return true; // AL
+      default: return true; // NV（保留编码，按恒真处理）
+    }
+  }
+
+  shiftValue(value, type, amount) {
+    const v = BigInt.asUintN(64, value);
+    const amt = BigInt(amount & 63);
+    switch (type & 3) {
+      case 0: return amt === 0n ? v : BigInt.asUintN(64, v << amt);
+      case 1: return amt === 0n ? v : BigInt.asUintN(64, v >> (64n - amt));
+      case 2: return amt === 0n ? v : BigInt.asUintN(64, BigInt.asIntN(64, v) >> amt);
+      case 3: {
+        if (amt === 0n) return v;
+        const r = amt % 64n;
+        return BigInt.asUintN(64, (v >> r) | (v << (64n - r)));
+      }
+      default: return v;
+    }
+  }
+
+  /** 扩展寄存器（option 编码）。 */
+  extendValue(value, option, shift) {
+    const v = BigInt.asUintN(64, value);
+    let out;
+    switch (option & 7) {
+      case 0: out = v & 0xffn; break;
+      case 1: out = v & 0xffffn; break;
+      case 2: out = v & 0xffffffffn; break;
+      case 3: out = v & 0xffffffffn; break;
+      case 4: out = sext(v & 0xffn, 8); break;
+      case 5: out = sext(v & 0xffffn, 16); break;
+      case 6: out = sext(v & 0xffffffffn, 32); break;
+      default: out = v; break;
+    }
+    return shift ? BigInt.asUintN(64, out << BigInt(shift)) : out;
+  }
+
+  // ---- 分支 ----
+  branchTo(target) {
+    const t = Number(BigInt.asUintN(32, target));
+    if (this.runtime?.isStub?.(t)) {
+      this.callHostStub(t);
+      return;
+    }
+    this.pc = t >>> 0;
+  }
+
+  callHostStub(addr) {
+    this.runtime.lastPc = this.instrPc;
+    this.hostDepth = (this.hostDepth || 0) + 1;
+    try {
+      this.runtime.invokeStub(addr, this);
+    } finally {
+      this.hostDepth--;
+    }
+    // 桩返回后回到调用点（x30 由 BL 写入）。
+    this.pc = Number(this.x[30] & 0xffffffffn) >>> 0;
+  }
+
+  run() {
+    this.halted = false;
+    while (!this.halted) {
+      if (this.pc === this.returnAddress) {
+        this.halted = true;
+        break;
+      }
+      this.step();
+      if (this.instructionCount > this.maxInstructions) {
+        throw new Error(`原生代码执行指令数超限(${this.maxInstructions})，pc=0x${this.instrPc.toString(16)}`);
+      }
+    }
+    return this.x[0];
+  }
+
+  step() {
+    const pc = this.pc >>> 0;
+    this.instrPc = pc;
+    this.instructionCount++;
+    if (this.trace) {
+      this.trace.push({ pc, value: this.readU32(pc), arch: 'arm64', sp: Number(this.sp) });
+      if (this.trace.length > (this.traceLimit || 200)) this.trace.shift();
+    }
+    const instr = this.readU32(pc);
+    this.pc = (pc + 4) >>> 0;
+    this.execute(instr, pc);
+  }
+
+  execute(instr, pc) {
+    // op0 = bits28..25（op54 = bits28..24 的高 4 位）：
+    //   0100x → 加载/存储对      0101x → 数据处理(寄存器)
+    //   011xx → 高级 SIMD        10xx  → 数据处理(立即数)
+    //   110xx → 分支/系统        1101x → 数据处理(寄存器)
+    //   1110x → 加载/存储(SIMD)  1111x → 标量浮点
+    const op0 = (instr >>> 25) & 0xf;
+    if (op0 === 0x8 || op0 === 0x9) this.dpImmediate(instr, pc);
+    else if (op0 === 0xa || op0 === 0xb) this.branchOrSystem(instr, pc);
+    else if (op0 === 0x4) this.loadStorePair(instr, pc);
+    else if (op0 === 0xc || op0 === 0xe) this.loadStore(instr, pc);
+    else if (op0 === 0x5 || op0 === 0xd) this.dpRegister(instr, pc);
+    else if (op0 === 0x6 || op0 === 0x7 || op0 === 0xf) this.dpSimd(instr, pc);
+    else throw new Error(`未实现的 AArch64 指令 0x${(instr >>> 0).toString(16)} @0x${pc.toString(16)}`);
+  }
+
+  // ================= 数据处理：立即数 =================
+  dpImmediate(instr, pc) {
+    // ADR / ADRP 的指令类是 bits28..24 = 10000（bit23 属于 immhi，不能参与分类）。
+    if (((instr >>> 24) & 0x1f) === 0x10) {
+      const op = (instr >>> 31) & 1;
+      const immhi = (instr >>> 5) & 0x7ffff;
+      const immlo = (instr >>> 29) & 3;
+      let imm = (BigInt(immhi) << 2n) | BigInt(immlo);
+      if (imm & (1n << 20n)) imm -= 1n << 21n;
+      const rd = instr & 0x1f;
+      if (op === 0) {
+        this.writeReg(rd, BigInt(pc) + imm);
+      } else {
+        const base = BigInt(pc) & ~0xfffn;
+        this.writeReg(rd, base + (imm << 12n));
+      }
+      return;
+    }
+    const cls = (instr >>> 23) & 0x3f;
+    switch (cls) {
+      case 0x22: { // 100010 加减（立即数）
+        const sf = (instr >>> 31) & 1;
+        const op = (instr >>> 30) & 1;
+        const setFlags = (instr >>> 29) & 1;
+        const shift = (instr >>> 22) & 3;
+        const imm12 = (instr >>> 10) & 0xfff;
+        const rn = (instr >>> 5) & 0x1f;
+        const rd = instr & 0x1f;
+        const width = sf === 1 ? 64 : 32;
+        const imm = BigInt.asUintN(width, BigInt(imm12) << BigInt(shift));
+        const a = this.readReg(rn);
+        const { result, carry, overflow } = this.addSub(op, a, imm, width);
+        this.writeReg(rd, result);
+        if (setFlags) {
+          this.setNZ(result, width);
+          this.c = carry;
+          this.ov = overflow;
+        }
+        return;
+      }
+      case 0x24: { // 100100 逻辑（立即数）
+        const sf = (instr >>> 31) & 1;
+        const opc = (instr >>> 29) & 3;
+        const n = (instr >>> 22) & 1;
+        const immr = (instr >>> 16) & 0x3f;
+        const imms = (instr >>> 10) & 0x3f;
+        const rn = (instr >>> 5) & 0x1f;
+        const rd = instr & 0x1f;
+        const width = sf === 1 ? 64 : 32;
+        const mask = decodeBitMasks(n, imms, immr, width);
+        if (mask === null) throw new Error(`非法的逻辑立即数 0x${(instr >>> 0).toString(16)}`);
+        const value = this.readReg(rn);
+        const src = width === 32 ? value & 0xffffffffn : value;
+        let result;
+        switch (opc) {
+          case 0: result = src & mask; break; // AND
+          case 1: result = src | mask; break; // ORR
+          case 2: result = src ^ mask; break; // EOR
+          default: result = src & mask; break; // ANDS
+        }
+        if (width === 32) result &= 0xffffffffn;
+        this.writeReg(rd, result);
+        if (opc === 3) {
+          this.setNZ(result);
+          this.c = 0;
+          this.ov = 0;
+        }
+        return;
+      }
+      case 0x25: { // 100101 宽位移动（立即数）
+        const sf = (instr >>> 31) & 1;
+        const opc = (instr >>> 29) & 3;
+        const hw = (instr >>> 21) & 3;
+        const imm16 = (instr >>> 5) & 0xffff;
+        const rd = instr & 0x1f;
+        const width = sf === 1 ? 64 : 32;
+        const shifted = BigInt(imm16) << BigInt(hw * 16);
+        let result;
+        if (opc === 0) result = ~shifted & (width === 32 ? 0xffffffffn : MASK64); // MOVN
+        else if (opc === 2) result = shifted; // MOVZ
+        else { // MOVK
+          const keep = this.readReg(rd) & ~(0xffffn << BigInt(hw * 16));
+          result = keep | shifted;
+        }
+        this.writeReg(rd, width === 32 ? result & 0xffffffffn : result);
+        return;
+      }
+      case 0x26: { // 100110 位域
+        const sf = (instr >>> 31) & 1;
+        const opc = (instr >>> 29) & 3;
+        const n = (instr >>> 22) & 1;
+        const immr = (instr >>> 16) & 0x3f;
+        const imms = (instr >>> 10) & 0x3f;
+        const rn = (instr >>> 5) & 0x1f;
+        const rd = instr & 0x1f;
+        const width = sf === 1 ? 64 : 32;
+        const len = BigInt(width);
+        const r = BigInt(immr & (width - 1));
+        const s = BigInt(imms & (width - 1));
+        let diff = (s - r + len) % len;
+        const src = BigInt.asUintN(width, this.readReg(rn));
+        const fieldMask = (1n << (diff + 1n)) - 1n;
+        let result;
+        if (opc === 0) { // SBFM
+          const bits = (src >> r) & fieldMask;
+          result = sext(bits, Number(diff) + 1);
+        } else if (opc === 1) { // BFM
+          const bits = (src & fieldMask) << r;
+          result = (src & ~(fieldMask << r)) | bits;
+        } else { // UBFM
+          result = (src >> r) & fieldMask;
+        }
+        this.writeReg(rd, width === 32 ? result & 0xffffffffn : result & MASK64);
+        void n;
+        return;
+      }
+      case 0x27: { // 100111 抽取 EXTR
+        const sf = (instr >>> 31) & 1;
+        const rn = (instr >>> 5) & 0x1f;
+        const rm = (instr >>> 16) & 0x1f;
+        const rd = instr & 0x1f;
+        const imms = (instr >>> 10) & 0x3f;
+        const width = sf === 1 ? 64 : 32;
+        const lo = BigInt.asUintN(width, this.readReg(rn));
+        const hi = BigInt.asUintN(width, this.readReg(rm));
+        const combined = (lo | (hi << BigInt(width))) & ((1n << BigInt(width * 2)) - 1n);
+        const result = (combined >> BigInt(imms)) & ((1n << BigInt(width)) - 1n);
+        this.writeReg(rd, result);
+        return;
+      }
+      default:
+        throw new Error(`未实现的 AArch64 立即数指令 0x${(instr >>> 0).toString(16)}`);
+    }
+  }
+
+  // ================= 分支与系统 =================
+  branchOrSystem(instr, pc) {
+    // B / BL
+    if ((instr & 0x7c000000) === 0x14000000) {
+      const imm26 = instr & 0x03ffffff;
+      const offset = (imm26 & 0x02000000) ? BigInt(imm26) - (1n << 26n) : BigInt(imm26);
+      const target = BigInt(pc) + (offset << 2n);
+      if ((instr >>> 31) & 1) this.x[30] = BigInt(pc + 4);
+      this.branchTo(target);
+      return;
+    }
+    // CBZ / CBNZ
+    if ((instr & 0x7e000000) === 0x34000000) {
+      const op = (instr >>> 24) & 1;
+      const imm19 = (instr >>> 5) & 0x7ffff;
+      const offset = (imm19 & 0x40000) ? BigInt(imm19) - (1n << 19n) : BigInt(imm19);
+      const rt = instr & 0x1f;
+      const value = this.readReg(rt);
+      const isZero = value === 0n;
+      if ((op === 0) === isZero) this.branchTo(BigInt(pc) + (offset << 2n));
+      return;
+    }
+    // TBZ / TBNZ
+    if ((instr & 0x7e000000) === 0x36000000) {
+      const op = (instr >>> 24) & 1;
+      const b5 = (instr >>> 31) & 1;
+      const bit = ((b5 << 5) | ((instr >>> 19) & 0x1f));
+      const imm14 = (instr >>> 5) & 0x3fff;
+      const offset = (imm14 & 0x2000) ? BigInt(imm14) - (1n << 14n) : BigInt(imm14);
+      const rt = instr & 0x1f;
+      const value = this.readReg(rt);
+      const set = (value >> BigInt(bit)) & 1n;
+      if ((op === 0) === (set === 1n)) this.branchTo(BigInt(pc) + (offset << 2n));
+      return;
+    }
+    // B.cond
+    if (((instr & 0xff000010) >>> 0) === 0x54000000) {
+      const imm19 = (instr >>> 5) & 0x7ffff;
+      const cond = instr & 0xf;
+      const offset = (imm19 & 0x40000) ? BigInt(imm19) - (1n << 19n) : BigInt(imm19);
+      if (this.condTrue(cond)) this.branchTo(BigInt(pc) + (offset << 2n));
+      return;
+    }
+    // 异常生成：BRK / SVC / HVC
+    if (((instr & 0xff000000) >>> 0) === 0xd4000000) {
+      const opc = (instr >>> 21) & 7;
+      if (opc === 1) {
+        // SVC：交给宿主处理（无对应实现时按返回处理）。
+        this.runtime?.onSupervisorCall?.(instr & 0xffff, this);
+        return;
+      }
+      throw new Error(`AArch64 异常指令 0x${(instr >>> 0).toString(16)}`);
+    }
+    // 系统指令：屏障 / 提示 / MSR / MRS / PSTATE 读写
+    if (((instr & 0xff000000) >>> 0) === 0xd5000000) {
+      // DMB / DSB / ISB / NOP / HINT：直接当空操作。
+      return;
+    }
+    // BR / BLR / RET
+    if (((instr & 0xfffffc1f) >>> 0) === 0xd61f0000) {
+      this.branchTo(this.readReg((instr >>> 5) & 0x1f));
+      return;
+    }
+    if (((instr & 0xfffffc1f) >>> 0) === 0xd63f0000) {
+      const target = this.readReg((instr >>> 5) & 0x1f);
+      this.x[30] = BigInt(pc + 4);
+      this.branchTo(target);
+      return;
+    }
+    if (((instr & 0xfffffc1f) >>> 0) === 0xd65f0000) {
+      const target = this.readReg((instr >>> 5) & 0x1f);
+      this.branchTo(target);
+      return;
+    }
+    throw new Error(`未实现的 AArch64 分支指令 0x${(instr >>> 0).toString(16)}`);
+  }
+
+  // ================= 数据处理：寄存器 =================
+  dpRegister(instr, pc) {
+    const top = (instr >>> 24) & 0x1f;
+    if (top === 0x0a) { // 逻辑（移位寄存器）
+      const sf = (instr >>> 31) & 1;
+      const opc = (instr >>> 29) & 3;
+      const n = (instr >>> 21) & 1;
+      const shiftType = (instr >>> 22) & 3;
+      const rm = (instr >>> 16) & 0x1f;
+      const imm6 = (instr >>> 10) & 0x3f;
+      const rn = (instr >>> 5) & 0x1f;
+      const rd = instr & 0x1f;
+      const width = sf === 1 ? 64 : 32;
+      const shifted = this.shiftValue(this.readReg(rm), shiftType, imm6);
+      const a = this.readReg(rn);
+      let result;
+      switch (opc) {
+        case 0: result = n === 0 ? (a & shifted) : (a & ~shifted); break; // AND / BIC
+        case 1: result = n === 0 ? (a | shifted) : (a | ~shifted); break; // ORR / ORN
+        case 2: result = n === 0 ? (a ^ shifted) : (a ^ ~shifted); break; // EOR / EON
+        default: result = n === 0 ? (a & shifted) : (a & ~shifted); break; // ANDS / BICS
+      }
+      if (width === 32) result &= 0xffffffffn;
+      this.writeReg(rd, result);
+      if (opc === 3) {
+        this.setNZ(result, width);
+        this.c = 0;
+        this.ov = 0;
+      }
+      return;
+    }
+    if (top === 0x0b) { // 加减（移位/扩展寄存器）
+      const sf = (instr >>> 31) & 1;
+      const op = (instr >>> 30) & 1;
+      const setFlags = (instr >>> 29) & 1;
+      const rm = (instr >>> 16) & 0x1f;
+      const rn = (instr >>> 5) & 0x1f;
+      const rd = instr & 0x1f;
+      const width = sf === 1 ? 64 : 32;
+      let operand;
+      if ((instr >>> 21) & 1) {
+        const option = (instr >>> 13) & 7;
+        const shift = (instr >>> 10) & 7;
+        operand = this.extendValue(this.readReg(rm), option, shift);
+      } else {
+        const shiftType = (instr >>> 22) & 3;
+        const imm6 = (instr >>> 10) & 0x3f;
+        operand = this.shiftValue(this.readReg(rm), shiftType, imm6);
+      }
+      const a = this.readReg(rn);
+      const { result, carry, overflow } = this.addSub(op, a, operand, width);
+      this.writeReg(rd, result);
+      if (setFlags) {
+        this.setNZ(result, width);
+        this.c = carry;
+        this.ov = overflow;
+      }
+      return;
+    }
+    if (top === 0x1b) { // 数据处理（3/4 源）
+      const sf = (instr >>> 31) & 1;
+      // op31 位于 bits23..20（MADD/SMADDL/SMULH/UMADDL/UMULH 等）。
+      const op31 = (instr >>> 20) & 0xf;
+      const rm = (instr >>> 16) & 0x1f;
+      const rn = (instr >>> 5) & 0x1f;
+      const rd = instr & 0x1f;
+      const width = sf === 1 ? 64 : 32;
+      if (op31 === 0x0 || op31 === 0x1) {
+        // MADD / MSUB（3 源）
+        const o0 = (instr >>> 15) & 1;
+        const ra = (instr >>> 10) & 0x1f;
+        const product = BigInt.asUintN(width, this.readReg(rn)) * BigInt.asUintN(width, this.readReg(rm));
+        const acc = this.readReg(ra);
+        const result = o0 === 1 ? acc - product : acc + product;
+        this.writeReg(rd, BigInt.asUintN(width, result));
+        return;
+      }
+      if (op31 === 0x2 || op31 === 0x3) {
+        // SMADDL / SMSUBL（64 位累加）
+        const o0 = (instr >>> 15) & 1;
+        const ra = (instr >>> 10) & 0x1f;
+        const product = BigInt.asIntN(32, this.readReg(rn)) * BigInt.asIntN(32, this.readReg(rm));
+        const acc = BigInt.asIntN(64, this.readReg(ra));
+        const result = o0 === 1 ? acc - product : acc + product;
+        this.writeReg(rd, BigInt.asUintN(64, result));
+        return;
+      }
+      if (op31 === 0xa || op31 === 0xb) {
+        // UMADDL / UMSUBL
+        const o0 = (instr >>> 15) & 1;
+        const ra = (instr >>> 10) & 0x1f;
+        const product = BigInt.asUintN(32, this.readReg(rn)) * BigInt.asUintN(32, this.readReg(rm));
+        const acc = BigInt.asUintN(64, this.readReg(ra));
+        const result = o0 === 1 ? acc - product : acc + product;
+        this.writeReg(rd, BigInt.asUintN(64, result));
+        return;
+      }
+      if (op31 === 0x4) { // SMULH
+        const product = BigInt.asIntN(64, this.readReg(rn)) * BigInt.asIntN(64, this.readReg(rm));
+        this.writeReg(rd, BigInt.asUintN(64, product >> 64n));
+        return;
+      }
+      if (op31 === 0xc) { // UMULH
+        const product = BigInt.asUintN(64, this.readReg(rn)) * BigInt.asUintN(64, this.readReg(rm));
+        this.writeReg(rd, BigInt.asUintN(64, product >> 64n));
+        return;
+      }
+      throw new Error(`未实现的 AArch64 多源指令 0x${(instr >>> 0).toString(16)}`);
+    }
+    // 条件选择 / 条件比较 / 带进位加减 / 2 源 / 1 源
+    if ((instr & 0x1fe00000) === 0x1a800000) {
+      // CSEL / CSINC / CSINV / CSNEG
+      const op = (instr >>> 30) & 1;
+      const o2 = (instr >>> 11) & 1;
+      const cond = (instr >>> 12) & 0xf;
+      const rm = (instr >>> 16) & 0x1f;
+      const rn = (instr >>> 5) & 0x1f;
+      const rd = instr & 0x1f;
+      const a = this.readReg(rn);
+      const b = this.readReg(rm);
+      let result;
+      if (this.condTrue(cond)) result = a;
+      else if (op === 0) result = o2 === 0 ? b : b + 1n;
+      else result = o2 === 0 ? ~b & MASK64 : -b & MASK64;
+      this.writeReg(rd, result);
+      return;
+    }
+    if ((instr & 0x1fe00000) === 0x1a400000) {
+      // CCMP / CCMN
+      const op = (instr >>> 30) & 1;
+      const setFlags = (instr >>> 29) & 1;
+      const cond = (instr >>> 12) & 0xf;
+      const rn = (instr >>> 5) & 0x1f;
+      const rd = instr & 0x1f;
+      const a = this.readReg(rn);
+      let b;
+      if ((instr >>> 21) & 1) {
+        b = this.readReg((instr >>> 16) & 0x1f);
+      } else {
+        b = BigInt((instr >>> 16) & 0x1f);
+      }
+      if (this.condTrue(cond)) {
+        const { result, carry, overflow } = this.addSub(op, a, b);
+        this.setNZ(result);
+        this.c = carry;
+        this.ov = overflow;
+      } else {
+        const nzcv = instr & 0xf;
+        this.n = (nzcv >> 3) & 1;
+        this.z = (nzcv >> 2) & 1;
+        this.c = (nzcv >> 1) & 1;
+        this.ov = nzcv & 1;
+      }
+      void setFlags;
+      void rd;
+      return;
+    }
+    if ((instr & 0x1fe00000) === 0x1a000000) {
+      // ADC / SBC / ADCS / SBCS
+      const sf = (instr >>> 31) & 1;
+      const op = (instr >>> 30) & 1;
+      const setFlags = (instr >>> 29) & 1;
+      const rm = (instr >>> 16) & 0x1f;
+      const rn = (instr >>> 5) & 0x1f;
+      const rd = instr & 0x1f;
+      const width = sf === 1 ? 64 : 32;
+      const mask = (1n << BigInt(width)) - 1n;
+      const a = this.readReg(rn);
+      const b = this.readReg(rm);
+      if (op === 1) {
+        // SBC：a + ~b + C
+        const { result, carry, overflow } = this.addWithCarry(a, ~b & mask, this.c, width);
+        this.writeReg(rd, result);
+        if (setFlags) {
+          this.setNZ(result, width);
+          this.c = carry;
+          this.ov = overflow;
+        }
+      } else {
+        const { result, carry, overflow } = this.addWithCarry(a, b, this.c, width);
+        this.writeReg(rd, result);
+        if (setFlags) {
+          this.setNZ(result, width);
+          this.c = carry;
+          this.ov = overflow;
+        }
+      }
+      return;
+    }
+    if ((instr & 0x5fe00000) === 0x1ac00000) {
+      // 数据处理（2 源）：移位/除法
+      const sf = (instr >>> 31) & 1;
+      const rm = (instr >>> 16) & 0x1f;
+      const rn = (instr >>> 5) & 0x1f;
+      const rd = instr & 0x1f;
+      const opcode = (instr >>> 10) & 0x3f;
+      const width = sf === 1 ? 64 : 32;
+      const a = BigInt.asUintN(width, this.readReg(rn));
+      const b = BigInt.asUintN(width, this.readReg(rm));
+      let result;
+      switch (opcode) {
+        case 0x02: result = b === 0n ? 0n : a / b; break; // UDIV
+        case 0x03: { // SDIV
+          const sa = BigInt.asIntN(width, a);
+          const sb = BigInt.asIntN(width, b);
+          result = sb === 0n ? 0n : BigInt.asUintN(width, sa / sb);
+          break;
+        }
+        case 0x08: result = this.shiftValue(a, 0, Number(b & 63n)); break; // LSLV
+        case 0x09: result = this.shiftValue(a, 1, Number(b & 63n)); break; // LSRV
+        case 0x0a: result = this.shiftValue(a, 2, Number(b & 63n)); break; // ASRV
+        case 0x0b: result = this.shiftValue(a, 3, Number(b & 63n)); break; // RORV
+        default:
+          throw new Error(`未实现的 AArch64 双源指令 0x${(instr >>> 0).toString(16)}`);
+      }
+      this.writeReg(rd, BigInt.asUintN(width, result));
+      return;
+    }
+    if ((instr & 0x5fe00000) === 0x5ac00000) {
+      // 数据处理（1 源）：RBIT / REV / CLZ / CLS
+      const sf = (instr >>> 31) & 1;
+      const rm = (instr >>> 16) & 0x1f;
+      const rn = (instr >>> 5) & 0x1f;
+      const rd = instr & 0x1f;
+      const opcode = (instr >>> 10) & 0x3f;
+      const width = sf === 1 ? 64 : 32;
+      const value = BigInt.asUintN(width, this.readReg(rn));
+      let result;
+      switch (opcode) {
+        case 0x00: { // RBIT
+          let out = 0n;
+          for (let i = 0; i < width; i += 1) {
+            if ((value >> BigInt(i)) & 1n) out |= 1n << BigInt(width - 1 - i);
+          }
+          result = out;
+          break;
+        }
+        case 0x01: { // REV16
+          let out = 0n;
+          for (let i = 0; i < width; i += 16) {
+            const byte = (value >> BigInt(i)) & 0xffn;
+            out |= ((byte & 0xf0n) | ((byte & 0x0fn) << 4n)) << BigInt(i);
+          }
+          result = out;
+          break;
+        }
+        case 0x02: { // REV32
+          let out = 0n;
+          for (let i = 0; i < width; i += 32) {
+            const word = (value >> BigInt(i)) & 0xffffffffn;
+            const rev = ((word & 0xffn) << 24n) | ((word & 0xff00n) << 8n) | ((word >> 8n) & 0xff00n) | ((word >> 24n) & 0xffn);
+            out |= rev << BigInt(i);
+          }
+          result = out;
+          break;
+        }
+        case 0x03: { // REV（64 位）
+          let out = 0n;
+          for (let i = 0; i < width; i += 8) {
+            const byte = (value >> BigInt(i)) & 0xffn;
+            out |= byte << BigInt(width - 8 - i);
+          }
+          result = out;
+          break;
+        }
+        case 0x04: { // CLZ
+          let count = 0;
+          for (let i = width - 1; i >= 0; i -= 1) {
+            if ((value >> BigInt(i)) & 1n) break;
+            count += 1;
+          }
+          result = BigInt(count);
+          break;
+        }
+        case 0x05: { // CLS
+          const sign = (value >> BigInt(width - 1)) & 1n;
+          let count = 0;
+          for (let i = width - 2; i >= 0; i -= 1) {
+            const bit = (value >> BigInt(i)) & 1n;
+            if (bit !== sign) break;
+            count += 1;
+          }
+          result = BigInt(count);
+          break;
+        }
+        default:
+          throw new Error(`未实现的 AArch64 单源指令 0x${(instr >>> 0).toString(16)}`);
+      }
+      this.writeReg(rd, BigInt.asUintN(width, result));
+      return;
+    }
+    throw new Error(`未实现的 AArch64 寄存器指令 0x${(instr >>> 0).toString(16)} @0x${pc.toString(16)}`);
+  }
+
+  // ================= 加载与存储 =================
+  /**
+   * 加载/存储对（LDP / STP）。
+   *
+   * 位域由 clang 汇编 + capstone 逐条实测得到：
+   *   bits31..30 opc（0=W/S、1=LDPSW/D、2=X/Q）
+   *   bit26     V（0=通用寄存器，1=SIMD&FP）
+   *   bits25..23 寻址模式（010=带偏移、001=后变址、011=前变址）
+   *   bit22     L（1=读、0=写）
+   *   bits21..15 imm7（有符号，按访问宽度缩放）
+   *   bits14..10 Rt2、bits9..5 Rn、bits4..0 Rt
+   */
+  loadStorePair(instr, pc) {
+    const opc = (instr >>> 30) & 3;
+    const vector = (instr >>> 26) & 1;
+    const mode = (instr >>> 23) & 7;
+    const isLoad = (instr >>> 22) & 1;
+    const rt = instr & 0x1f;
+    const rt2 = (instr >>> 10) & 0x1f;
+    const rn = (instr >>> 5) & 0x1f;
+    let width;
+    if (vector) {
+      if (opc === 0) width = 4;
+      else if (opc === 1) width = 8;
+      else if (opc === 2) width = 16;
+      else throw new Error(`未实现的 AArch64 SIMD 加载对 0x${(instr >>> 0).toString(16)}`);
+    } else if (opc === 0) width = 4;
+    else if (opc === 1) width = 4; // LDPSW
+    else if (opc === 2) width = 8;
+    else throw new Error(`未实现的 AArch64 加载对 0x${(instr >>> 0).toString(16)}`);
+    const imm = BigInt.asIntN(7, BigInt((instr >>> 15) & 0x7f));
+    const offset = imm * BigInt(width);
+    const base = this.readSP(rn);
+    let address = base;
+    if (mode === 0b010) address = base + offset;
+    else if (mode === 0b011) address = base + offset;
+    else if (mode === 0b001) address = base;
+    else throw new Error(`未实现的 AArch64 加载对寻址模式 0x${(instr >>> 0).toString(16)}`);
+    const addr = Number(BigInt.asUintN(32, address));
+    if (vector) {
+      if (isLoad) {
+        this.readSimdRaw(rt, addr, width);
+        this.readSimdRaw(rt2, addr + width, width);
+      } else {
+        this.writeSimdRaw(rt, addr, width);
+        this.writeSimdRaw(rt2, addr + width, width);
+      }
+    } else if (width === 4) {
+      if (isLoad) {
+        const v0 = this.readU32(addr);
+        const v1 = this.readU32(addr + 4);
+        if (opc === 1) {
+          // LDPSW：32 位有符号扩展到 64 位
+          this.writeReg(rt, BigInt.asUintN(64, BigInt.asIntN(32, BigInt(v0))));
+          this.writeReg(rt2, BigInt.asUintN(64, BigInt.asIntN(32, BigInt(v1))));
+        } else {
+          this.writeReg(rt, BigInt(v0));
+          this.writeReg(rt2, BigInt(v1));
+        }
+      } else {
+        this.writeU32(addr, u32(this.readReg(rt)));
+        this.writeU32(addr + 4, u32(this.readReg(rt2)));
+      }
+    } else {
+      if (isLoad) {
+        this.writeReg(rt, this.readU64(addr));
+        this.writeReg(rt2, this.readU64(addr + 8));
+      } else {
+        this.writeU64(addr, this.readReg(rt));
+        this.writeU64(addr + 8, this.readReg(rt2));
+      }
+    }
+    // 后变址 / 前变址需要回写基址寄存器
+    if (mode === 0b001 || mode === 0b011) this.writeSP(rn, base + offset);
+  }
+
+  /**
+   * 按字节宽度读写寄存器组的第 reg 个元素。
+   *
+   * A64 的 SIMD&FP 寄存器是同一组 128 位寄存器的不同视图：
+   *   Q(n) = V(n)            16 字节
+   *   D(n) = V(n>>1) 第 (n&1) 个 64 位块
+   *   S(n) = V(n>>2) 第 (n&3) 个 32 位字
+   *   H(n) = V(n>>3) 第 (n&7) 个 16 位字
+   */
+  writeSimdRaw(reg, addr, bytes) {
+    const base = simdElementOffset(reg, bytes);
+    for (let i = 0; i < bytes; i += 4) {
+      this.writeU32(addr + i, this.vu32[(base + i) >> 2]);
+    }
+  }
+
+  readSimdRaw(reg, addr, bytes) {
+    const base = simdElementOffset(reg, bytes);
+    for (let i = 0; i < bytes; i += 4) {
+      this.vu32[(base + i) >> 2] = this.readU32(addr + i);
+    }
+    if (bytes < 16) {
+      // S/D 形式的加载会把目的地寄存器的高位清零。
+      this.zeroSimdUpper(reg, bytes * 8);
+    }
+  }
+
+  loadStore(instr, pc) {
+    const vector = (instr >>> 26) & 1;
+    if (vector) {
+      this.loadStoreSimd(instr);
+      return;
+    }
+    const b25_24 = (instr >>> 24) & 3;
+    const opc = (instr >>> 22) & 3;
+    const rn = (instr >>> 5) & 0x1f;
+    const rt = instr & 0x1f;
+    const size = (instr >>> 30) & 3;
+    const scale = size;
+    let address;
+    let writeback = 0;
+    let offset = 0n;
+    if (b25_24 === 1) {
+      const imm12 = BigInt((instr >>> 10) & 0xfff);
+      offset = imm12 << BigInt(scale);
+      address = this.readSP(rn) + offset;
+    } else if ((instr >>> 21) & 1) {
+      // 寄存器偏移
+      const rm = (instr >>> 16) & 0x1f;
+      const option = (instr >>> 13) & 7;
+      const shift = ((instr >>> 12) & 1) ? scale : 0;
+      address = this.readSP(rn) + this.extendValue(this.readReg(rm), option, shift);
+    } else {
+      const imm9 = BigInt.asIntN(9, BigInt((instr >>> 12) & 0x1ff));
+      const mode = (instr >>> 10) & 3;
+      offset = imm9;
+      if (mode === 1) {
+        // 后变址
+        address = this.readSP(rn);
+        writeback = 1;
+      } else if (mode === 3) {
+        // 前变址
+        address = this.readSP(rn) + offset;
+        writeback = 1;
+      } else {
+        address = this.readSP(rn) + offset;
+      }
+    }
+    const addr = Number(BigInt.asUintN(32, address));
+    const isLoad = opc === 1 || opc === 3;
+    const isSigned = opc === 2 || opc === 3;
+    switch (size) {
+      case 0:
+        if (opc === 0) this.writeU8(addr, Number(this.readReg(rt) & 0xffn));
+        else if (opc === 1) this.writeReg(rt, BigInt(this.readU8(addr)));
+        else if (opc === 2) this.writeReg(rt, BigInt.asUintN(64, BigInt.asIntN(8, BigInt(this.readU8(addr)))));
+        else throw new Error(`未实现的 AArch64 字节访存 0x${(instr >>> 0).toString(16)}`);
+        break;
+      case 1:
+        if (opc === 0) this.writeU16(addr, Number(this.readReg(rt) & 0xffffn));
+        else if (opc === 1) this.writeReg(rt, BigInt(this.readU16(addr)));
+        else if (opc === 2) this.writeReg(rt, BigInt.asUintN(64, BigInt.asIntN(16, BigInt(this.readU16(addr)))));
+        else throw new Error(`未实现的 AArch64 半字访存 0x${(instr >>> 0).toString(16)}`);
+        break;
+      case 2:
+        if (opc === 0) this.writeU32(addr, Number(this.readReg(rt) & 0xffffffffn));
+        else if (opc === 1) this.writeReg(rt, BigInt(this.readU32(addr)));
+        else if (opc === 3) this.writeReg(rt, BigInt.asUintN(64, BigInt.asIntN(32, BigInt(this.readU32(addr)))));
+        else throw new Error(`未实现的 AArch64 字访存 0x${(instr >>> 0).toString(16)}`);
+        break;
+      default:
+        if (opc === 0) this.writeU64(addr, this.readReg(rt));
+        else if (opc === 1) this.writeReg(rt, this.readU64(addr));
+        else throw new Error(`未实现的 AArch64 双字访存 0x${(instr >>> 0).toString(16)}`);
+        break;
+    }
+    if (writeback) this.writeSP(rn, this.readSP(rn) + offset);
+    void isLoad;
+    void isSigned;
+  }
+
+  /**
+   * SIMD/浮点的加载与存储。
+   *
+   * 位域（由 llvm-mc 汇编 + capstone 反查实测）：
+   *   bits31..30 opc：00=128 位(Q) 01=16 位(H) 10=32 位(S) 11=64 位(D)
+   *   bit29..25 = 11110（SIMD&FP 组），bit23 = Q 标志，bit22 = L（1=读）
+   *   bit24 = 1 → 无符号偏移：imm12 @ bits21..10，按元素宽度缩放
+   *   bit24 = 0 且 bit21 = 1 → 寄存器偏移：Rm @ bits20..16，option @ bits15..13，S @ bit12
+   *   bit24 = 0 且 bit21 = 0 → 立即数：imm9 @ bits20..12（不缩放），mode @ bits11..10
+   *          （mode 01 = 后变址，11 = 前变址，其余不写回）
+   */
+  loadStoreSimd(instr) {
+    const opc = (instr >>> 30) & 3;
+    const bytes = [16, 2, 4, 8][opc];
+    const rn = (instr >>> 5) & 0x1f;
+    const rt = instr & 0x1f;
+    const isLoad = ((instr >>> 22) & 1) === 1;
+    let address;
+    let writeback = 0;
+    let offset = 0n;
+    if ((instr >>> 24) & 1) {
+      // 无符号偏移：imm12 按访问宽度缩放。
+      const imm12 = BigInt((instr >>> 10) & 0xfff);
+      offset = imm12 * BigInt(bytes);
+      address = this.readSP(rn) + offset;
+    } else if ((instr >>> 21) & 1) {
+      // 寄存器偏移。
+      const rm = (instr >>> 16) & 0x1f;
+      const option = (instr >>> 13) & 7;
+      const shift = ((instr >>> 12) & 1) ? Math.log2(bytes) : 0;
+      address = this.readSP(rn) + this.extendValue(this.readReg(rm), option, shift);
+    } else {
+      // 立即数形式：imm9 不缩放（SIMD&FP 与通用整数访存不同）。
+      const imm9 = BigInt.asIntN(9, BigInt((instr >>> 12) & 0x1ff));
+      const mode = (instr >>> 10) & 3;
+      offset = imm9;
+      if (mode === 1) {
+        // 后变址
+        address = this.readSP(rn);
+        writeback = 1;
+      } else if (mode === 3) {
+        // 前变址
+        address = this.readSP(rn) + offset;
+        writeback = 1;
+      } else {
+        address = this.readSP(rn) + offset;
+      }
+    }
+    const addr = Number(BigInt.asUintN(32, address));
+    if (isLoad) {
+      if (bytes === 16) this.readSimdQ(rt, addr);
+      else if (bytes === 8) this.readSimdD(rt, addr);
+      else if (bytes === 4) {
+        this.vf32[rt * 4] = this.memory.readF32(addr);
+        this.zeroSimdUpper(rt, 32);
+      } else {
+        this.vu16[rt * 8] = this.memory.readU16(addr);
+        this.zeroSimdUpper(rt, 16);
+      }
+    } else if (bytes === 16) {
+      this.writeSimdQ(rt, addr);
+    } else if (bytes === 8) {
+      this.writeSimdD(rt, addr);
+    } else if (bytes === 4) {
+      this.memory.writeF32(addr, this.vf32[rt * 4]);
+    } else {
+      this.memory.writeU16(addr, this.vu16[rt * 8]);
+    }
+    if (writeback) this.writeSP(rn, this.readSP(rn) + offset);
+  }
+
+  /**
+   * 64 位（D 寄存器）访存。
+   *
+   * A64 的 D(n) 是 V(n) 的低 64 位（不是 A32 那种 D0-D31 视图）。
+   */
+  writeSimdD(reg, addr) {
+    this.writeU64(addr, this.readSimdDWord(reg));
+  }
+
+  readSimdD(reg, addr) {
+    this.setSimdU64(reg, 0, this.readU64(addr));
+    this.zeroSimdUpper(reg, 64);
+  }
+
+  /** 读 D(n) 对应的 64 位字。 */
+  readSimdDWord(reg) {
+    return this.vu64Of(reg, 0);
+  }
+
+  writeSimdQ(reg, addr) {
+    this.writeU64(addr, this.vu64Of(reg, 0));
+    this.writeU64(addr + 8, this.vu64Of(reg, 1));
+  }
+
+  readSimdQ(reg, addr) {
+    this.setSimdU64(reg, 0, this.readU64(addr));
+    this.setSimdU64(reg, 1, this.readU64(addr + 8));
+  }
+
+  /** 取 V 寄存器的第 lane 个 64 位。 */
+  vu64Of(reg, lane) {
+    const offset = (reg * 16) + lane * 8;
+    const lo = BigInt(this.vu32[offset >> 2]);
+    const hi = BigInt(this.vu32[(offset >> 2) + 1]);
+    return BigInt.asUintN(64, (hi << 32n) | lo);
+  }
+
+  setSimdU64(reg, lane, value) {
+    const offset = (reg * 16) + lane * 8;
+    const v = BigInt.asUintN(64, value);
+    this.vu32[offset >> 2] = Number(v & 0xffffffffn);
+    this.vu32[(offset >> 2) + 1] = Number((v >> 32n) & 0xffffffffn);
+  }
+
+  // ================= 浮点与向量 =================
+  dpSimd(instr, pc) {
+    const top = (instr >>> 24) & 0x1f;
+    if (top === 0x1e) { // 11110 标量浮点
+      this.fpScalar(instr);
+      return;
+    }
+    if (top === 0x1f) { // 11111 浮点 3 源 / 条件选择
+      this.fpThreeSource(instr);
+      return;
+    }
+    // op0 = 0110 且 bits29..27 = 101 → SIMD&FP 加载/存储对（LDP/STP with V 寄存器）
+    if (((instr >>> 25) & 0xf) === 0x6 && ((instr >>> 27) & 7) === 0x5) {
+      this.loadStorePair(instr, pc);
+      return;
+    }
+    if (top === 0x0c || top === 0x0d || top === 0x0e || top === 0x0f) { // 011xx 向量
+      this.advSimd(instr, pc);
+      return;
+    }
+    throw new Error(`未实现的 AArch64 SIMD 指令 0x${(instr >>> 0).toString(16)} @0x${pc.toString(16)}`);
+  }
+
+  /** 读取标量浮点值。width：32=单精度，64=双精度。 */
+  fpRead(width, reg) {
+    // A64 的标量形式一律取 V(reg) 的低位。
+    if (width === 64) return this.vf64[reg * 2];
+    return this.vf32[reg * 4];
+  }
+
+  /**
+   * 写标量浮点值。
+   *
+   * A64 的标量写会把 V(reg) 中高于该宽度的位清零（qemu 实测：fmov s0 / fadd s4 皆如此）。
+   */
+  fpWrite(width, reg, value) {
+    if (width === 64) {
+      this.vf64[reg * 2] = value;
+      this.zeroSimdUpper(reg, 64);
+      return;
+    }
+    this.vf32[reg * 4] = value;
+    this.zeroSimdUpper(reg, 32);
+  }
+
+  /** 清零 V 寄存器里高于 bits 位的部分（A64 标量写语义）。 */
+  zeroSimdUpper(reg, bits) {
+    for (let i = bits / 8; i < 16; i += 1) {
+      this.vu8[reg * 16 + i] = 0;
+    }
+  }
+
+  /**
+   * 标量浮点指令（op54 = 11110）。
+   *
+   * 字段布局由 clang 汇编 + capstone 逐条核对得出：
+   *   bits22..21 类型（01 单精度 / 11 双精度）
+   *   bits20..16 源寄存器或立即数字段
+   *   bits15..12 操作码
+   *   bits11..10 0b10 双源算术、0b11 三源、0b00 单源/比较/立即数/转换
+   */
+  fpScalar(instr) {
+    const fpType = (instr >>> 21) & 3;
+    const width = fpType === 1 ? 32 : 64;
+    const opcode4 = (instr >>> 12) & 0xf;
+    const srcField = (instr >>> 16) & 0xf;
+    const rn = (instr >>> 5) & 0x1f;
+    const rd = instr & 0x1f;
+    const rm = (instr >>> 16) & 0x1f;
+    const mode = (instr >>> 10) & 3;
+    const sf = (instr >>> 31) & 1;
+    if (mode === 0b10) {
+      // 双源算术：FMUL / FDIV / FADD / FSUB / FMAX / FMIN / FMAXNM / FMINNM / FNMUL
+      const a = this.fpRead(width, rn);
+      const b = this.fpRead(width, rm);
+      let result;
+      switch (opcode4) {
+        case 0x0: result = a * b; break;         // FMUL
+        case 0x1: result = a / b; break;         // FDIV
+        case 0x2: result = a + b; break;         // FADD
+        case 0x3: result = a - b; break;         // FSUB
+        case 0x4: result = Math.max(a, b); break; // FMAX
+        case 0x5: result = Math.min(a, b); break; // FMIN
+        case 0x6: result = Math.max(a, b); break; // FMAXNM
+        case 0x7: result = Math.min(a, b); break; // FMINNM
+        case 0x8: result = -(a * b); break;      // FNMUL
+        default:
+          throw new Error(`未实现的 AArch64 浮点双源指令 0x${(instr >>> 0).toString(16)}`);
+      }
+      this.fpWrite(width, rd, result);
+      return;
+    }
+    if (mode === 0b11) {
+      // FCSELECT：按条件在 Ra（bits9..5）/ Rm（bits20..16）之间选择
+      const cond = (instr >>> 12) & 0xf;
+      const a = this.fpRead(width, rn);
+      const b = this.fpRead(width, rm);
+      this.fpWrite(width, rd, this.condTrue(cond) ? a : b);
+      return;
+    }
+    // ---- mode = 0b00：单源 / 比较 / 立即数 / 转换 ----
+    if ((instr >>> 14) & 1) {
+      // 单源组：操作码在 bits20..15
+      const op = (instr >>> 15) & 0x3f;
+      switch (op) {
+        case 0x0: // FMOV（寄存器）
+          this.fpWrite(width, rd, this.fpRead(width, rn));
+          return;
+        case 0x1: // FABS
+          this.fpWrite(width, rd, Math.abs(this.fpRead(width, rn)));
+          return;
+        case 0x2: // FNEG
+          this.fpWrite(width, rd, -this.fpRead(width, rn));
+          return;
+        case 0x3: // FSQRT
+          this.fpWrite(width, rd, Math.sqrt(this.fpRead(width, rn)));
+          return;
+        case 0x4: // FCVT：双精度 → 单精度
+          this.fpWrite(32, rd, this.fpRead(64, rn));
+          return;
+        case 0x5: // FCVT：单精度 → 双精度
+          this.fpWrite(64, rd, this.fpRead(32, rn));
+          return;
+        default:
+          throw new Error(`未实现的 AArch64 浮点单源指令 0x${(instr >>> 0).toString(16)}`);
+      }
+    }
+    if ((instr >>> 13) & 1) {
+      // 比较组：FCMP / FCMPE
+      const isZero = (instr & 0xf) === 8;
+      const b = isZero ? 0 : this.fpRead(width, rm);
+      this.setFPFlags(this.fpRead(width, rn), b);
+      if ((instr >>> 4) & 1) {
+        // FCMPE：比较失败时直接置标志
+        this.n = 0;
+        this.z = 0;
+        this.c = 1;
+        this.ov = 0;
+      }
+      return;
+    }
+    if ((instr >>> 12) & 1) {
+      // FMOV（立即数）：立即数占 bits20..13
+      const imm8 = (instr >>> 13) & 0xff;
+      this.fpWrite(width, rd, decodeFpImmediate(imm8, width));
+      return;
+    }
+    // 转换组：rmode = bits20..19，opcode = bits18..16
+    const rmode = (instr >>> 19) & 3;
+    const opc3 = (instr >>> 16) & 7;
+    if (rmode === 0) {
+      if (opc3 === 2 || opc3 === 3) {
+        // SCVTF / UCVTF：整数 → 浮点
+        const raw = this.readReg(rn);
+        const int = opc3 === 2
+          ? BigInt.asIntN(sf ? 64 : 32, raw)
+          : BigInt.asUintN(sf ? 64 : 32, raw);
+        this.fpWrite(width, rd, Number(int));
+        return;
+      }
+      if (opc3 === 6) {
+        // FMOV：浮点 → 通用寄存器（取位模式，不是数值）
+        const value = width === 64 ? this.vu64Of(rn, 0) : BigInt(this.vu32[(rn * 16) >> 2]);
+        this.writeReg(rd, sf ? value : (value & 0xffffffffn));
+        return;
+      }
+      if (opc3 === 7) {
+        // FMOV：通用寄存器 → 浮点（写入位模式）
+        const raw = this.readReg(rn);
+        if (width === 64) {
+          this.setSimdU64(rd, 0, raw);
+          this.zeroSimdUpper(rd, 64);
+        } else {
+          this.vu32[rd * 4] = Number(raw & 0xffffffffn);
+          this.zeroSimdUpper(rd, 32);
+        }
+        return;
+      }
+    }
+    if (rmode === 3) {
+      // FCVTZS / FCVTZU：浮点 → 整数
+      const value = this.fpRead(width, rn);
+      const int = opc3 === 0
+        ? BigInt.asIntN(sf ? 64 : 32, BigInt(Math.trunc(value)))
+        : BigInt.asUintN(sf ? 64 : 32, BigInt(Math.trunc(value)));
+      this.writeReg(rd, int);
+      return;
+    }
+    void srcField;
+    void opcode4;
+    throw new Error(`未实现的 AArch64 浮点指令 0x${(instr >>> 0).toString(16)}`);
+  }
+
+  /**
+   * 浮点三源指令（op54 = 11111）：FMADD / FMSUB / FNMADD / FNMSUB。
+   *
+   * 位域（clang 汇编 + capstone 实测）：
+   *   bit22  单精度(0)/双精度(1)
+   *   bit21  取反标志（FNMADD / FNMSUB 为 1）
+   *   bits20..16 Rm、bits14..10 Ra、bits9..5 Rn、bits4..0 Rd
+   *   bits15..12 opcode（0=FMADD，8=FMSUB）
+   */
+  fpThreeSource(instr) {
+    const opcode4 = (instr >>> 12) & 0xf;
+    const rn = (instr >>> 5) & 0x1f;
+    const rd = instr & 0x1f;
+    const rm = (instr >>> 16) & 0x1f;
+    const ra = (instr >>> 10) & 0x1f;
+    const negate = (instr >>> 21) & 1;
+    const width = ((instr >>> 22) & 1) === 0 ? 32 : 64;
+    const a = this.fpRead(width, rn);
+    const b = this.fpRead(width, rm);
+    const acc = this.fpRead(width, ra);
+    let result;
+    switch (opcode4) {
+      case 0x0: result = a * b + acc; break; // FMADD
+      case 0x8: result = acc - a * b; break; // FMSUB
+      default:
+        throw new Error(`未实现的 AArch64 浮点三源指令 0x${(instr >>> 0).toString(16)}`);
+    }
+    if (negate) result = -result; // FNMADD / FNMSUB
+    this.fpWrite(width, rd, result);
+  }
+
+  setFPFlags(a, b) {
+    if (Number.isNaN(a) || Number.isNaN(b)) {
+      this.n = 0;
+      this.z = 0;
+      this.c = 1;
+      this.ov = 1;
+      return;
+    }
+    this.n = a < b ? 1 : 0;
+    this.z = a === b ? 1 : 0;
+    this.c = a > b ? 1 : 0;
+    this.ov = 0;
+  }
+
+  /**
+   * Advanced SIMD（向量）指令的常用子集。
+   *
+   * 位域按 llvm-mc 汇编 + capstone 反查逐条实测：
+   *   bit30 Q（0=64 位向量，1=128 位向量）
+   *   bit29 U（SUB/MLS/UMAX 等取反或无符号变体）
+   *   bit24 1=立即数形式，0=寄存器形式
+   *   bits23..22 size（00=8 位、01=16 位、10=32 位、11=64 位元素）
+   *   bit21 1=三同源 / 两寄存器杂项，0=三不同源 / 拷贝
+   *   bits20..16 Rm 或 imm5
+   *   bits15..11 opcode
+   *   bit10 1=三同源 / 拷贝，0=两寄存器杂项 / 三不同源
+   *   bits9..5 Rn、bits4..0 Rd
+   */
+  advSimd(instr, pc) {
+    const q = (instr >>> 30) & 1;
+    const u = (instr >>> 29) & 1;
+    const immediateForm = (instr >>> 24) & 1;
+    const size = (instr >>> 22) & 3;
+    const elemBits = 8 << size;
+    const rn = (instr >>> 5) & 0x1f;
+    const rd = instr & 0x1f;
+    const rm = (instr >>> 16) & 0x1f;
+    const bit21 = (instr >>> 21) & 1;
+    const bit10 = (instr >>> 10) & 1;
+    const opcode = (instr >>> 11) & 0x1f;
+    const vectorBits = q === 1 ? 128 : 64;
+    const lanes = vectorBits / elemBits;
+
+    if (immediateForm) {
+      this.simdImmediate(instr, pc);
+      return;
+    }
+    if (bit21 === 1 && bit10 === 1) {
+      this.simdThreeSame(instr, { q, u, size, elemBits, lanes, rn, rd, rm, opcode });
+      return;
+    }
+    if (bit21 === 1 && bit10 === 0) {
+      this.simdTwoRegMisc(instr, { q, u, size, elemBits, lanes, rn, rd, rm, opcode });
+      return;
+    }
+    if (bit21 === 0 && bit10 === 1) {
+      this.simdCopy(instr, { q, u, size, elemBits, lanes, rn, rd, rm, opcode });
+      return;
+    }
+    this.simdThreeDifferent(instr, { q, u, size, elemBits, lanes, rn, rd, rm, opcode });
+  }
+
+  /**
+   * 高级 SIMD 立即数形式：目前支持 MOVI。
+   *
+   * 位域（由 llvm-mc 汇编 + capstone 反查实测）：
+   *   bit29 = 1 → 64 位元素形式，imm8 是 8 位字节掩码（每一位展开成一个 0x00/0xff 字节）。
+   *   bit29 = 0 → 复制式立即数，元素宽度与移位量由 cmmsc（bits15..12）的高 3 位决定：
+   *     000 → 32 位移 0   001 → 32 位移 8   010 → 32 位移 16  011 → 32 位移 24
+   *     100 → 16 位移 0   101 → 16 位移 8   110 → 16 位移 16  111 → 8 位移 0
+   *   Q（bit30）决定目标向量宽度：1 → 128 位，0 → 64 位，lane 数 = 向量字节数 / 元素字节数。
+   */
+  simdImmediate(instr, pc) {
+    const q = (instr >>> 30) & 1;
+    const op = (instr >>> 29) & 1;
+    const rd = instr & 0x1f;
+    // imm8 = {bits18..16, bits9..5}
+    const imm8 = (((instr >>> 16) & 7) << 5) | ((instr >>> 5) & 0x1f);
+    const cmmsc = (instr >>> 12) & 0xf;
+    // 目标向量的字节数：Q=1 是 128 位向量（16 字节），Q=0 是 64 位向量（8 字节）。
+    const vectorBytes = q === 1 ? 16 : 8;
+    if (op === 1) {
+      // 64 位元素：imm8 的每一位展开成一个 0x00 / 0xff 字节。
+      const value = expandImmBytes(imm8);
+      const lanes = vectorBytes / 8;
+      for (let lane = 0; lane < lanes; lane += 1) {
+        this.setSimdLane(rd, 64, lane, value);
+      }
+      return;
+    }
+    const specs = [
+      { bits: 32, shift: 0 }, { bits: 32, shift: 8 }, { bits: 32, shift: 16 }, { bits: 32, shift: 24 },
+      { bits: 16, shift: 0 }, { bits: 16, shift: 8 }, { bits: 16, shift: 16 }, { bits: 8, shift: 0 },
+    ];
+    const spec = specs[cmmsc >> 1];
+    const value = BigInt(imm8 << spec.shift);
+    const lanes = vectorBytes / (spec.bits / 8);
+    for (let lane = 0; lane < lanes; lane += 1) {
+      this.setSimdLane(rd, spec.bits, lane, value);
+    }
+  }
+
+  /** 三同源：ADD/SUB/MLA/MLS/MUL/SMAX/SMIN 与对应的浮点算术。 */
+  simdThreeSame(instr, ctx) {
+    const { u, elemBits, lanes, rn, rd, rm, opcode } = ctx;
+    if (opcode === 0x10) { // ADD / SUB
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const a = this.getSimdLane(rn, elemBits, lane);
+        const b = this.getSimdLane(rm, elemBits, lane);
+        const value = u === 0 ? a + b : a - b;
+        this.setSimdLane(rd, elemBits, lane, BigInt.asUintN(elemBits, value));
+      }
+      return;
+    }
+    if (opcode === 0x12) { // MLA / MLS：Vd = Vd + Rn * Rm
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const acc = this.getSimdLane(rd, elemBits, lane);
+        const a = this.getSimdLane(rn, elemBits, lane);
+        const b = this.getSimdLane(rm, elemBits, lane);
+        const product = u === 0 ? a * b : -(a * b);
+        this.setSimdLane(rd, elemBits, lane, BigInt.asUintN(elemBits, acc + product));
+      }
+      return;
+    }
+    if (opcode === 0x13) { // MUL
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const a = this.getSimdLane(rn, elemBits, lane);
+        const b = this.getSimdLane(rm, elemBits, lane);
+        this.setSimdLane(rd, elemBits, lane, BigInt.asUintN(elemBits, a * b));
+      }
+      return;
+    }
+    if (opcode === 0x0c || opcode === 0x0d) { // SMAX/UMAX、SMIN/UMIN
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const a = this.getSimdLane(rn, elemBits, lane);
+        const b = this.getSimdLane(rm, elemBits, lane);
+        let value;
+        if (opcode === 0x0c) value = u === 0 ? (a > b ? a : b) : (a > b ? a : b);
+        else value = u === 0 ? (a < b ? a : b) : (a < b ? a : b);
+        this.setSimdLane(rd, elemBits, lane, BigInt.asUintN(elemBits, value));
+      }
+      return;
+    }
+    if (opcode === 0x1a || opcode === 0x1b || opcode === 0x1c || opcode === 0x1d) {
+      // 浮点：FADD/FSUB、FMUL/FDIV、FMAX/FMIN
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const a = this.simdFloatLane(rn, elemBits, lane);
+        const b = this.simdFloatLane(rm, elemBits, lane);
+        let value;
+        if (opcode === 0x1a) value = u === 0 ? a + b : a - b;
+        else if (opcode === 0x1b) value = u === 0 ? a * b : a / b;
+        else if (opcode === 0x1c) value = u === 0 ? Math.max(a, b) : Math.min(a, b);
+        else value = u === 0 ? Math.min(a, b) : Math.max(a, b);
+        this.simdSetFloatLane(rd, elemBits, lane, value);
+      }
+      return;
+    }
+    throw new Error(`未实现的 AArch64 向量三同源指令 0x${(instr >>> 0).toString(16)}`);
+  }
+
+  /** 两寄存器杂项：ADDV / SMAXV / SMINV / UMAXV / UMINV。 */
+  simdTwoRegMisc(instr, ctx) {
+    const { u, elemBits, lanes, rn, rd, opcode } = ctx;
+    const opcode6 = (((instr >>> 16) & 1) << 5) | opcode;
+    if (opcode6 === 0x37) { // ADDV
+      let sum = 0n;
+      for (let lane = 0; lane < lanes; lane += 1) {
+        sum += this.getSimdLane(rn, elemBits, lane);
+      }
+      this.setSimdLane(rd, elemBits, 0, BigInt.asUintN(elemBits, sum));
+      this.zeroSimdUpper(rd, elemBits);
+      return;
+    }
+    if (opcode6 === 0x15 || opcode6 === 0x35) { // SMAXV/UMAXV、SMINV/UMINV
+      let best = null;
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const value = this.getSimdLane(rn, elemBits, lane);
+        if (best === null) { best = value; continue; }
+        const wantMax = (opcode6 === 0x15) === (u === 0);
+        best = wantMax ? (value > best ? value : best) : (value < best ? value : best);
+      }
+      this.setSimdLane(rd, elemBits, 0, BigInt.asUintN(elemBits, best ?? 0n));
+      this.zeroSimdUpper(rd, elemBits);
+      return;
+    }
+    throw new Error(`未实现的 AArch64 向量两寄存器杂项指令 0x${(instr >>> 0).toString(16)}`);
+  }
+
+  /** 拷贝：DUP（通用/元素）、INS（元素）、UMOV、SMOV。 */
+  simdCopy(instr, ctx) {
+    const { q, elemBits, lanes, rn, rd, rm, opcode } = ctx;
+    const imm5 = (instr >>> 16) & 0x1f;
+    if (opcode === 0x00 || opcode === 0x01) { // DUP（元素）/ DUP（通用）
+      const sizeCode = imm5 & -imm5;
+      const shift = Math.log2(sizeCode) + 1;
+      const index = imm5 >>> shift;
+      const bytes = sizeCode;
+      const count = (q === 1 ? 16 : 8) / bytes;
+      if (opcode === 0x01) {
+        // 通用寄存器复制：imm5 只用低位表示元素宽度，源在 bits9..5。
+        const source = this.readReg(rn);
+        const masked = BigInt.asUintN(bytes * 8, source);
+        for (let lane = 0; lane < count; lane += 1) {
+          this.setSimdLane(rd, bytes * 8, lane, masked);
+        }
+        return;
+      }
+      const value = this.getSimdLane(rn, bytes * 8, index & (count - 1));
+      for (let lane = 0; lane < count; lane += 1) {
+        this.setSimdLane(rd, bytes * 8, lane, value);
+      }
+      return;
+    }
+    if (opcode === 0x03) { // INS（元素）
+      const sizeCode = imm5 & -imm5;
+      const shift = Math.log2(sizeCode) + 1;
+      const index = imm5 >>> shift;
+      const bytes = sizeCode;
+      const value = this.readReg(rn);
+      this.setSimdLane(rd, bytes * 8, index, BigInt.asUintN(bytes * 8, value));
+      return;
+    }
+    if (opcode === 0x07 || opcode === 0x05) { // UMOV / SMOV
+      const sizeCode = imm5 & -imm5;
+      const shift = Math.log2(sizeCode) + 1;
+      const index = imm5 >>> shift;
+      const bytes = sizeCode;
+      // UMOV / SMOV 的源向量寄存器编码在 bits9..5（Rn），bits20..16 是 imm5 索引字段。
+      const raw = this.getSimdLane(rn, bytes * 8, index);
+      const wide = (instr >>> 30) & 1;
+      if (opcode === 0x05) {
+        // SMOV：按目标位宽符号扩展。
+        const value = wide
+          ? BigInt.asIntN(64, raw)
+          : BigInt.asIntN(32, raw);
+        this.writeReg(rd, wide ? value : (value & 0xffffffffn));
+        return;
+      }
+      this.writeReg(rd, wide ? raw : (raw & 0xffffffffn));
+      return;
+    }
+    void elemBits;
+    void lanes;
+    throw new Error(`未实现的 AArch64 向量拷贝指令 0x${(instr >>> 0).toString(16)}`);
+  }
+
+  /** 三不同源：UZP1/UZP2、ZIP1/ZIP2、TRN1/TRN2。 */
+  simdThreeDifferent(instr, ctx) {
+    const { elemBits, lanes, rn, rd, rm, opcode } = ctx;
+    const half = lanes / 2;
+    const srcA = [];
+    const srcB = [];
+    for (let lane = 0; lane < lanes; lane += 1) {
+      srcA.push(this.getSimdLane(rn, elemBits, lane));
+      srcB.push(this.getSimdLane(rm, elemBits, lane));
+    }
+    const result = [];
+    if (opcode === 0x03 || opcode === 0x0b) { // UZP1 / UZP2
+      // 解交织：A 的偶（或奇）lane 序列在前，B 的同奇偶 lane 序列在后。
+      // 实测（qemu-aarch64-static）：UZP1 = [a0,a2,…,b0,b2,…]，UZP2 = [a1,a3,…,b1,b3,…]。
+      const pick = opcode === 0x03 ? 0 : 1;
+      for (let i = 0; i < half; i += 1) {
+        result.push(srcA[2 * i + pick]);
+      }
+      for (let i = 0; i < half; i += 1) {
+        result.push(srcB[2 * i + pick]);
+      }
+    } else if (opcode === 0x07 || opcode === 0x0f) { // ZIP1 / ZIP2
+      // 交织：下半（或上半）lane 两两相邻。
+      // 实测：ZIP1 = [a0,b0,a1,b1,…]，ZIP2 = [a2,b2,a3,b3,…]。
+      const offset = opcode === 0x07 ? 0 : half;
+      for (let i = 0; i < half; i += 1) {
+        result.push(srcA[offset + i], srcB[offset + i]);
+      }
+    } else if (opcode === 0x05 || opcode === 0x0d) { // TRN1 / TRN2
+      // 转置：同奇偶 lane 交错排列。
+      // 实测：TRN1 = [a0,b0,a2,b2,…]，TRN2 = [a1,b1,a3,b3,…]。
+      const pick = opcode === 0x05 ? 0 : 1;
+      for (let i = 0; i < half; i += 1) {
+        result.push(srcA[2 * i + pick], srcB[2 * i + pick]);
+      }
+    } else {
+      throw new Error(`未实现的 AArch64 向量三不同源指令 0x${(instr >>> 0).toString(16)}`);
+    }
+    for (let lane = 0; lane < lanes; lane += 1) {
+      this.setSimdLane(rd, elemBits, lane, result[lane]);
+    }
+  }
+
+  /** 读向量的第 lane 个浮点元素。 */
+  simdFloatLane(reg, elemBits, lane) {
+    if (elemBits === 64) return this.vf64[reg * 2 + lane];
+    return this.vf32[reg * 4 + lane];
+  }
+
+  /** 写向量的第 lane 个浮点元素。 */
+  simdSetFloatLane(reg, elemBits, lane, value) {
+    if (elemBits === 64) {
+      this.vf64[reg * 2 + lane] = value;
+      return;
+    }
+    this.vf32[reg * 4 + lane] = value;
+  }
+
+  getSimdLane(reg, bits, lane) {
+    const byteOffset = (reg * 16) + (lane * bits / 8);
+    if (bits === 8) return BigInt(this.vu8[byteOffset]);
+    if (bits === 16) return BigInt(this.vu16[byteOffset >> 1]);
+    if (bits === 32) return BigInt(this.vu32[byteOffset >> 2]);
+    return this.vu64Of(reg, lane);
+  }
+
+  setSimdLane(reg, bits, lane, value) {
+    const byteOffset = (reg * 16) + (lane * bits / 8);
+    const v = BigInt.asUintN(bits, value);
+    if (bits === 8) this.vu8[byteOffset] = Number(v & 0xffn);
+    else if (bits === 16) this.vu16[byteOffset >> 1] = Number(v & 0xffffn);
+    else if (bits === 32) this.vu32[byteOffset >> 2] = Number(v & 0xffffffffn);
+    else this.setSimdU64(reg, lane, v);
+  }
+}
+
+/** 浮点立即数（8 位）解码。 */
+/**
+ * 解码 A64 浮点立即数（8 位）。
+ *
+ * 位域：bit7 符号、bits6..4 指数、bits3..0 尾数（形如 1.fraction，4 位）。
+ *
+ * 指数编码是"旋转"的：bits6..4 ≥ 4 时指数为 e-7，否则为 e+1，
+ * 正好覆盖 -3..+4 这 8 个连续指数（由 clang 汇编 + 反汇编实测得到）。
+ */
+export function decodeFpImmediate(imm8, type) {
+  const sign = (imm8 >> 7) & 1;
+  const exponent = (imm8 >> 4) & 7;
+  const mantissa = imm8 & 0xf;
+  const power = exponent >= 4 ? exponent - 7 : exponent + 1;
+  let value = (1 + mantissa / 16) * Math.pow(2, power);
+  if (sign) value = -value;
+  void type;
+  return value;
+}

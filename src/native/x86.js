@@ -1,0 +1,1870 @@
+/**
+ * x86 / x86_64 指令解释器。
+ *
+ * 支持 Android x86、x86_64 原生库最常用的一组指令：通用算术与逻辑、移位、
+ * 乘除、跳转与调用、栈操作，以及基础 SSE/SSE2 标量浮点与整数搬运。
+ *
+ * 寄存器统一用 BigInt 保存；32 位模式下按 32 位截断，地址也限制在 32 位空间内，
+ * 与原生运行时的稀疏内存总线保持一致。
+ */
+
+import { MACHINE } from './elf.js';
+
+export const X86_RETURN_SENTINEL = 0xfffffff0;
+
+const MASK64 = (1n << 64n) - 1n;
+const MASK32 = 0xffffffffn;
+
+function u64(value) {
+  return BigInt.asUintN(64, value);
+}
+
+function maskFor(size) {
+  if (size === 8) return 0xffn;
+  if (size === 16) return 0xffffn;
+  if (size === 32) return MASK32;
+  return MASK64;
+}
+
+function signExtend(value, size) {
+  const bits = BigInt(size);
+  const mask = (1n << bits) - 1n;
+  const v = BigInt.asUintN(64, value) & mask;
+  const half = 1n << (bits - 1n);
+  return BigInt.asUintN(64, (v ^ half) - half);
+}
+
+/**
+ * x86 的条件码（Jcc / SETcc / CMOVcc 共用）。
+ *
+ * 低 4 位含义：0=O、1=NO、2=B、3=AE、4=E、5=NE、6=BE、7=A、
+ * 8=S、9=NS、10=P、11=NP、12=L、13=GE、14=LE、15=G。
+ */
+const CONDITION = {
+  0x0: (f) => f.of === 1, // O
+  0x1: (f) => f.of === 0, // NO
+  0x2: (f) => f.cf === 1, // B / C / NAE
+  0x3: (f) => f.cf === 0, // AE / NB / NC
+  0x4: (f) => f.zf === 1, // E / Z
+  0x5: (f) => f.zf === 0, // NE / NZ
+  0x6: (f) => f.cf === 1 || f.zf === 1, // BE / NA
+  0x7: (f) => f.cf === 0 && f.zf === 0, // A / NBE
+  0x8: (f) => f.sf === 1, // S
+  0x9: (f) => f.sf === 0, // NS
+  0xa: (f) => f.pf === 1, // P / PE
+  0xb: (f) => f.pf === 0, // NP / PO
+  0xc: (f) => f.sf !== f.of, // L / NLT
+  0xd: (f) => f.sf === f.of, // GE / NL
+  0xe: (f) => f.zf === 1 || f.sf !== f.of, // LE / NG
+  0xf: (f) => f.zf === 0 && f.sf === f.of, // G / NLE
+};
+
+/** ALU 指令族：0=add 1=or 2=adc 3=sbb 4=and 5=sub 6=xor 7=cmp。 */
+const ALU_OPCODE = {
+  0x00: 0, 0x08: 1, 0x10: 2, 0x18: 3, 0x20: 4, 0x28: 5, 0x30: 6, 0x38: 7,
+};
+
+export class X86Cpu {
+  constructor(memory, runtime, options = {}) {
+    this.memory = memory;
+    this.runtime = runtime;
+    this.bits = options.bits === 32 ? 32 : 64;
+    this.arch = this.bits === 32 ? 'x86' : 'x86_64';
+    this.machine = this.bits === 32 ? MACHINE.I386 : MACHINE.X86_64;
+    // x86-64 (SysV) 有独立的浮点参数寄存器（xmm0..xmm7）；
+    // 32 位 cdecl 没有，双精度参数只能走栈。
+    this.fpArgsInRegs = this.bits === 64;
+    this.r = new BigUint64Array(16);
+    this.rip = 0;
+    this.zf = 0;
+    this.cf = 0;
+    this.sf = 0;
+    this.of = 0;
+    this.pf = 0;
+    this.df = 0;
+    this.if = 0;
+    this.instructionCount = 0;
+    this.maxInstructions = options.maxInstructions || 40_000_000;
+    // JNI 返回类型提示：'J' 表示 64 位整数返回（32 位 ABI 下用 EDX:EAX）。
+    this.returnType = options.returnType || null;
+    this.halted = false;
+    this.returnAddress = options.returnAddress !== undefined ? options.returnAddress : X86_RETURN_SENTINEL;
+    this.threadId = options.threadId || 0;
+    this.trace = options.trace || null;
+    this.traceLimit = options.traceLimit || 200;
+    this.stack = options.sp !== undefined ? options.sp >>> 0 : 0x7ff00000;
+    this.r[4] = BigInt(this.stack);
+    // 译码上下文。
+    this.rex = 0;
+    this.rexW = false;
+    this.rexR = 0;
+    this.rexX = 0;
+    this.rexB = 0;
+    this.operandSize = 32;
+    this.operandSizeOverride = false;
+    this.addressSize = 32;
+    this.repPrefix = 0;
+    // SSE 寄存器：16 × 16 字节。
+    this.xmm = new Uint8Array(16 * 16);
+    this.xmmF32 = new Float32Array(this.xmm.buffer);
+    this.xmmF64 = new Float64Array(this.xmm.buffer);
+    this.xmmU32 = new Uint32Array(this.xmm.buffer);
+    this.xmmU64 = new BigUint64Array(this.xmm.buffer);
+    // x87 浮点栈：8 层，数组末尾即 st(0)。
+    this.fpStack = [];
+    // 控制字（低 10 位有效，默认舍入到最近偶数）与状态字（C0=bit8、C2=bit10、C3=bit14）。
+    this.fpControl = 0x037f;
+    this.fpStatus = 0;
+    this.fpTop = 0;
+  }
+
+  // ---- 寄存器访问 ----
+  readReg(index, size) {
+    const value = this.r[index & 0xf];
+    if (size === 64) return value;
+    return value & maskFor(size);
+  }
+
+  writeReg(index, size, value) {
+    this.r[index & 0xf] = BigInt.asUintN(64, value) & maskFor(size);
+  }
+
+  setReturnValue(value) {
+    if (typeof value === 'bigint') {
+      this.r[0] = BigInt.asUintN(64, value);
+    } else if (typeof value === 'number') {
+      this.r[0] = BigInt(Math.trunc(value)) & MASK64;
+    } else if (value && typeof value === 'object') {
+      if (value.r0 !== undefined) this.r[0] = BigInt(value.r0 >>> 0);
+      if (value.r1 !== undefined) this.r[1] = BigInt(value.r1 >>> 0);
+    }
+  }
+
+  /** libc 桩读取参数：x86-64 用 rdi/rsi/rdx/rcx/r8/r9，x86 用栈。 */
+  readArg(index) {
+    if (this.bits === 64) {
+      const order = [7, 6, 2, 1, 8, 9];
+      if (index < order.length) return Number(this.readReg(order[index], 32));
+      return this.readU32(this.stack + (index - order.length) * 8);
+    }
+    return this.readU32(this.stack + index * 4);
+  }
+
+  readArgU64(index) {
+    if (this.bits === 64) {
+      const order = [7, 6, 2, 1, 8, 9];
+      if (index < order.length) return this.readReg(order[index], 64);
+      return this.readU64(this.stack + (index - order.length) * 8);
+    }
+    const addr = this.stack + index * 4;
+    return (BigInt(this.readU32(addr + 4)) << 32n) | BigInt(this.readU32(addr));
+  }
+
+  /** SysV：双精度参数走 xmm0..xmm7 独立浮点参数寄存器。 */
+  readFpArg(index) {
+    if (this.bits !== 64 || index >= 8) return null;
+    const value = this.xmmF64[index << 1];
+    if (!Number.isFinite(value)) return null;
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, value, true);
+    return (BigInt(view.getUint32(4, true)) << 32n) | BigInt(view.getUint32(0, true));
+  }
+
+  /** SysV：单精度参数走 xmm0..xmm7 的低 32 位。 */
+  readFpArgF32(index) {
+    if (this.bits !== 64 || index >= 8) return null;
+    const value = this.xmmF32[index << 2];
+    if (!Number.isFinite(value)) return null;
+    const view = new DataView(new ArrayBuffer(4));
+    view.setFloat32(0, value, true);
+    return view.getUint32(0, true);
+  }
+
+  /** SysV：写入第 index 个浮点参数寄存器（xmm0..xmm7）。 */
+  setFpArg(index, bits, size) {
+    if (this.bits !== 64 || index >= 8) return;
+    const view = new DataView(new ArrayBuffer(8));
+    view.setBigUint64(0, BigInt.asUintN(64, typeof bits === 'bigint' ? bits : BigInt(bits)), true);
+    if (size === 4) {
+      this.xmmF32[index << 2] = view.getFloat32(0, true);
+      return;
+    }
+    this.xmmF64[index << 1] = view.getFloat64(0, true);
+  }
+
+  /** SysV：双精度返回值放在 xmm0，单精度放在 xmm0 低 32 位；i386 走 x87 的 st(0)。 */
+  setFpReturn(bits, size) {
+    const u = BigInt.asUintN(64, typeof bits === 'bigint' ? bits : BigInt(bits));
+    const view = new DataView(new ArrayBuffer(8));
+    view.setBigUint64(0, u, true);
+    if (this.bits === 32) {
+      const value = size === 4 ? view.getFloat32(0, true) : view.getFloat64(0, true);
+      this.fpStack = [value];
+      return;
+    }
+    if (size === 4) {
+      this.xmmF32[0] = view.getFloat32(0, true);
+      return;
+    }
+    this.xmmF64[0] = view.getFloat64(0, true);
+  }
+
+  /** 取 64 位返回值：64 位模式取 rax，32 位模式取 edx:eax（仅 64 位整数返回时）。 */
+  readReturnU64() {
+    if (this.bits === 32) {
+      // i386 cdecl 的 64 位整数返回值放在 EDX:EAX；32 位返回值只有 EAX 有效。
+      if (this.returnType === 'J') {
+        return (this.readReg(2, 32) << 32n) | this.readReg(0, 32);
+      }
+      return this.readReg(0, 32);
+    }
+    return this.readReg(0, 64);
+  }
+
+  /**
+   * 取双精度返回值的位模式。
+   *
+   * 64 位模式取 xmm0；32 位模式取 x87 的 st(0)。
+   */
+  readReturnF64Bits() {
+    if (this.bits === 32) {
+      const view = new DataView(new ArrayBuffer(8));
+      view.setFloat64(0, this.fpStack.length ? this.fpSt(0) : 0, true);
+      return (BigInt(view.getUint32(4, true)) << 32n) | BigInt(view.getUint32(0, true));
+    }
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, this.xmmF64[0], true);
+    return (BigInt(view.getUint32(4, true)) << 32n) | BigInt(view.getUint32(0, true));
+  }
+
+  /**
+   * 取单精度返回值的位模式。
+   *
+   * 64 位模式取 xmm0 低 32 位；32 位模式取 x87 的 st(0)。
+   */
+  readReturnF32Bits() {
+    if (this.bits === 32) {
+      const view = new DataView(new ArrayBuffer(4));
+      view.setFloat32(0, this.fpStack.length ? this.fpSt(0) : 0, true);
+      return view.getUint32(0, true);
+    }
+    const view = new DataView(new ArrayBuffer(4));
+    view.setFloat32(0, this.xmmF32[0], true);
+    return view.getUint32(0, true);
+  }
+
+  /** 返回地址在栈顶（call 指令压入）。 */
+  linkAddress() {
+    return this.bits === 64
+      ? Number(this.readU64(this.stack) & MASK32) >>> 0
+      : this.readU32(this.stack) >>> 0;
+  }
+
+  /** 桩调用返回后弹栈并跳回调用点。 */
+  resumeAfterStub() {
+    if (this.bits === 64) {
+      const ret = this.readU64(this.stack);
+      this.stackPointer = (this.stack + 8) >>> 0;
+      this.rip = Number(ret & MASK32) >>> 0;
+      return;
+    }
+    const ret = this.readU32(this.stack);
+    this.stackPointer = (this.stack + 4) >>> 0;
+    this.rip = ret >>> 0;
+  }
+
+  /** fork 时复制寄存器与标志状态到子进程 CPU。 */
+  copyStateFrom(other) {
+    this.r.set(other.r);
+    this.xmm.set(other.xmm);
+    this.zf = other.zf;
+    this.cf = other.cf;
+    this.sf = other.sf;
+    this.of = other.of;
+    this.pf = other.pf;
+    this.df = other.df;
+    this.instructionCount = other.instructionCount;
+    this._virtualCounted = other._virtualCounted;
+  }
+
+  /** fork 后子进程从返回点继续，返回值为 0。 */
+  applyForkResult() {
+    this.r[0] = 0n;
+    if (this.bits === 64) {
+      const ret = this.readU64(this.stack);
+      this.stackPointer = (this.stack + 8) >>> 0;
+      this.rip = Number(ret & MASK32) >>> 0;
+      return;
+    }
+    const ret = this.readU32(this.stack);
+    this.stackPointer = (this.stack + 4) >>> 0;
+    this.rip = ret >>> 0;
+  }
+
+  // ---- 内存 ----
+  /** 地址归一化：接受 number 或 bigint，统一截断到 32 位地址空间。 */
+  normAddr(addr) {
+    if (typeof addr === 'bigint') return Number(BigInt.asUintN(32, addr));
+    return (addr >>> 0);
+  }
+
+  readU8(addr) { return this.memory.readU8(this.normAddr(addr)); }
+  readU16(addr) { return this.memory.readU16(this.normAddr(addr)); }
+  readU32(addr) { return this.memory.readU32(this.normAddr(addr)); }
+  readU64(addr) { return this.memory.readU64(this.normAddr(addr)); }
+  writeU8(addr, value) { this.memory.writeU8(this.normAddr(addr), value); }
+  writeU16(addr, value) { this.memory.writeU16(this.normAddr(addr), value); }
+  writeU32(addr, value) { this.memory.writeU32(this.normAddr(addr), value); }
+  writeU64(addr, value) { this.memory.writeU64(this.normAddr(addr), value); }
+
+  get stackPointer() { return Number(this.r[4] & MASK32); }
+
+  set stackPointer(value) {
+    const v = typeof value === 'bigint' ? value : BigInt(value >>> 0);
+    this.r[4] = BigInt.asUintN(64, v) & (this.bits === 64 ? MASK64 : MASK32);
+  }
+
+  /** 栈顶地址始终跟随 rsp/r[4]。 */
+  get stack() { return this.stackPointer; }
+
+  set stack(value) { this.stackPointer = value; }
+
+  get pc() { return this.rip >>> 0; }
+
+  set pc(value) { this.rip = value >>> 0; }
+
+  // ---- 取指 ----
+  fetch8() {
+    const value = this.readU8(this.rip);
+    this.rip = (this.rip + 1) >>> 0;
+    return value;
+  }
+
+  fetch16() {
+    const value = this.readU16(this.rip);
+    this.rip = (this.rip + 2) >>> 0;
+    return value;
+  }
+
+  fetch32() {
+    const value = this.readU32(this.rip);
+    this.rip = (this.rip + 4) >>> 0;
+    return value;
+  }
+
+  fetch64() {
+    const value = this.readU64(this.rip);
+    this.rip = (this.rip + 8) >>> 0;
+    return value;
+  }
+
+  fetchImm(size) {
+    if (size === 8) return BigInt(this.fetch8());
+    if (size === 16) return BigInt(this.fetch16());
+    if (size === 32) return BigInt(this.fetch32());
+    return this.fetch64();
+  }
+
+  // ---- 标志 ----
+  parityEven(value) {
+    let count = 0;
+    let v = value & 0xffn;
+    while (v) {
+      count += Number(v & 1n);
+      v >>= 1n;
+    }
+    return count % 2 === 0 ? 1 : 0;
+  }
+
+  setFlagsLogic(result, size) {
+    const masked = result & maskFor(size);
+    this.zf = masked === 0n ? 1 : 0;
+    this.sf = (masked >> BigInt(size - 1)) & 1n ? 1 : 0;
+    this.cf = 0;
+    this.of = 0;
+    this.pf = this.parityEven(masked);
+  }
+
+  setFlagsAdd(a, b, result, size, withCarry) {
+    const mask = maskFor(size);
+    const x = a & mask;
+    const y = b & mask;
+    const r = result & mask;
+    this.zf = r === 0n ? 1 : 0;
+    this.sf = (r >> BigInt(size - 1)) & 1n ? 1 : 0;
+    const carryIn = withCarry && this.cf === 1 ? 1n : 0n;
+    this.cf = (x + y + carryIn) > mask ? 1 : 0;
+    this.of = (~(x ^ y) & (x ^ r)) & (1n << BigInt(size - 1)) ? 1 : 0;
+    this.pf = this.parityEven(r);
+  }
+
+  setFlagsSub(a, b, result, size, withCarry) {
+    const mask = maskFor(size);
+    const x = a & mask;
+    const y = b & mask;
+    const r = result & mask;
+    this.zf = r === 0n ? 1 : 0;
+    this.sf = (r >> BigInt(size - 1)) & 1n ? 1 : 0;
+    const borrow = withCarry && this.cf === 1 ? 1n : 0n;
+    this.cf = (x - y - borrow) < 0n ? 1 : 0;
+    this.of = (~(x ^ y) & (x ^ r)) & (1n << BigInt(size - 1)) ? 1 : 0;
+    this.pf = this.parityEven(r);
+  }
+
+  // ---- 控制流 ----
+  branchTo(target) {
+    const addr = Number(BigInt.asUintN(32, target));
+    if (this.runtime?.isStub?.(addr)) {
+      this.callHostStub(addr);
+      return;
+    }
+    this.rip = addr >>> 0;
+  }
+
+  callHostStub(addr) {
+    this.runtime.lastPc = this.rip;
+    this.hostDepth = (this.hostDepth || 0) + 1;
+    try {
+      this.runtime.invokeStub(addr, this);
+    } finally {
+      this.hostDepth--;
+    }
+    // call 指令已把返回地址压栈，桩返回后弹栈继续。
+    this.resumeAfterStub();
+  }
+
+  push64(value) {
+    this.stackPointer = (this.stack - 8) >>> 0;
+    this.writeU64(this.stack, BigInt.asUintN(64, value));
+  }
+
+  pop64() {
+    const value = this.readU64(this.stack);
+    this.stackPointer = (this.stack + 8) >>> 0;
+    return value;
+  }
+
+  push32(value) {
+    this.stackPointer = (this.stack - 4) >>> 0;
+    this.writeU32(this.stack, Number(BigInt.asUintN(32, value)));
+  }
+
+  pop32() {
+    const value = this.readU32(this.stack);
+    this.stackPointer = (this.stack + 4) >>> 0;
+    return value;
+  }
+
+  run() {
+    this.halted = false;
+    while (!this.halted) {
+      if (this.rip === this.returnAddress) {
+        this.halted = true;
+        break;
+      }
+      this.step();
+      if (this.instructionCount > this.maxInstructions) {
+        throw new Error(`原生代码执行指令数超限(${this.maxInstructions})，pc=0x${this.rip.toString(16)}`);
+      }
+    }
+    return this.r[0];
+  }
+
+  step() {
+    this.instructionCount++;
+    if (this.trace) {
+      this.trace.push({ pc: this.rip, value: this.readU8(this.rip), arch: this.arch, sp: this.stack });
+      if (this.trace.length > (this.traceLimit || 200)) this.trace.shift();
+    }
+    this.decode();
+  }
+
+  // ---- 译码 ----
+  decode() {
+    this.operandSize = 32;
+    this.operandSizeOverride = false;
+    this.addressSize = this.bits === 64 ? 64 : 32;
+    this.repPrefix = 0;
+    this.rex = 0;
+    this.rexW = false;
+    this.rexR = 0;
+    this.rexX = 0;
+    this.rexB = 0;
+    for (;;) {
+      const byte = this.readU8(this.rip);
+      if (byte === 0x66) { this.rip = (this.rip + 1) >>> 0; this.operandSizeOverride = true; this.operandSize = 16; continue; }
+      if (byte === 0x67) { this.rip = (this.rip + 1) >>> 0; this.addressSize = this.addressSize === 32 ? 16 : 32; continue; }
+      if (byte === 0xf0 || byte === 0x2e || byte === 0x36 || byte === 0x3e || byte === 0x26 || byte === 0x64 || byte === 0x65) {
+        this.rip = (this.rip + 1) >>> 0; continue;
+      }
+      if (byte === 0xf2 || byte === 0xf3) { this.repPrefix = byte; this.rip = (this.rip + 1) >>> 0; continue; }
+      if (this.bits === 64 && byte >= 0x40 && byte <= 0x4f) {
+        this.rex = byte;
+        this.rexW = (byte & 0x08) !== 0;
+        this.rexR = (byte & 0x04) ? 8 : 0;
+        this.rexX = (byte & 0x02) ? 8 : 0;
+        this.rexB = (byte & 0x01) ? 8 : 0;
+        this.rip = (this.rip + 1) >>> 0;
+        if (this.rexW) this.operandSize = 64;
+        continue;
+      }
+      break;
+    }
+    const opcode = this.fetch8();
+    if (opcode === 0x0f) {
+      const opcode2 = this.fetch8();
+      this.execute0F(opcode2);
+      return;
+    }
+    this.executeOneByte(opcode);
+  }
+
+  /** 解析 ModRM，返回 { reg, rm, isReg, addr }。 */
+  modrm() {
+    const byte = this.fetch8();
+    const mod = byte >> 6;
+    const reg = ((byte >> 3) & 7) | this.rexR;
+    const rm = (byte & 7) | this.rexB;
+    if (mod === 3) {
+      return { reg, rm, mod, isReg: true, addr: 0 };
+    }
+    let addr = 0n;
+    let base = -1;
+    let index = -1;
+    let scale = 0;
+    let ripRelative = false;
+    const hasSib = (byte & 7) === 4;
+    if (hasSib) {
+      const sib = this.fetch8();
+      scale = sib >> 6;
+      index = ((sib >> 3) & 7) | this.rexX;
+      base = (sib & 7) | this.rexB;
+      // 索引字段 100 表示不使用索引；基址字段 101 且 mod=0 表示没有基址（disp32）。
+      if (index === 4 && !this.rexX) index = -1;
+      if (base === 5 && mod === 0) base = -1;
+    } else {
+      base = rm;
+      // 64 位模式下 mod=0 且 rm=101 表示 RIP 相对寻址；32 位模式下是绝对地址。
+      if (mod === 0 && rm === 5) {
+        if (this.bits === 64) ripRelative = true;
+        base = -1;
+      }
+    }
+    if (base >= 0) addr = this.readReg(base, 64);
+    if (index >= 0) addr += this.readReg(index, 64) << BigInt(scale);
+    if (mod === 1) {
+      const disp = BigInt(this.fetch8());
+      addr += BigInt.asIntN(8, disp);
+    } else if (mod === 2) {
+      const disp = BigInt(this.fetch32());
+      addr += BigInt.asIntN(32, disp);
+    } else if (mod === 0 && base === -1) {
+      const disp = BigInt(this.fetch32());
+      addr += BigInt.asIntN(32, disp);
+    }
+    if (ripRelative) addr += BigInt(this.rip);
+    return { reg, rm, mod, isReg: false, addr: Number(BigInt.asUintN(32, addr)) };
+  }
+
+  readRm(size, info) {
+    if (info.isReg) return this.readReg(info.rm, size);
+    if (size === 8) return BigInt(this.readU8(info.addr));
+    if (size === 16) return BigInt(this.readU16(info.addr));
+    if (size === 32) return BigInt(this.readU32(info.addr));
+    return this.readU64(info.addr);
+  }
+
+  writeRm(size, info, value) {
+    if (info.isReg) {
+      this.writeReg(info.rm, size, value);
+      return;
+    }
+    if (size === 8) this.writeU8(info.addr, Number(BigInt.asUintN(8, value)));
+    else if (size === 16) this.writeU16(info.addr, Number(BigInt.asUintN(16, value)));
+    else if (size === 32) this.writeU32(info.addr, Number(BigInt.asUintN(32, value)));
+    else this.writeU64(info.addr, value);
+  }
+
+  /** ALU 运算。 */
+  alu(op, a, b, size) {
+    const mask = maskFor(size);
+    switch (op) {
+      case 0: {
+        const r = (a + b) & mask;
+        this.setFlagsAdd(a, b, r, size, false);
+        return r;
+      }
+      case 1: {
+        const r = (a | b) & mask;
+        this.setFlagsLogic(r, size);
+        return r;
+      }
+      case 2: {
+        const r = (a + b + (this.cf === 1 ? 1n : 0n)) & mask;
+        this.setFlagsAdd(a, b, r, size, true);
+        return r;
+      }
+      case 3: {
+        const r = (a - b - (this.cf === 1 ? 1n : 0n)) & mask;
+        this.setFlagsSub(a, b, r, size, true);
+        return r;
+      }
+      case 4: {
+        const r = (a & b) & mask;
+        this.setFlagsLogic(r, size);
+        return r;
+      }
+      case 5: {
+        const r = (a - b) & mask;
+        this.setFlagsSub(a, b, r, size, false);
+        return r;
+      }
+      case 6: {
+        const r = (a ^ b) & mask;
+        this.setFlagsLogic(r, size);
+        return r;
+      }
+      default: {
+        const r = (a - b) & mask;
+        this.setFlagsSub(a, b, r, size, false);
+        return r;
+      }
+    }
+  }
+
+  executeOneByte(opcode) {
+    const group = ALU_OPCODE[opcode & 0xf8];
+    if (group !== undefined && (opcode & 0xc7) <= 5) {
+      const form = opcode & 7;
+      if (form === 0 || form === 1 || form === 2 || form === 3) {
+        const size = (form & 1) === 1 ? this.operandSize : (this.operandSize === 64 ? 8 : this.operandSize);
+        const info = this.modrm();
+        const a = form <= 1 ? this.readRm(size, info) : this.readReg(info.reg, size);
+        const b = form <= 1 ? this.readReg(info.reg, size) : this.readRm(size, info);
+        const result = this.alu(group, a, b, size);
+        if (group !== 7) {
+          if (form <= 1) this.writeRm(size, info, result);
+          else this.writeReg(info.reg, size, result);
+        }
+        return;
+      }
+      if (form === 4 || form === 5) {
+        const size = form === 4 ? 8 : this.operandSize;
+        const imm = form === 4 ? BigInt(this.fetch8()) : this.fetchImm(size);
+        const a = this.readReg(0, size);
+        const result = this.alu(group, a, imm, size);
+        if (group !== 7) this.writeReg(0, size, result);
+        return;
+      }
+    }
+    if (opcode >= 0xd8 && opcode <= 0xdf) {
+      // x87 浮点栈指令族。
+      this.executeX87(opcode);
+      return;
+    }
+    switch (opcode) {
+      case 0x50: case 0x51: case 0x52: case 0x53:
+      case 0x54: case 0x55: case 0x56: case 0x57: {
+        const reg = (opcode & 7) | this.rexB;
+        if (this.bits === 64) this.push64(this.readReg(reg, 64));
+        else this.push32(this.readReg(reg, 32));
+        return;
+      }
+      case 0x58: case 0x59: case 0x5a: case 0x5b:
+      case 0x5c: case 0x5d: case 0x5e: case 0x5f: {
+        const reg = (opcode & 7) | this.rexB;
+        const value = this.bits === 64 ? this.pop64() : BigInt(this.pop32());
+        this.writeReg(reg, this.bits === 64 ? 64 : 32, value);
+        return;
+      }
+      case 0x63: { // movsxd
+        const info = this.modrm();
+        const value = signExtend(this.readRm(32, info), 32);
+        this.writeReg(info.reg, this.rexW ? 64 : 32, value);
+        return;
+      }
+      case 0x68: {
+        const value = BigInt(this.fetch32());
+        if (this.bits === 64) this.push64(value);
+        else this.push32(value);
+        return;
+      }
+      case 0x6a: {
+        const value = BigInt.asIntN(8, BigInt(this.fetch8()));
+        if (this.bits === 64) this.push64(value);
+        else this.push32(value);
+        return;
+      }
+      case 0x69: {
+        const info = this.modrm();
+        const size = this.rexW ? 64 : this.operandSize;
+        const imm = signExtend(this.fetchImm(32), 32);
+        const value = signExtend(this.readRm(size, info), size) * imm;
+        this.writeReg(info.reg, size, value);
+        return;
+      }
+      case 0x6b: {
+        const info = this.modrm();
+        const size = this.rexW ? 64 : this.operandSize;
+        const imm = signExtend(BigInt(this.fetch8()), 8);
+        const value = signExtend(this.readRm(size, info), size) * imm;
+        this.writeReg(info.reg, size, value);
+        return;
+      }
+      case 0x80: case 0x81: case 0x83: { // group1
+        const size = opcode === 0x80 ? 8 : (opcode === 0x83 ? this.operandSize : this.operandSize);
+        const info = this.modrm();
+        const immSize = opcode === 0x80 ? 8 : (opcode === 0x83 ? 8 : this.operandSize);
+        const imm = signExtend(this.fetchImm(immSize), immSize);
+        const op = info.reg & 7;
+        const a = this.readRm(size, info);
+        const result = this.alu(op, a, imm, size);
+        if (op !== 7) this.writeRm(size, info, result);
+        return;
+      }
+      case 0x84: case 0x85: {
+        const size = opcode === 0x84 ? 8 : this.operandSize;
+        const info = this.modrm();
+        this.setFlagsLogic(this.readRm(size, info) & this.readReg(info.reg, size), size);
+        return;
+      }
+      case 0x86: case 0x87: {
+        const size = opcode === 0x86 ? 8 : this.operandSize;
+        const info = this.modrm();
+        const a = this.readRm(size, info);
+        const b = this.readReg(info.reg, size);
+        this.writeRm(size, info, b);
+        this.writeReg(info.reg, size, a);
+        return;
+      }
+      case 0x88: case 0x89: case 0x8a: case 0x8b: {
+        const size = opcode === 0x88 || opcode === 0x8a ? 8 : this.operandSize;
+        const info = this.modrm();
+        if (opcode === 0x88 || opcode === 0x89) this.writeRm(size, info, this.readReg(info.reg, size));
+        else this.writeReg(info.reg, size, this.readRm(size, info));
+        return;
+      }
+      case 0x8d: { // lea
+        const info = this.modrm();
+        this.writeReg(info.reg, this.rexW ? 64 : 32, BigInt(info.addr));
+        return;
+      }
+      case 0x90: case 0x91: case 0x92: case 0x93:
+      case 0x94: case 0x95: case 0x96: case 0x97: {
+        const reg = (opcode & 7) | this.rexB;
+        const size = this.operandSize;
+        const a = this.readReg(0, size);
+        const b = this.readReg(reg, size);
+        this.writeReg(0, size, b);
+        this.writeReg(reg, size, a);
+        return;
+      }
+      case 0x98: {
+        if (this.operandSize === 16) this.writeReg(0, 16, signExtend(this.readReg(0, 8), 8));
+        else if (this.operandSize === 32) this.writeReg(0, 32, signExtend(this.readReg(0, 16), 16));
+        else this.writeReg(0, 64, signExtend(this.readReg(0, 32), 32));
+        return;
+      }
+      case 0x99: {
+        const size = this.operandSize;
+        const src = this.readReg(0, size);
+        const signed = signExtend(src, size);
+        const high = signed < 0n ? maskFor(size) : 0n;
+        this.writeReg(2, size, high);
+        return;
+      }
+      case 0xa8: case 0xa9: {
+        const size = opcode === 0xa8 ? 8 : this.operandSize;
+        const imm = this.fetchImm(size);
+        this.setFlagsLogic(this.readReg(0, size) & imm, size);
+        return;
+      }
+      case 0xb0: case 0xb1: case 0xb2: case 0xb3:
+      case 0xb4: case 0xb5: case 0xb6: case 0xb7: {
+        const reg = (opcode & 7) | this.rexB;
+        this.writeReg(reg, 8, BigInt(this.fetch8()));
+        return;
+      }
+      case 0xb8: case 0xb9: case 0xba: case 0xbb:
+      case 0xbc: case 0xbd: case 0xbe: case 0xbf: {
+        const reg = (opcode & 7) | this.rexB;
+        if (this.rexW) {
+          this.writeReg(reg, 64, this.fetch64());
+        } else if (this.operandSize === 16) {
+          this.writeReg(reg, 16, BigInt(this.fetch16()));
+        } else {
+          this.writeReg(reg, 32, BigInt(this.fetch32()));
+        }
+        return;
+      }
+      case 0xc0: case 0xc1: case 0xd0: case 0xd1: case 0xd2: case 0xd3: {
+        const size = opcode === 0xc0 || opcode === 0xd0 || opcode === 0xd2 ? 8 : this.operandSize;
+        const info = this.modrm();
+        const group = info.reg & 7;
+        let count;
+        if (opcode === 0xc0 || opcode === 0xc1) count = BigInt(this.fetch8()) & (this.rexW ? 63n : 31n);
+        else if (opcode === 0xd0 || opcode === 0xd1) count = 1n;
+        else count = this.readReg(1, 8) & (this.rexW ? 63n : 31n);
+        const value = this.readRm(size, info);
+        const result = this.shiftOp(group, value, count, size);
+        // 移位组里 /7 是 SAR（与 ALU 组的 CMP 不同），结果一律回写。
+        this.writeRm(size, info, result);
+        return;
+      }
+      case 0xc2: {
+        const bytes = this.fetch16();
+        const ret = this.bits === 64 ? this.pop64() : BigInt(this.pop32());
+        this.stackPointer = (this.stack + bytes) >>> 0;
+        this.rip = Number(ret & MASK32) >>> 0;
+        return;
+      }
+      case 0xc3: {
+        const ret = this.bits === 64 ? this.pop64() : BigInt(this.pop32());
+        this.rip = Number(ret & MASK32) >>> 0;
+        return;
+      }
+      case 0xc6: case 0xc7: {
+        const size = opcode === 0xc6 ? 8 : this.operandSize;
+        const info = this.modrm();
+        const imm = this.fetchImm(size);
+        this.writeRm(size, info, imm);
+        return;
+      }
+      case 0xe8: {
+        const rel = BigInt.asIntN(32, BigInt(this.fetch32()));
+        const target = BigInt(this.rip) + rel;
+        if (this.bits === 64) this.push64(BigInt(this.rip));
+        else this.push32(BigInt(this.rip));
+        this.branchTo(target);
+        return;
+      }
+      case 0xe9: {
+        const rel = BigInt.asIntN(32, BigInt(this.fetch32()));
+        this.branchTo(BigInt(this.rip) + rel);
+        return;
+      }
+      case 0xeb: {
+        const rel = BigInt.asIntN(8, BigInt(this.fetch8()));
+        this.branchTo(BigInt(this.rip) + rel);
+        return;
+      }
+      case 0xf6: case 0xf7: {
+        const size = opcode === 0xf6 ? 8 : this.operandSize;
+        const info = this.modrm();
+        const group = info.reg & 7;
+        if (group === 0 || group === 1) {
+          const immSize = opcode === 0xf6 ? 8 : this.operandSize;
+          const imm = this.fetchImm(immSize);
+          this.setFlagsLogic(this.readRm(size, info) & imm, size);
+          return;
+        }
+        const value = this.readRm(size, info);
+        if (group === 2) {
+          this.writeRm(size, info, ~value & maskFor(size));
+          return;
+        }
+        if (group === 3) {
+          const r = (-value) & maskFor(size);
+          this.setFlagsSub(0n, value, r, size, false);
+          this.writeRm(size, info, r);
+          return;
+        }
+        const wide = size * 2 <= 64 ? size * 2 : 64;
+        const mask = maskFor(size);
+        if (group === 4) {
+          // MUL r/m：EDX:EAX = EAX × r/m
+          const product = this.readReg(0, size) * value;
+          this.writeReg(0, size, product & mask);
+          this.writeReg(2, size, (product >> BigInt(size)) & mask);
+          this.cf = (product >> BigInt(size)) !== 0n ? 1 : 0;
+          this.of = this.cf;
+          return;
+        }
+        if (group === 5) {
+          // IMUL r/m：EDX:EAX = EAX × r/m（有符号）
+          const product = signExtend(this.readReg(0, size), size) * signExtend(value, size);
+          this.writeReg(0, size, product & mask);
+          this.writeReg(2, size, (product >> BigInt(size)) & mask);
+          this.cf = (product & maskFor(wide)) !== product ? 1 : 0;
+          this.of = this.cf;
+          return;
+        }
+        if (group === 6) {
+          if (value === 0n) throw new Error('x86 整数除零');
+          const dividend = (this.readReg(2, size) << BigInt(size)) | this.readReg(0, size);
+          this.writeReg(0, size, (dividend / value) & mask);
+          this.writeReg(2, size, (dividend % value) & mask);
+          return;
+        }
+        if (value === 0n) throw new Error('x86 整数除零');
+        const dividend = signExtend((this.readReg(2, size) << BigInt(size)) | this.readReg(0, size), wide);
+        const divisor = signExtend(value, size);
+        this.writeReg(0, size, (dividend / divisor) & mask);
+        this.writeReg(2, size, (dividend % divisor) & mask);
+        return;
+      }
+      case 0xfe: {
+        const info = this.modrm();
+        const group = info.reg & 7;
+        const value = this.readRm(8, info);
+        if (group === 0) {
+          const r = (value + 1n) & 0xffn;
+          this.setFlagsAdd(value, 1n, r, 8, false);
+          this.writeRm(8, info, r);
+        } else if (group === 1) {
+          const r = (value - 1n) & 0xffn;
+          this.setFlagsSub(value, 1n, r, 8, false);
+          this.writeRm(8, info, r);
+        }
+        return;
+      }
+      case 0xff: {
+        const info = this.modrm();
+        const group = info.reg & 7;
+        const size = this.operandSize;
+        if (group === 0 || group === 1) {
+          const value = this.readRm(size, info);
+          const r = group === 0 ? (value + 1n) & maskFor(size) : (value - 1n) & maskFor(size);
+          if (group === 0) this.setFlagsAdd(value, 1n, r, size, false);
+          else this.setFlagsSub(value, 1n, r, size, false);
+          this.writeRm(size, info, r);
+          return;
+        }
+        if (group === 2) {
+          const target = this.readRm(size, info);
+          if (this.bits === 64) this.push64(BigInt(this.rip));
+          else this.push32(BigInt(this.rip));
+          this.branchTo(target);
+          return;
+        }
+        if (group === 4) {
+          this.branchTo(this.readRm(size, info));
+          return;
+        }
+        if (group === 6) {
+          const value = this.readRm(size, info);
+          if (this.bits === 64) this.push64(value);
+          else this.push32(value);
+          return;
+        }
+        return;
+      }
+      default:
+        if (opcode >= 0x70 && opcode <= 0x7f) {
+          const rel = BigInt.asIntN(8, BigInt(this.fetch8()));
+          if (CONDITION[opcode & 0xf](this)) this.branchTo(BigInt(this.rip) + rel);
+          return;
+        }
+        throw new Error(`未实现的 x86 指令 0x${opcode.toString(16)} @0x${(this.rip - 1).toString(16)}`);
+    }
+  }
+
+  shiftOp(group, value, count, size) {
+    const mask = maskFor(size);
+    const bits = BigInt(size);
+    if (count === 0n) return value & mask;
+    if (count >= bits) {
+      // x86 对移位次数的取模规则。
+      count = count % bits;
+      if (count === 0n) return value & mask;
+    }
+    switch (group) {
+      case 0: { // rol
+        const r = ((value << count) | (value >> (bits - count))) & mask;
+        this.cf = r & 1n ? 1 : 0;
+        this.of = ((r >> (bits - 1n)) & 1n) !== ((r >> (bits - 2n)) & 1n) ? 1 : 0;
+        return r;
+      }
+      case 1: { // ror
+        const r = ((value >> count) | (value << (bits - count))) & mask;
+        this.cf = (r >> (bits - 1n)) & 1n ? 1 : 0;
+        this.of = ((r >> (bits - 1n)) & 1n) !== ((r >> (bits - 2n)) & 1n) ? 1 : 0;
+        return r;
+      }
+      case 4: { // shl
+        const r = (value << count) & mask;
+        this.cf = (value >> (bits - count)) & 1n ? 1 : 0;
+        this.of = ((r >> (bits - 1n)) & 1n) !== ((r >> (bits - 2n)) & 1n) ? 1 : 0;
+        return r;
+      }
+      case 5: { // shr
+        const r = (value >> count) & mask;
+        this.cf = (value >> (count - 1n)) & 1n ? 1 : 0;
+        this.of = (value >> (bits - 1n)) & 1n ? 1 : 0;
+        return r;
+      }
+      case 7: { // sar
+        const signed = signExtend(value, size);
+        const r = BigInt.asUintN(size, signed >> count);
+        this.cf = (signed >> (count - 1n)) & 1n ? 1 : 0;
+        this.of = 0;
+        return r;
+      }
+      default:
+        throw new Error(`未实现的 x86 移位指令组 ${group}`);
+    }
+  }
+
+  execute0F(opcode) {
+    if (opcode === 0x1e) {
+      // ENDBR64 / ENDBR32（CET 间接跳转目标标记）以及 NOP 变体：整体当空操作。
+      const info = this.modrm();
+      void info;
+      return;
+    }
+    if (opcode >= 0x80 && opcode <= 0x8f) {
+      const rel = BigInt.asIntN(32, BigInt(this.fetch32()));
+      if (CONDITION[opcode & 0xf](this)) this.branchTo(BigInt(this.rip) + rel);
+      return;
+    }
+    if (opcode >= 0x90 && opcode <= 0x9f) {
+      const info = this.modrm();
+      this.writeRm(8, info, CONDITION[opcode & 0xf](this) ? 1n : 0n);
+      return;
+    }
+    if (opcode >= 0x40 && opcode <= 0x4f) {
+      const size = this.rexW ? 64 : this.operandSize;
+      const info = this.modrm();
+      if (CONDITION[opcode & 0xf](this)) this.writeReg(info.reg, size, this.readRm(size, info));
+      return;
+    }
+    const size = this.rexW ? 64 : this.operandSize;
+    switch (opcode) {
+      case 0x05: { // syscall
+        this.runtime?.onSupervisorCall?.(0, this);
+        return;
+      }
+      case 0x0b: throw new Error('x86 ud2 指令');
+      case 0x1f: { // 多字节 nop
+        this.modrm();
+        return;
+      }
+      case 0x31: { // rdtsc
+        const ns = this.runtime?.virtualNowNs?.(this) ?? 0;
+        this.writeReg(0, 32, BigInt(ns / 3) & MASK32);
+        this.writeReg(2, 32, BigInt(Math.floor(ns / 3 / 0x100000000)) & MASK32);
+        return;
+      }
+      case 0xa3: { // bt
+        const info = this.modrm();
+        const value = this.readRm(size, info);
+        const bit = Number(this.readReg(info.reg, size) & BigInt(size - 1));
+        this.cf = (value >> BigInt(bit)) & 1n ? 1 : 0;
+        return;
+      }
+      case 0xa4: case 0xa5: case 0xac: case 0xad: { // shld / shrd
+        const info = this.modrm();
+        const bits = BigInt(size);
+        const mask = maskFor(size);
+        // 移位数取模：32 位取 5 位，64 位取 6 位。
+        const countMask = size === 64 ? 0x3f : 0x1f;
+        const count = (opcode === 0xa5 || opcode === 0xad
+          ? Number(this.readReg(1, 8))
+          : this.fetch8()) & countMask;
+        if (count === 0) return;
+        const dst = this.readRm(size, info);
+        const src = this.readReg(info.reg, size);
+        const shift = BigInt(count);
+        let result;
+        let cf;
+        if (opcode === 0xa4 || opcode === 0xa5) { // shld
+          result = ((dst << shift) | (src >> (bits - shift))) & mask;
+          cf = (dst >> (bits - shift)) & 1n ? 1 : 0;
+        } else { // shrd
+          result = ((dst >> shift) | (src << (bits - shift))) & mask;
+          cf = (dst >> (shift - 1n)) & 1n ? 1 : 0;
+        }
+        this.writeRm(size, info, result);
+        this.cf = cf;
+        this.zf = result === 0n ? 1 : 0;
+        this.sf = (result >> (bits - 1n)) & 1n ? 1 : 0;
+        this.of = ((result >> (bits - 1n)) & 1n) !== BigInt(cf) ? 1 : 0;
+        return;
+      }
+      case 0xab: { // bts
+        const info = this.modrm();
+        const value = this.readRm(size, info);
+        const bit = Number(this.readReg(info.reg, size) & BigInt(size - 1));
+        this.cf = (value >> BigInt(bit)) & 1n ? 1 : 0;
+        this.writeRm(size, info, value | (1n << BigInt(bit)));
+        return;
+      }
+      case 0xb6: case 0xb7: { // movzx
+        const info = this.modrm();
+        const srcSize = opcode === 0xb6 ? 8 : 16;
+        this.writeReg(info.reg, size, this.readRm(srcSize, info));
+        return;
+      }
+      case 0xbe: case 0xbf: { // movsx
+        const info = this.modrm();
+        const srcSize = opcode === 0xbe ? 8 : 16;
+        this.writeReg(info.reg, size, signExtend(this.readRm(srcSize, info), srcSize));
+        return;
+      }
+      case 0xaf: { // imul r, r/m
+        const info = this.modrm();
+        const wide = size * 2 <= 64 ? size * 2 : 64;
+        const r = signExtend(this.readReg(info.reg, size), size) * signExtend(this.readRm(size, info), size);
+        this.writeReg(info.reg, size, r);
+        this.cf = (r & maskFor(wide)) !== r ? 1 : 0;
+        this.of = this.cf;
+        return;
+      }
+      case 0xb0: { // cmpxchg
+        const info = this.modrm();
+        const acc = this.readReg(0, size);
+        const value = this.readRm(size, info);
+        this.setFlagsSub(acc, value, (acc - value) & maskFor(size), size, false);
+        if (acc === value) this.writeRm(size, info, this.readReg(2, size));
+        else this.writeReg(0, size, value);
+        return;
+      }
+      case 0xc8: case 0xc9: case 0xca: case 0xcb:
+      case 0xcc: case 0xcd: case 0xce: case 0xcf: { // bswap
+        const reg = (opcode & 7) | this.rexB;
+        const value = this.readReg(reg, 32);
+        const swapped = ((value & 0xffn) << 24n) | ((value & 0xff00n) << 8n)
+          | ((value >> 8n) & 0xff00n) | ((value >> 24n) & 0xffn);
+        this.writeReg(reg, 32, swapped);
+        return;
+      }
+      case 0x10: case 0x11: { // movups / movupd / movss / movsd
+        const info = this.modrm();
+        const type = this.sseType();
+        const width = type === 'sd' ? 8 : type === 'ss' ? 4 : 16;
+        if (opcode === 0x10) {
+          if (width === 16) {
+            if (info.isReg) this.copyXmm(info.reg, info.rm, 16);
+            else this.loadXmm(info.reg, info.addr, 16);
+          } else if (width === 8) {
+            if (info.isReg) this.xmmU64[info.reg * 2] = this.xmmU64[info.rm * 2];
+            else this.xmmU64[info.reg * 2] = this.readU64(info.addr);
+          } else {
+            if (info.isReg) this.xmmU32[info.reg * 4] = this.xmmU32[info.rm * 4];
+            else this.xmmU32[info.reg * 4] = this.readU32(info.addr);
+          }
+        } else if (width === 16) {
+          if (info.isReg) this.copyXmm(info.rm, info.reg, 16);
+          else this.storeXmm(info.rm, info.addr, 16);
+        } else if (width === 8) {
+          if (info.isReg) this.xmmU64[info.rm * 2] = this.xmmU64[info.reg * 2];
+          else this.writeU64(info.addr, this.xmmU64[info.reg * 2]);
+        } else {
+          if (info.isReg) this.xmmU32[info.rm * 4] = this.xmmU32[info.reg * 4];
+          else this.writeU32(info.addr, this.xmmU32[info.reg * 4]);
+        }
+        return;
+      }
+      case 0x28: case 0x29: { // movaps / movapd / movdqa / movdqu
+        const info = this.modrm();
+        if (opcode === 0x28) {
+          if (info.isReg) this.copyXmm(info.reg, info.rm, 16);
+          else this.loadXmm(info.reg, info.addr, 16);
+        } else if (info.isReg) {
+          this.copyXmm(info.rm, info.reg, 16);
+        } else {
+          this.storeXmm(info.rm, info.addr, 16);
+        }
+        return;
+      }
+      case 0x2a: { // cvtsi2ss / cvtsi2sd
+        const info = this.modrm();
+        const value = Number(signExtend(this.readRm(32, info), 32));
+        if (this.sseType() === 'sd') this.xmmF64[info.reg * 2] = value;
+        else this.xmmF32[info.reg * 4] = value;
+        return;
+      }
+      case 0x2c: case 0x2d: { // cvttsd2si / cvtsd2si
+        const info = this.modrm();
+        const type = this.sseType();
+        const value = type === 'sd'
+          ? (info.isReg ? this.xmmF64[info.rm * 2] : this.memory.readF64(info.addr))
+          : (info.isReg ? this.xmmF32[info.rm * 4] : this.memory.readF32(info.addr));
+        this.writeReg(info.reg, this.rexW ? 64 : 32, BigInt(Math.trunc(value)));
+        return;
+      }
+      case 0x2e: case 0x2f: { // ucomiss / comiss / ucomisd / comisd
+        const info = this.modrm();
+        const type = this.sseType();
+        const isDouble = type === 'sd' || type === 'pd';
+        const a = isDouble ? this.xmmF64[info.reg * 2] : this.xmmF32[info.reg * 4];
+        const b = isDouble
+          ? (info.isReg ? this.xmmF64[info.rm * 2] : this.memory.readF64(info.addr))
+          : (info.isReg ? this.xmmF32[info.rm * 4] : this.memory.readF32(info.addr));
+        this.setFPCompare(a, b);
+        return;
+      }
+      case 0x51: { // sqrtps / sqrtpd / sqrtss / sqrtsd
+        const info = this.modrm();
+        const type = this.sseType();
+        const isDouble = type === 'sd' || type === 'pd';
+        const isScalar = type === 'ss' || type === 'sd';
+        const width = isDouble ? 8 : 4;
+        const count = isScalar ? 1 : 16 / width;
+        for (let i = 0; i < count; i += 1) {
+          const src = isDouble
+            ? (info.isReg ? this.xmmF64[info.rm * 2 + i] : this.memory.readF64(info.addr + i * 8))
+            : (info.isReg ? this.xmmF32[info.rm * 4 + i] : this.memory.readF32(info.addr + i * 4));
+          if (isDouble) this.xmmF64[info.reg * 2 + i] = Math.sqrt(src);
+          else this.xmmF32[info.reg * 4 + i] = Math.sqrt(src);
+        }
+        return;
+      }
+      case 0x54: case 0x55: case 0x56: case 0x57: { // andps / andnpd / orps / xorps
+        const info = this.modrm();
+        const type = this.sseType();
+        const isDouble = type === 'sd' || type === 'pd';
+        const width = isDouble ? 8 : 4;
+        const count = 16 / width;
+        for (let i = 0; i < count; i += 1) {
+          const dst = isDouble ? this.xmmF64[info.reg * 2 + i] : this.xmmF32[info.reg * 4 + i];
+          const src = isDouble
+            ? (info.isReg ? this.xmmF64[info.rm * 2 + i] : this.memory.readF64(info.addr + i * 8))
+            : (info.isReg ? this.xmmF32[info.rm * 4 + i] : this.memory.readF32(info.addr + i * 4));
+          let out;
+          if (opcode === 0x54) out = dst & src;
+          else if (opcode === 0x55) out = ~dst & src;
+          else if (opcode === 0x56) out = dst | src;
+          else out = dst ^ src;
+          if (isDouble) this.xmmF64[info.reg * 2 + i] = out;
+          else this.xmmF32[info.reg * 4 + i] = out;
+        }
+        return;
+      }
+      case 0x58: case 0x59: case 0x5c: case 0x5d: case 0x5e: case 0x5f: {
+        // add / mul / sub / min / div / max（标量与打包浮点）
+        const info = this.modrm();
+        const type = this.sseType();
+        const isDouble = type === 'sd' || type === 'pd';
+        const isScalar = type === 'ss' || type === 'sd';
+        const width = isDouble ? 8 : 4;
+        const count = isScalar ? 1 : 16 / width;
+        for (let i = 0; i < count; i += 1) {
+          const a = isDouble ? this.xmmF64[info.reg * 2 + i] : this.xmmF32[info.reg * 4 + i];
+          const b = isDouble
+            ? (info.isReg ? this.xmmF64[info.rm * 2 + i] : this.memory.readF64(info.addr + i * 8))
+            : (info.isReg ? this.xmmF32[info.rm * 4 + i] : this.memory.readF32(info.addr + i * 4));
+          let out;
+          if (opcode === 0x58) out = a + b;
+          else if (opcode === 0x59) out = a * b;
+          else if (opcode === 0x5c) out = a - b;
+          else if (opcode === 0x5d) out = Math.min(a, b);
+          else if (opcode === 0x5e) out = a / b;
+          else out = Math.max(a, b);
+          if (isDouble) this.xmmF64[info.reg * 2 + i] = out;
+          else this.xmmF32[info.reg * 4 + i] = out;
+        }
+        return;
+      }
+      case 0x5a: { // cvtss2sd / cvtsd2ss
+        const info = this.modrm();
+        if (this.operandSizeOverride) this.xmmF64[info.reg * 2] = this.xmmF32[info.reg * 4];
+        else this.xmmF32[info.reg * 4] = this.xmmF64[info.reg * 2];
+        return;
+      }
+      case 0x6e: { // movd / movq xmm, r/m
+        const info = this.modrm();
+        if (this.rexW) this.xmmU64[info.reg * 2] = this.readU64(info.addr);
+        else this.xmmU32[info.reg * 4] = this.readU32(info.addr);
+        return;
+      }
+      case 0x7e: { // movd / movq r/m, xmm
+        const info = this.modrm();
+        if (this.rexW) this.writeU64(info.addr, this.xmmU64[info.reg * 2]);
+        else this.writeU32(info.addr, this.xmmU32[info.reg * 4]);
+        return;
+      }
+      case 0xd6: { // movq xmm, xmm/m64
+        const info = this.modrm();
+        this.xmmU64[info.reg * 2] = this.readU64(info.addr);
+        return;
+      }
+      case 0xef: { // pxor
+        const info = this.modrm();
+        for (let i = 0; i < 4; i += 1) {
+          this.xmmU32[info.reg * 4 + i] ^= this.readU32(info.addr + i * 4);
+        }
+        return;
+      }
+      default:
+        throw new Error(`未实现的 x86 指令 0x0f ${opcode.toString(16)} @0x${(this.rip - 2).toString(16)}`);
+    }
+  }
+
+  copyXmm(dst, src, bytes) {
+    const srcBase = src * 16;
+    const dstBase = dst * 16;
+    for (let i = 0; i < bytes; i += 4) {
+      this.xmmU32[dstBase / 4 + i / 4] = this.xmmU32[srcBase / 4 + i / 4];
+    }
+  }
+
+  loadXmm(reg, addr, bytes) {
+    for (let i = 0; i < bytes; i += 4) {
+      this.xmmU32[reg * 4 + i / 4] = this.readU32(addr + i);
+    }
+  }
+
+  storeXmm(reg, addr, bytes) {
+    for (let i = 0; i < bytes; i += 4) {
+      this.writeU32(addr + i, this.xmmU32[reg * 4 + i / 4]);
+    }
+  }
+
+  /**
+   * SSE 指令的浮点类型。
+   *
+   * 强制前缀决定类型：F3 = 标量单精度(ss)，F2 = 标量双精度(sd)，
+   * 66 = 双精度打包(pd)，无前缀 = 单精度打包(ps)。
+   */
+  sseType() {
+    if (this.repPrefix === 0xf3) return 'ss';
+    if (this.repPrefix === 0xf2) return 'sd';
+    if (this.operandSizeOverride) return 'pd';
+    return 'ps';
+  }
+
+  setFPCompare(a, b) {
+    this.zf = a === b ? 1 : 0;
+    this.cf = a < b ? 1 : 0;
+    this.of = 0;
+    this.sf = a > b ? 1 : 0;
+    this.pf = 0;
+  }
+
+  // ---- x87 浮点栈 ----
+
+  /** 读内存里的单/双精度浮点数。 */
+  readFpMem(addr, bytes) {
+    const view = new DataView(new ArrayBuffer(8));
+    if (bytes === 4) {
+      view.setUint32(0, this.readU32(addr), true);
+      return view.getFloat32(0, true);
+    }
+    view.setUint32(0, this.readU32(addr), true);
+    view.setUint32(4, this.readU32(addr + 4), true);
+    return view.getFloat64(0, true);
+  }
+
+  /** 写内存里的单/双精度浮点数。 */
+  writeFpMem(addr, value, bytes) {
+    const view = new DataView(new ArrayBuffer(8));
+    if (bytes === 4) {
+      view.setFloat32(0, value, true);
+      this.writeU32(addr, view.getUint32(0, true));
+      return;
+    }
+    view.setFloat64(0, value, true);
+    this.writeU32(addr, view.getUint32(0, true));
+    this.writeU32(addr + 4, view.getUint32(4, true));
+  }
+
+  /** 读 80 位扩展精度（10 字节）。 */
+  readFpExtended(addr) {
+    const mantissa = this.readU64(addr) & 0x7fffffffffffffffn;
+    const hi = this.readU16(addr + 8);
+    const sign = (hi >> 15) & 1;
+    const exponent = hi & 0x7fff;
+    let value;
+    if (exponent === 0 && mantissa === 0) value = 0;
+    else if (exponent === 0x7fff) value = mantissa === 0 ? Infinity : NaN;
+    else value = mantissa * Math.pow(2, exponent - 16383 - 63);
+    return sign ? -value : value;
+  }
+
+  /** 写 80 位扩展精度（10 字节）。 */
+  writeFpExtended(addr, value) {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, value, true);
+    const lo = view.getBigUint64(0, true);
+    const hi = view.getUint32(4, true);
+    let exponent = 0;
+    let mantissa = lo & 0x7fffffffffffffffn;
+    const sign = (hi >>> 31) & 1;
+    if (value === 0 || !Number.isFinite(value)) {
+      exponent = value === 0 ? 0 : 0x7fff;
+      if (!Number.isFinite(value) && value !== 0) mantissa = 0xc000000000000000n;
+    } else {
+      const abs = Math.abs(value);
+      exponent = Math.floor(Math.log2(abs)) + 16383;
+      mantissa = BigInt(Math.round(abs * Math.pow(2, 16382 - (exponent - 16383))));
+    }
+    this.writeU64(addr, mantissa);
+    this.writeU16(addr + 8, (sign << 15) | (exponent & 0x7fff));
+  }
+
+  /** 压入浮点值到 x87 栈。 */
+  fpPush(value) {
+    if (this.fpStack.length >= 8) throw new Error('x87 浮点栈溢出');
+    this.fpStack.push(value);
+  }
+
+  /** 弹出 x87 栈顶。 */
+  fpPop() {
+    if (!this.fpStack.length) throw new Error('x87 浮点栈下溢');
+    return this.fpStack.pop();
+  }
+
+  /** 读第 index 层（0 = st(0)）。 */
+  fpSt(index) {
+    const pos = this.fpStack.length - 1 - index;
+    if (pos < 0) throw new Error('x87 浮点栈下溢');
+    return this.fpStack[pos];
+  }
+
+  /** 写第 index 层（0 = st(0)）。 */
+  fpSetSt(index, value) {
+    const pos = this.fpStack.length - 1 - index;
+    if (pos < 0) throw new Error('x87 浮点栈下溢');
+    this.fpStack[pos] = value;
+  }
+
+  /**
+   * x87 比较：C3→ZF、C2→PF、C0→CF，并同步状态字。
+   *
+   * 无序（NaN）时 C3=C2=C0=1；大于时全 0；小于时 C0=1；相等时 C3=1。
+   */
+  x87Compare(a, b, pop) {
+    let c0 = 0;
+    let c2 = 0;
+    let c3 = 0;
+    if (Number.isNaN(a) || Number.isNaN(b)) {
+      c0 = 1; c2 = 1; c3 = 1;
+    } else if (a > b) {
+      c0 = 0; c2 = 0; c3 = 0;
+    } else if (a < b) {
+      c0 = 1; c2 = 0; c3 = 0;
+    } else {
+      c0 = 0; c2 = 0; c3 = 1;
+    }
+    this.fpStatus = (this.fpStatus & ~0x4500) | (c0 << 8) | (c2 << 10) | (c3 << 14);
+    this.cf = c0;
+    this.pf = c2;
+    this.zf = c3;
+    this.of = 0;
+    this.sf = 0;
+    if (pop) this.fpPop();
+  }
+
+  /** 按当前舍入模式取整（默认就近偶数）。 */
+  x87Round(value) {
+    const rounding = this.fpControl & 3;
+    if (rounding === 1) return Math.trunc(value);
+    if (rounding === 2) return Math.floor(value);
+    if (rounding === 3) return Math.ceil(value);
+    const floor = Math.floor(value);
+    const diff = value - floor;
+    if (diff > 0.5) return floor + 1;
+    if (diff < 0.5) return floor;
+    return floor % 2 === 0 ? floor : floor + 1;
+  }
+
+  /** x87 算术：把 src 与 st(0) 按 op 组合，结果写回 st(0)。 */
+  x87Arith(op, a, b) {
+    switch (op) {
+      case 0: return a + b;
+      case 1: return a * b;
+      case 4: return a - b;
+      case 5: return b - a;
+      case 6: return a / b;
+      case 7: return b / a;
+      default: return a;
+    }
+  }
+
+  /**
+   * x87 指令族分派（0xd8..0xdf）。
+   *
+   * 覆盖 D8/DA/DC/DE 的四则运算与比较，D9/DB/DD/DF 的载入存储与常量，
+   * 以及转义操作码（D9 E0..FF）。
+   */
+  executeX87(opcode) {
+    const info = this.modrm();
+    const reg = info.reg & 7;
+    const rm = info.rm & 7;
+    const isReg = info.mod === 3;
+    switch (opcode) {
+      case 0xd8: { // D8：m32fp 算术 / ST(i) 寄存器形式
+        if (isReg) {
+          if (reg === 2) { this.x87Compare(this.fpSt(0), this.fpSt(rm), false); return; }
+          if (reg === 3) { this.x87Compare(this.fpSt(0), this.fpSt(rm), true); return; }
+          this.fpSetSt(0, this.x87Arith(reg, this.fpSt(0), this.fpSt(rm)));
+          return;
+        }
+        const value = this.readFpMem(info.addr, 4);
+        if (reg === 2) { this.x87Compare(this.fpSt(0), value, false); return; }
+        if (reg === 3) { this.x87Compare(this.fpSt(0), value, true); return; }
+        this.fpSetSt(0, this.x87Arith(reg, this.fpSt(0), value));
+        return;
+      }
+      case 0xda: { // DA：m32fp 算术；寄存器形式是 FCMOVcc 与 FUCOMPP
+        if (isReg) {
+          if (reg <= 3) {
+            // FCMOVB / FCMOVE / FCMOVBE / FCMOVU：条件成立时 st(i) = st(0)。
+            const cond = [2, 4, 6, 10][reg];
+            if (CONDITION[cond](this)) this.fpSetSt(rm, this.fpSt(0));
+            return;
+          }
+          if (reg === 5) { // FUCOMPP：比较 st(0) 与 st(1) 后弹两层
+            this.x87Compare(this.fpSt(0), this.fpSt(1), false);
+            this.fpPop();
+            this.fpPop();
+            return;
+          }
+          return;
+        }
+        const value = this.readFpMem(info.addr, 4);
+        if (reg === 2) { this.x87Compare(this.fpSt(0), value, false); return; }
+        if (reg === 3) { this.x87Compare(this.fpSt(0), value, true); return; }
+        this.fpSetSt(0, this.x87Arith(reg, this.fpSt(0), value));
+        return;
+      }
+      case 0xdc: { // DC：m64fp 算术 / ST(i) 寄存器形式（操作数顺序与 D8 相反）
+        if (isReg) {
+          if (reg === 2) { this.x87Compare(this.fpSt(0), this.fpSt(rm), false); return; }
+          if (reg === 3) { this.x87Compare(this.fpSt(0), this.fpSt(rm), true); return; }
+          // DC 的寄存器形式：st(0) 与 st(i) 的加减乘除方向按 Intel 的“反序”约定处理。
+          switch (reg) {
+            case 0: this.fpSetSt(0, this.fpSt(0) + this.fpSt(rm)); return;
+            case 1: this.fpSetSt(0, this.fpSt(0) * this.fpSt(rm)); return;
+            case 4: this.fpSetSt(0, this.fpSt(rm) - this.fpSt(0)); return;
+            case 5: this.fpSetSt(0, this.fpSt(0) - this.fpSt(rm)); return;
+            case 6: this.fpSetSt(0, this.fpSt(rm) / this.fpSt(0)); return;
+            case 7: this.fpSetSt(0, this.fpSt(0) / this.fpSt(rm)); return;
+            default: return;
+          }
+        }
+        const value = this.readFpMem(info.addr, 8);
+        if (reg === 2) { this.x87Compare(this.fpSt(0), value, false); return; }
+        if (reg === 3) { this.x87Compare(this.fpSt(0), value, true); return; }
+        this.fpSetSt(0, this.x87Arith(reg, this.fpSt(0), value));
+        return;
+      }
+      case 0xde: { // DE：m16int 整数算术；寄存器形式是 FADDP/FMULP/FSUBP/FDIVP
+        if (isReg) {
+          switch (reg) {
+            case 0: { // FADDP ST(i), ST(0)：st(i) = st(i) + st(0)，然后弹栈
+              const sum = this.fpSt(rm) + this.fpSt(0);
+              this.fpSetSt(rm, sum);
+              this.fpPop();
+              return;
+            }
+            case 1: { // FMULP
+              const product = this.fpSt(rm) * this.fpSt(0);
+              this.fpSetSt(rm, product);
+              this.fpPop();
+              return;
+            }
+            case 2: { this.x87Compare(this.fpSt(0), this.fpSt(rm), false); return; }
+            case 3: { this.x87Compare(this.fpSt(0), this.fpSt(rm), true); return; }
+            case 4: { // FSUBRP ST(i), ST(0)：st(i) = st(0) - st(i)，然后弹栈
+              const diff = this.fpSt(0) - this.fpSt(rm);
+              this.fpSetSt(rm, diff);
+              this.fpPop();
+              return;
+            }
+            case 5: { // FSUBP ST(i), ST(0)：st(i) = st(i) - st(0)，然后弹栈
+              const diff = this.fpSt(rm) - this.fpSt(0);
+              this.fpSetSt(rm, diff);
+              this.fpPop();
+              return;
+            }
+            case 6: { // FDIVRP ST(i), ST(0)：st(i) = st(0) / st(i)，然后弹栈
+              const quotient = this.fpSt(0) / this.fpSt(rm);
+              this.fpSetSt(rm, quotient);
+              this.fpPop();
+              return;
+            }
+            case 7: { // FDIVP ST(i), ST(0)：st(i) = st(i) / st(0)，然后弹栈
+              const quotient = this.fpSt(rm) / this.fpSt(0);
+              this.fpSetSt(rm, quotient);
+              this.fpPop();
+              return;
+            }
+            default: return;
+          }
+        }
+        const value = Number(BigInt.asIntN(16, BigInt(this.readU16(info.addr))));
+        if (reg === 2) { this.x87Compare(this.fpSt(0), value, false); return; }
+        if (reg === 3) { this.x87Compare(this.fpSt(0), value, true); return; }
+        this.fpSetSt(0, this.x87Arith(reg, this.fpSt(0), value));
+        return;
+      }
+      case 0xd9: { // D9：单精度载入/存储、常量与转义操作码
+        if (isReg) {
+          if (reg === 0) { this.fpPush(this.fpSt(rm)); return; } // FLD ST(i)
+          if (reg === 1) { // FXCH ST(i)
+            const top = this.fpSt(0);
+            this.fpSetSt(0, this.fpSt(rm));
+            this.fpSetSt(rm, top);
+            return;
+          }
+          if (reg === 2) return; // FNOP
+          if (reg === 3) { // FSTP ST(i)
+            this.fpSetSt(rm, this.fpSt(0));
+            this.fpPop();
+            return;
+          }
+          return this.x87Escape(info.reg & 7, rm);
+        }
+        switch (reg) {
+          case 0: this.fpPush(this.readFpMem(info.addr, 4)); return; // FLD m32fp
+          case 1: this.writeFpMem(info.addr, this.fpSt(0), 4); return; // FST m32fp
+          case 2: this.writeFpMem(info.addr, this.fpSt(0), 4); return; // FST m32fp
+          case 3: { // FSTP m32fp
+            const value = this.fpSt(0);
+            this.writeFpMem(info.addr, value, 4);
+            this.fpPop();
+            return;
+          }
+          case 5: this.fpControl = this.readU16(info.addr); return; // FLDCW m16
+          case 7: this.writeU16(info.addr, this.fpControl); return; // FNSTCW m16
+          default: return; // FLDENV / FNSTENV：环境不建模，忽略
+        }
+      }
+      case 0xdb: { // DB：整数载入/存储、m80 载入存储、FCMOVcc、FCOMI
+        if (isReg) {
+          if (reg <= 3) {
+            const cond = [3, 5, 7, 11][reg];
+            if (CONDITION[cond](this)) this.fpSetSt(rm, this.fpSt(0));
+            return;
+          }
+          if (reg === 5) { this.x87Compare(this.fpSt(0), this.fpSt(rm), false); return; } // FUCOMI
+          if (reg === 6) { this.x87Compare(this.fpSt(0), this.fpSt(rm), false); return; } // FCOMI
+          return;
+        }
+        switch (reg) {
+          case 0: this.fpPush(Number(BigInt.asIntN(32, BigInt(this.readU32(info.addr))))); return; // FILD m32int
+          case 1: { // FISTTP m32int（截断）
+            this.writeU32(info.addr, Number(BigInt.asIntN(32, BigInt(Math.trunc(this.fpSt(0))))));
+            this.fpPop();
+            return;
+          }
+          case 2: { // FIST m32int
+            this.writeU32(info.addr, Number(BigInt.asIntN(32, BigInt(this.x87Round(this.fpSt(0))))));
+            return;
+          }
+          case 3: { // FISTP m32int
+            this.writeU32(info.addr, Number(BigInt.asIntN(32, BigInt(this.x87Round(this.fpSt(0))))));
+            this.fpPop();
+            return;
+          }
+          case 5: this.fpPush(this.readFpExtended(info.addr)); return; // FLD m80fp
+          case 7: { // FSTP m80fp
+            this.writeFpExtended(info.addr, this.fpSt(0));
+            this.fpPop();
+            return;
+          }
+          default: return; // FBLD m80dec：BCD 格式不建模
+        }
+      }
+      case 0xdd: { // DD：双精度载入/存储、FFREE、FUCOM
+        if (isReg) {
+          if (reg === 0) { this.fpStack[rm] = undefined; return; } // FFREE ST(i)
+          if (reg === 2) { this.fpSetSt(rm, this.fpSt(0)); return; } // FST ST(i)
+          if (reg === 3) { // FSTP ST(i)
+            this.fpSetSt(rm, this.fpSt(0));
+            this.fpPop();
+            return;
+          }
+          if (reg === 5) { this.x87Compare(this.fpSt(0), this.fpSt(rm), false); return; } // FUCOM
+          if (reg === 6) { this.x87Compare(this.fpSt(0), this.fpSt(rm), true); return; } // FUCOMP
+          if (reg === 7) { // FNSTSW AX
+            this.writeReg(0, 16, BigInt(this.fpStatus & 0xffff));
+            return;
+          }
+          return;
+        }
+        switch (reg) {
+          case 0: this.fpPush(this.readFpMem(info.addr, 8)); return; // FLD m64fp
+          case 1: this.writeFpMem(info.addr, this.fpSt(0), 8); return; // FST m64fp
+          case 2: this.writeFpMem(info.addr, this.fpSt(0), 8); return; // FST m64fp
+          case 3: { // FSTP m64fp
+            const value = this.fpSt(0);
+            this.writeFpMem(info.addr, value, 8);
+            this.fpPop();
+            return;
+          }
+          case 7: this.writeU16(info.addr, this.fpStatus & 0xffff); return; // FNSTSW m16
+          default: return; // FRSTOR / FNSAVE
+        }
+      }
+      case 0xdf: { // DF：16/64 位整数载入存储、FCOMIP
+        if (isReg) {
+          if (reg === 0) { this.fpPush(this.fpSt(rm)); return; } // FILD ST(i)
+          if (reg === 4) { this.fpPush(this.fpSt(rm)); return; } // FBLD ST(i)
+          if (reg === 5) { this.fpPush(this.fpSt(rm)); return; } // FILD ST(i)
+          if (reg === 6) { this.fpPush(this.fpSt(rm)); return; } // FBSTP ST(i)
+          if (reg === 7) { // FISTP ST(i)
+            this.fpSetSt(rm, Math.trunc(this.fpSt(rm)));
+            this.fpPop();
+            return;
+          }
+          if (reg === 1) { // FISTTP ST(i)
+            this.fpSetSt(rm, Math.trunc(this.fpSt(rm)));
+            this.fpPop();
+            return;
+          }
+          if (reg === 2) { this.fpSetSt(rm, this.x87Round(this.fpSt(rm))); return; } // FIST ST(i)
+          return;
+        }
+        switch (reg) {
+          case 0: this.fpPush(Number(BigInt.asIntN(16, BigInt(this.readU16(info.addr))))); return; // FILD m16int
+          case 1: { // FISTTP m16int
+            this.writeU16(info.addr, Number(BigInt.asIntN(16, BigInt(Math.trunc(this.fpSt(0))))));
+            this.fpPop();
+            return;
+          }
+          case 2: { // FIST m16int
+            this.writeU16(info.addr, Number(BigInt.asIntN(16, BigInt(this.x87Round(this.fpSt(0))))));
+            return;
+          }
+          case 3: { // FISTP m16int
+            this.writeU16(info.addr, Number(BigInt.asIntN(16, BigInt(this.x87Round(this.fpSt(0))))));
+            this.fpPop();
+            return;
+          }
+          case 5: this.fpPush(Number(this.readU64(info.addr))); return; // FILD m64int
+          case 7: { // FISTP m64int
+            this.writeU64(info.addr, BigInt.asUintN(64, BigInt(Math.trunc(this.fpSt(0)))));
+            this.fpPop();
+            return;
+          }
+          default: return; // FBLD / FBSTP m80dec
+        }
+      }
+      default:
+        throw new Error(`未实现的 x87 指令 0x${opcode.toString(16)} @0x${(this.rip - 1).toString(16)}`);
+    }
+  }
+
+  /** D9 转义操作码（D9 E0..FF）。 */
+  x87Escape(reg, rm) {
+    // 转义操作码用 reg/rm 组合出具体指令，这里按 objdump 的解码结果展开。
+    const key = (reg << 3) | rm;
+    switch (key) {
+      case 0x20: // D9 E0 FCHS
+        this.fpSetSt(0, -this.fpSt(0));
+        return;
+      case 0x21: // D9 E1 FABS
+        this.fpSetSt(0, Math.abs(this.fpSt(0)));
+        return;
+      case 0x24: { // D9 E4 FTST
+        const value = this.fpSt(0);
+        this.fpStatus = (this.fpStatus & ~0x4500)
+          | (value < 0 ? 0x100 : 0)
+          | (value === 0 ? 0x4000 : 0);
+        this.cf = value < 0 ? 1 : 0;
+        this.zf = value === 0 ? 1 : 0;
+        this.pf = 0;
+        return;
+      }
+      case 0x25: { // D9 E5 FXAM
+        const value = this.fpSt(0);
+        let c0 = 0;
+        let c2 = 0;
+        let c3 = 0;
+        if (Number.isNaN(value)) { c0 = 1; c2 = 0; c3 = 1; }
+        else if (!Number.isFinite(value)) { c0 = 1; c2 = 0; c3 = 0; }
+        else if (value === 0) { c0 = 0; c2 = 0; c3 = 1; }
+        else { c0 = 0; c2 = 0; c3 = 0; }
+        this.fpStatus = (this.fpStatus & ~0x4500) | (c0 << 8) | (c2 << 10) | (c3 << 14);
+        return;
+      }
+      case 0x28: // D9 E8 FLD1
+        this.fpPush(1);
+        return;
+      case 0x29: // D9 E9 FLDL2T
+        this.fpPush(Math.LN2 / Math.LN10);
+        return;
+      case 0x2a: // D9 EA FLDL2E
+        this.fpPush(Math.LN2 / Math.LOG2E);
+        return;
+      case 0x2b: // D9 EB FLDPI
+        this.fpPush(Math.PI);
+        return;
+      case 0x2c: // D9 EC FLDLG2
+        this.fpPush(Math.log10(2));
+        return;
+      case 0x2d: // D9 ED FLDLN2
+        this.fpPush(Math.LN2);
+        return;
+      case 0x30: // D9 F0 F2XM1
+        this.fpSetSt(0, Math.pow(2, this.fpSt(0)) - 1);
+        return;
+      case 0x31: { // D9 F1 FYL2X：st(1) = st(1) * log2(st(0))，弹栈
+        const x = this.fpSt(0);
+        const y = this.fpSt(1);
+        this.fpSetSt(1, y * Math.log2(x));
+        this.fpPop();
+        return;
+      }
+      case 0x32: // D9 F2 FPTAN：st(0) = tan(st(0))，再压入 1
+        this.fpSetSt(0, Math.tan(this.fpSt(0)));
+        this.fpPush(1);
+        return;
+      case 0x33: { // D9 F3 FPATAN：st(1) = atan(st(1)/st(0))，弹栈
+        const x = this.fpSt(0);
+        const y = this.fpSt(1);
+        this.fpSetSt(1, Math.atan2(y, x));
+        this.fpPop();
+        return;
+      }
+      case 0x34: { // D9 F4 FXTRACT：拆分指数与尾数
+        const value = this.fpSt(0);
+        const exponent = value === 0 ? 0 : Math.floor(Math.log2(Math.abs(value)));
+        this.fpSetSt(0, value / Math.pow(2, exponent));
+        this.fpPush(exponent);
+        return;
+      }
+      case 0x35: { // D9 F5 FPREM1：取余，结果符号与被除数一致
+        const value = this.fpSt(0);
+        const divisor = this.fpSt(1);
+        const remainder = value % divisor;
+        this.fpSetSt(0, remainder === 0 ? remainder : (remainder < 0 !== divisor < 0 ? remainder + divisor : remainder));
+        return;
+      }
+      case 0x36: // D9 F6 FDECSTP
+        this.fpSetSt(0, this.fpSt(0) - 1);
+        return;
+      case 0x37: // D9 F7 FINCSTP
+        this.fpSetSt(0, this.fpSt(0) + 1);
+        return;
+      case 0x38: { // D9 F8 FPREM：取余
+        this.fpSetSt(0, this.fpSt(0) % this.fpSt(1));
+        return;
+      }
+      case 0x39: { // D9 F9 FYL2XP1：st(1) = log2(st(1)) * log2(1 + st(0))
+        const x = this.fpSt(0);
+        const y = this.fpSt(1);
+        this.fpSetSt(1, Math.log2(y) * Math.log2(1 + x));
+        this.fpPop();
+        return;
+      }
+      case 0x3a: // D9 FA FSQRT
+        this.fpSetSt(0, Math.sqrt(this.fpSt(0)));
+        return;
+      case 0x3b: { // D9 FB FSINCOS：st(0)=sin，st(1)=cos
+        const value = this.fpSt(0);
+        this.fpSetSt(0, Math.sin(value));
+        this.fpSetSt(1, Math.cos(value));
+        return;
+      }
+      case 0x3c: // D9 FC FRNDINT：就近取整
+        this.fpSetSt(0, this.x87Round(this.fpSt(0)));
+        return;
+      case 0x3d: { // D9 FD FSCALE：st(0) = st(0) * 2^floor(st(1))
+        this.fpSetSt(0, this.fpSt(0) * Math.pow(2, Math.floor(this.fpSt(1))));
+        return;
+      }
+      case 0x3e: // D9 FE FSIN
+        this.fpSetSt(0, Math.sin(this.fpSt(0)));
+        return;
+      case 0x3f: // D9 FF FCOS
+        this.fpSetSt(0, Math.cos(this.fpSt(0)));
+        return;
+      default:
+        throw new Error(`未实现的 x87 转义指令 D9 ${((reg << 3) | rm).toString(16)}`);
+    }
+  }
+}

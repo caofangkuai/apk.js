@@ -194,6 +194,9 @@ export class JavaVM {
       'batterymanager': 'Landroid/os/BatteryManager;',
       'usb': 'Landroid/hardware/usb/UsbManager;',
       'shortcut': 'Landroid/content/pm/ShortcutManager;',
+      // Context.*_SERVICE 常量值与上面内部短名不同的别名（只映射框架已注册的类）
+      'phone': 'Landroid/telephony/TelephonyManager;',
+      'package': 'Landroid/content/pm/PackageManager;',
     };
     const descriptor = descriptorByService[key];
     if (!descriptor) {
@@ -565,7 +568,7 @@ export class JavaVM {
     return peer;
   }
 
-  startActivity(intent, callerPeer = null) {
+  startActivity(intent, callerPeer = null, requestCode = -1, resultWho = null) {
     if (!intent) {
       this.throwException('Ljava/lang/NullPointerException;', 'startActivity 的 Intent 为空');
     }
@@ -608,6 +611,16 @@ export class JavaVM {
     }
     return this.runOnMainThread(() => {
       const activityObject = this.instantiate(descriptor, []);
+      const peer = this.registry.getPeer(activityObject, descriptor);
+      if (peer) {
+        peer.$callerPeer = callerPeer || null;
+        peer.$requestCode = requestCode | 0;
+        peer.$resultWho = resultWho ?? null;
+        peer.$resultCode = 0;
+        peer.$resultData = null;
+        peer.$resultDelivered = false;
+        peer.$previousScreenDecor = this.screen?.decorView ?? null;
+      }
       const previousActivity = this.activity;
       const previousDescriptor = this.activityDescriptor;
       this.activity = activityObject;
@@ -978,9 +991,6 @@ export class JavaVM {
     if (typeof target === 'function') return target(...args);
     if (isJavaObject(target)) {
       const descriptor = target.$dexClass?.descriptor || target.$nativeClass || 'Ljava/lang/Object;';
-      if (typeof process !== 'undefined' && process.env?.APKJS_DBG_IFACE && descriptor.startsWith('Lcom/qihoo360')) {
-        console.error('[IFACE]', descriptor, name, proto);
-      }
       const ref = {
         classDesc: descriptor,
         name,

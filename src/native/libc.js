@@ -5,6 +5,8 @@
  * 把结果写回 r0/r1。64 位软浮点返回值用 BigInt 返回（runtime 拆成 r0/r1）。
  */
 
+import { Pipe, ProcessExit, ProcessYield } from './process.js';
+
 const scratch = new ArrayBuffer(8);
 const scratchView = new DataView(scratch);
 
@@ -31,12 +33,25 @@ export function bitsToF64(bits) {
   return scratchView.getFloat64(0, true);
 }
 
+/**
+ * 宿主桩返回的浮点值：标记为浮点返回，便于 runtime 按 ABI 放进
+ * d0 / xmm0 / s0 / r0-r1 对应的位置，而不是当成整数写进通用寄存器。
+ */
+export class FloatResult {
+  constructor(bits, size) {
+    this.bits = BigInt.asUintN(64, typeof bits === 'bigint' ? bits : BigInt(bits));
+    this.size = size === 4 ? 4 : 8;
+  }
+}
+
 export function argAt(cpu, index) {
+  if (typeof cpu.readArg === 'function') return cpu.readArg(index) >>> 0;
   if (index < 4) return cpu.r[index] >>> 0;
   return cpu.readU32((cpu.r[13] + (index - 4) * 4) >>> 0) >>> 0;
 }
 
 function toU64Arg(cpu, index) {
+  if (typeof cpu.readArgU64 === 'function') return cpu.readArgU64(index);
   // 64 位参数按偶数寄存器对齐（软浮点 AAPCS）
   let reg = index;
   if (reg & 1) reg += 1;
@@ -45,17 +60,64 @@ function toU64Arg(cpu, index) {
   return (BigInt(hi) << 32n) | BigInt(lo >>> 0);
 }
 
+/**
+ * 读取第 index 个浮点参数。
+ *
+ * AAPCS64 与 SysV x86-64 把双精度参数放在独立的浮点参数寄存器里
+ * （v0..v7 / xmm0..xmm7），且不占用通用参数寄存器；
+ * ARM32 软浮点 ABI 没有独立浮点参数寄存器，双精度仍走通用寄存器对。
+ */
+function fpArgAt(cpu, index) {
+  if (cpu.fpArgsInRegs) {
+    const bits = cpu.readFpArg(index);
+    return bits === null || bits === undefined ? 0n : bits;
+  }
+  return toU64Arg(cpu, index);
+}
+
+/** 读取第 index 个单精度浮点参数。 */
+function fpArgF32At(cpu, index) {
+  if (cpu.fpArgsInRegs) {
+    const bits = cpu.readFpArgF32(index);
+    return bits === null || bits === undefined ? 0 : bits;
+  }
+  return argAt(cpu, index);
+}
+
 function readCString(cpu, ptr) {
   if (!ptr) return '';
   return cpu.memory.readCString(ptr);
 }
 
 function retF64(value) {
-  return f64Bits(value);
+  return new FloatResult(f64Bits(value), 8);
+}
+
+function retF32(value) {
+  return new FloatResult(f32Bits(value), 4);
 }
 
 export function installStandardSymbols(runtime) {
-  const mem = runtime.memory;
+  // 动态指向当前进程的内存：fork 后每个进程拥有独立内存快照。
+  const memMethodCache = new Map();
+  const mem = new Proxy({}, {
+    get(_target, prop) {
+      if (!memMethodCache.has(prop)) {
+        memMethodCache.set(prop, (...args) => {
+          const target = runtime.activeMemory || runtime.memory;
+          const fn = target[prop];
+          if (typeof fn !== 'function') return undefined;
+          return fn.apply(target, args);
+        });
+      }
+      return memMethodCache.get(prop);
+    },
+    set(_target, prop, value) {
+      const target = runtime.activeMemory || runtime.memory;
+      target[prop] = value;
+      return true;
+    },
+  });
   const log = (msg) => runtime.logToVm('info', msg);
 
   const def = (name, fn) => runtime.defineFunctionSymbol(name, fn);
@@ -214,6 +276,8 @@ export function installStandardSymbols(runtime) {
     const fmt = mem.readCString(fmtPtr);
     let out = '';
     let argIndex = startArg;
+    // 独立浮点参数寄存器架构（AAPCS64 / SysV）里，浮点参数另有一套编号。
+    let fpIndex = 0;
     for (let i = 0; i < fmt.length; i += 1) {
       const ch = fmt[i];
       if (ch !== '%') {
@@ -238,11 +302,18 @@ export function installStandardSymbols(runtime) {
         value = String.fromCharCode(argAt(cpu, argIndex) & 0xff);
         argIndex += 1;
       } else if (conv === 'f' || conv === 'F' || conv === 'g' || conv === 'G' || conv === 'e' || conv === 'E') {
-        // 双精度参数对齐到偶数槽
-        if ((argIndex & 1) !== 0) argIndex += 1;
-        const bits = toU64Arg(cpu, argIndex);
-        argIndex += 2;
-        value = bitsToF64(bits);
+        if (cpu.fpArgsInRegs) {
+          // 浮点参数走 v0..v7 / xmm0..xmm7，不占用通用参数寄存器。
+          const bits = fpArgAt(cpu, fpIndex);
+          fpIndex += 1;
+          value = bitsToF64(bits);
+        } else {
+          // 双精度参数对齐到偶数槽
+          if ((argIndex & 1) !== 0) argIndex += 1;
+          const bits = toU64Arg(cpu, argIndex);
+          argIndex += 2;
+          value = bitsToF64(bits);
+        }
       } else {
         // 整数/指针；忽略长度修饰
         let raw = argAt(cpu, argIndex);
@@ -390,7 +461,7 @@ export function installStandardSymbols(runtime) {
     const file = runtime.fileForPointer(filePtr);
     if (!file) return -1;
     const data = runtime.vfs.get(file.path);
-    const text = data ? Buffer_fromBytes(data).slice(file.pos).toString('utf8') : '';
+    const text = data ? Buffer_fromBytes(data.subarray(0, runtime.fileLength(data))).slice(file.pos).toString('utf8') : '';
     const before = file.pos;
     const matched = scanString(cpu, text, argAt(cpu, 1), 2);
     file.pos = before; // 简化：不精确推进
@@ -398,14 +469,16 @@ export function installStandardSymbols(runtime) {
   });
 
   // ---- 数学库（softfp） ----
-  const mathUnaryF64 = (name, fn) => def(name, (cpu) => retF64(fn(bitsToF64(toU64Arg(cpu, 0)))));
+  const mathUnaryF64 = (name, fn) => def(name, (cpu) => retF64(fn(bitsToF64(fpArgAt(cpu, 0)))));
   const mathBinaryF64 = (name, fn) => def(name, (cpu) => {
-    if ((0 & 1) !== 0) { /* noop */ }
-    const a = bitsToF64(toU64Arg(cpu, 0));
-    const b = bitsToF64(toU64Arg(cpu, 2));
+    // 独立浮点参数寄存器架构里每个双精度参数占 1 个浮点槽，
+    // 软浮点 ABI 里占 2 个通用寄存器槽。
+    const step = cpu.fpArgsInRegs ? 1 : 2;
+    const a = bitsToF64(fpArgAt(cpu, 0));
+    const b = bitsToF64(fpArgAt(cpu, step));
     return retF64(fn(a, b));
   });
-  const mathUnaryF32 = (name, fn) => def(name, (cpu) => f32Bits(fn(readF32Bits(argAt(cpu, 0)))));
+  const mathUnaryF32 = (name, fn) => def(name, (cpu) => retF32(fn(fpArgF32At(cpu, 0))));
   mathUnaryF64('sqrt', Math.sqrt);
   mathUnaryF64('sin', Math.sin);
   mathUnaryF64('cos', Math.cos);
@@ -439,10 +512,11 @@ export function installStandardSymbols(runtime) {
     if (!file) return 0;
     const data = runtime.vfs.get(file.path) || new Uint8Array(0);
     const want = size * nmemb;
-    const avail = Math.max(0, data.length - file.pos);
+    const avail = Math.max(0, runtime.fileLength(data) - file.pos);
     const take = Math.min(want, avail);
     if (take > 0) mem.writeBytes(ptr, data.subarray(file.pos, file.pos + take));
     file.pos += take;
+    runtime.chargeFileIo(file.path, take);
     return size ? Math.floor(take / size) : 0;
   });
   def('fwrite', (cpu) => {
@@ -464,7 +538,7 @@ export function installStandardSymbols(runtime) {
     const data = runtime.vfs.get(file.path) || new Uint8Array(0);
     if (whence === 0) file.pos = Math.max(0, offset);
     else if (whence === 1) file.pos = Math.max(0, file.pos + offset);
-    else file.pos = Math.max(0, data.length + offset);
+    else file.pos = Math.max(0, runtime.fileLength(data) + offset);
     return 0;
   });
   def('ftell', (cpu) => {
@@ -490,15 +564,48 @@ export function installStandardSymbols(runtime) {
     const fd = argAt(cpu, 0) | 0;
     const ptr = argAt(cpu, 1);
     const count = argAt(cpu, 2) >>> 0;
-    return runtime.readFd(fd, ptr, count, mem);
+    const entry = runtime.fdTable.get(fd);
+    if (entry?.kind === 'pipe') {
+      if (entry.end !== 'read') return -1;
+      const pipe = entry.pipe;
+      if (pipe.available() <= 0) {
+        if (pipe.writerClosed || pipe.writeHandles <= 0) return 0;
+        if (runtime.scheduler?.inScheduler) runtime.scheduler.blockCurrent({ type: 'read', fd });
+        return 0;
+      }
+      const data = pipe.read(count);
+      if (data.length) cpu.memory.writeBytes(ptr, data);
+      return data.length;
+    }
+    return runtime.readFd(fd, ptr, count, cpu.memory);
   });
   def('write', (cpu) => {
     const fd = argAt(cpu, 0) | 0;
     const ptr = argAt(cpu, 1);
     const count = argAt(cpu, 2) >>> 0;
-    return runtime.writeFd(fd, ptr, count, mem);
+    const entry = runtime.fdTable.get(fd);
+    if (entry?.kind === 'pipe') {
+      if (entry.end !== 'write') return -1;
+      const pipe = entry.pipe;
+      if (pipe.readHandles <= 0) return -1;
+      const bytes = cpu.memory.readBytes(ptr, count);
+      pipe.write(bytes);
+      runtime.scheduler?.wakeWaiters();
+      return count;
+    }
+    return runtime.writeFd(fd, ptr, count, cpu.memory);
   });
-  def('close', (cpu) => runtime.closeFd(argAt(cpu, 0) | 0));
+  def('close', (cpu) => {
+    const fd = argAt(cpu, 0) | 0;
+    const entry = runtime.fdTable.get(fd);
+    if (entry?.kind === 'pipe') {
+      runtime.fdTable.delete(fd);
+      runtime.scheduler?.closePipeEntry(entry);
+      runtime.scheduler?.wakeWaiters();
+      return 0;
+    }
+    return runtime.closeFd(fd);
+  });
   def('lseek', (cpu) => runtime.seekFd(argAt(cpu, 0) | 0, argAt(cpu, 1) | 0, argAt(cpu, 2) | 0));
   def('fstat', (cpu) => runtime.fstat(argAt(cpu, 0) | 0, argAt(cpu, 1), mem));
   def('fcntl', (cpu) => 0);
@@ -506,24 +613,157 @@ export function installStandardSymbols(runtime) {
   def('sync', (cpu) => { return undefined; });
 
   // ---- 时间 ----
-  def('clock', () => Math.floor((typeof performance !== 'undefined' ? performance.now() : Date.now()) * 1000) >>> 0);
+  def('clock', (cpu) => {
+    const ns = runtime.virtualNowNs(cpu);
+    return Math.floor(ns / 1000) >>> 0;
+  });
   def('gettimeofday', (cpu) => {
     const tv = argAt(cpu, 0);
     if (tv) {
-      const now = Date.now();
-      mem.writeU32(tv, Math.floor(now / 1000) >>> 0);
-      mem.writeU32(tv + 4, ((now % 1000) * 1000) >>> 0);
+      const t = runtime.virtualTimeval(cpu);
+      const target = cpu.memory;
+      target.writeU32(tv, t.sec);
+      target.writeU32(tv + 4, t.usec);
     }
     return 0;
   });
-  def('usleep', (cpu) => 0);
-  def('sleep', (cpu) => 0);
+  def('usleep', (cpu) => {
+    const usec = argAt(cpu, 0) | 0;
+    const scheduler = runtime.scheduler;
+    const proc = runtime.currentProcess;
+    if (usec > 0 && proc && scheduler?.inScheduler) {
+      scheduler.blockCurrent({ type: 'select', readFds: [], writeFds: [], deadlineNs: runtime.virtualNowNs(cpu) + usec * 1000 });
+    }
+    return 0;
+  });
+  def('sleep', (cpu) => {
+    const sec = argAt(cpu, 0) >>> 0;
+    const scheduler = runtime.scheduler;
+    const proc = runtime.currentProcess;
+    if (sec > 0 && proc && scheduler?.inScheduler) {
+      scheduler.blockCurrent({ type: 'select', readFds: [], writeFds: [], deadlineNs: runtime.virtualNowNs(cpu) + sec * 1e9 });
+    }
+    return 0;
+  });
   def('alarm', (cpu) => 0);
   def('setitimer', (cpu) => 0);
-  def('select', (cpu) => 0);
+  def('select', (cpu) => {
+    const nfds = argAt(cpu, 0) | 0;
+    const readPtr = argAt(cpu, 1);
+    const writePtr = argAt(cpu, 2);
+    const exceptPtr = argAt(cpu, 3);
+    const timeoutPtr = argAt(cpu, 4);
+    const scheduler = runtime.scheduler;
+    const proc = runtime.currentProcess;
+    const memory = cpu.memory;
+    const readFds = [];
+    const writeFds = [];
+    const words = Math.max(1, Math.ceil(Math.max(0, nfds) / 32));
+    const writeMask = (ptr, ready) => {
+      if (!ptr) return;
+      const set = new Set(ready);
+      for (let w = 0; w < words; w += 1) {
+        const bits = memory.readU32(ptr + w * 4);
+        let out = 0;
+        for (let b = 0; b < 32; b += 1) {
+          if (bits & (1 << b)) {
+            const fd = w * 32 + b;
+            if (fd < nfds && set.has(fd)) out |= (1 << b);
+          }
+        }
+        memory.writeU32(ptr + w * 4, out >>> 0);
+      }
+    };
+    if (readPtr) {
+      for (let w = 0; w < words; w += 1) {
+        const bits = memory.readU32(readPtr + w * 4);
+        if (!bits) continue;
+        for (let b = 0; b < 32; b += 1) {
+          if (bits & (1 << b)) {
+            const fd = w * 32 + b;
+            if (fd < nfds) readFds.push(fd);
+          }
+        }
+      }
+    }
+    if (writePtr) {
+      for (let w = 0; w < words; w += 1) {
+        const bits = memory.readU32(writePtr + w * 4);
+        if (!bits) continue;
+        for (let b = 0; b < 32; b += 1) {
+          if (bits & (1 << b)) {
+            const fd = w * 32 + b;
+            if (fd < nfds) writeFds.push(fd);
+          }
+        }
+      }
+    }
+    const readyRead = [];
+    const readyWrite = [];
+    if (proc && scheduler) {
+      for (const fd of readFds) if (scheduler.isReadable(proc, fd)) readyRead.push(fd);
+      for (const fd of writeFds) if (scheduler.isWritable(proc, fd)) readyWrite.push(fd);
+    } else {
+      readyRead.push(...readFds);
+      readyWrite.push(...writeFds);
+    }
+    const count = readyRead.length + readyWrite.length;
+    if (count > 0) {
+      if (proc) proc.pollWake = false;
+      writeMask(readPtr, readyRead);
+      writeMask(writePtr, readyWrite);
+      // 管道不产生异常条件，select 需清空 exceptfds 中未就绪的位
+      writeMask(exceptPtr, []);
+      return count;
+    }
+    let timeoutUs = null;
+    if (timeoutPtr) {
+      const sec = memory.readU32(timeoutPtr) >>> 0;
+      const usec = memory.readU32(timeoutPtr + 4) >>> 0;
+      timeoutUs = sec * 1e6 + usec;
+    }
+    if (proc && scheduler?.inScheduler) {
+      if (proc.selectTimedOut) {
+        proc.selectTimedOut = false;
+        writeMask(readPtr, []);
+        writeMask(writePtr, []);
+        writeMask(exceptPtr, []);
+        return 0;
+      }
+      if (timeoutUs === 0) {
+        if (proc.pollWake) {
+          proc.pollWake = false;
+          writeMask(readPtr, []);
+          writeMask(writePtr, []);
+          writeMask(exceptPtr, []);
+          return 0;
+        }
+        proc.pollWake = true;
+        scheduler.yieldCurrent();
+      } else {
+        const deadlineNs = timeoutUs === null ? null : runtime.virtualNowNs(cpu) + timeoutUs * 1000;
+        scheduler.blockCurrent({ type: 'select', readFds, writeFds, deadlineNs });
+      }
+      return 0;
+    }
+    writeMask(readPtr, []);
+    writeMask(writePtr, []);
+    writeMask(exceptPtr, []);
+    return 0;
+  });
   def('pipe', (cpu) => {
     const fds = argAt(cpu, 0);
-    if (fds) { mem.writeU32(fds, 1000); mem.writeU32(fds + 4, 1001); }
+    const pipe = new Pipe();
+    pipe.readHandles = 1;
+    pipe.writeHandles = 1;
+    const readFd = runtime.nextFd++;
+    const writeFd = runtime.nextFd++;
+    runtime.fdTable.set(readFd, { kind: 'pipe', pipe, end: 'read' });
+    runtime.fdTable.set(writeFd, { kind: 'pipe', pipe, end: 'write' });
+    if (fds) {
+      cpu.memory.writeU32(fds, readFd);
+      cpu.memory.writeU32(fds + 4, writeFd);
+    }
     return 0;
   });
   def('srand48', (cpu) => {
@@ -574,24 +814,92 @@ export function installStandardSymbols(runtime) {
   });
   def('setrlimit', () => 0);
   let pidCounter = 12300;
-  def('getpid', () => 12345);
-  def('getppid', () => 1);
-  def('fork', () => {
+  def('getpid', () => runtime.currentProcess?.pid ?? 12345);
+  def('getppid', () => runtime.currentProcess?.ppid ?? 1);
+  def('fork', (cpu) => {
+    if (runtime.scheduler?.inScheduler) return runtime.scheduler.forkCurrent(cpu);
     pidCounter += 1;
     return pidCounter;
   });
+  const reapChild = (pid, statusPtr, options, cpu) => {
+    const scheduler = runtime.scheduler;
+    const proc = runtime.currentProcess;
+    if (!scheduler?.inScheduler || !proc) {
+      if (statusPtr) cpu.memory.writeU32(statusPtr, 0);
+      return pid;
+    }
+    const findExited = () => {
+      if (pid > 0) {
+        const child = scheduler.processes.get(pid);
+        if (!child || child === proc || child.isRoot) return null;
+        if (!child.exited) return undefined; // 仍在运行
+        return child.reaped ? null : child;
+      }
+      for (const p of scheduler.processes.values()) {
+        if (p === proc || p.isRoot || !p.exited || p.reaped) continue;
+        return p;
+      }
+      return null;
+    };
+    let child = findExited();
+    if (child === undefined && !(options & 1)) {
+      scheduler.blockCurrent({ type: 'waitpid', pid });
+    }
+    child = findExited();
+    if (!child) {
+      if (statusPtr) cpu.memory.writeU32(statusPtr, 0);
+      return -1;
+    }
+    child.reaped = true;
+    let status = 0;
+    if (child.exitSignal) status = child.exitSignal & 0x7f;
+    else status = (child.exitStatus & 0xff) << 8;
+    if (statusPtr) cpu.memory.writeU32(statusPtr, status >>> 0);
+    scheduler.wakeWaiters();
+    return child.pid;
+  };
   def('waitpid', (cpu) => {
+    const pid = argAt(cpu, 0) | 0;
     const statusPtr = argAt(cpu, 1);
-    if (statusPtr) mem.writeU32(statusPtr, 0);
-    return argAt(cpu, 0);
+    const options = argAt(cpu, 2) | 0;
+    return reapChild(pid, statusPtr, options, cpu);
   });
-  def('kill', () => 0);
-  def('raise', () => 0);
+  def('wait', (cpu) => reapChild(-1, argAt(cpu, 0), 0, cpu));
+  def('kill', (cpu) => {
+    const pid = argAt(cpu, 0) | 0;
+    const sig = argAt(cpu, 1) | 0;
+    const scheduler = runtime.scheduler;
+    const proc = runtime.currentProcess;
+    if (!scheduler?.inScheduler || !proc) return 0;
+    if (sig === 0) return 0;
+    const target = scheduler.processes.get(pid);
+    if (!target) return -1;
+    if (target === proc) {
+      throw new ProcessExit(0, sig);
+    }
+    scheduler.killProcess(target, sig);
+    scheduler.wakeWaiters();
+    return 0;
+  });
+  def('raise', (cpu) => {
+    const sig = argAt(cpu, 0) | 0;
+    const proc = runtime.currentProcess;
+    if (runtime.scheduler?.inScheduler && proc) throw new ProcessExit(0, sig);
+    return 0;
+  });
   def('bsd_signal', () => 0);
   def('sigaction', () => 0);
   def('abort', () => { throw new NativeAbortError('原生代码调用 abort()'); });
-  def('exit', (cpu) => { throw new NativeAbortError(`原生代码调用 exit(${argAt(cpu, 0) | 0})`); });
-  def('_exit', (cpu) => { throw new NativeAbortError(`原生代码调用 _exit(${argAt(cpu, 0) | 0})`); });
+  def('exit', (cpu) => {
+    const status = argAt(cpu, 0) | 0;
+    if (runtime.scheduler?.inScheduler && runtime.currentProcess) throw new ProcessExit(status, 0);
+    throw new NativeAbortError(`原生代码调用 exit(${status})`);
+  });
+  def('_exit', (cpu) => {
+    const status = argAt(cpu, 0) | 0;
+    if (runtime.scheduler?.inScheduler && runtime.currentProcess) throw new ProcessExit(status, 0);
+    throw new NativeAbortError(`原生代码调用 _exit(${status})`);
+  });
 
   // ---- mmap / munmap ----
   def('mmap', (cpu) => {
@@ -605,8 +913,11 @@ export function installStandardSymbols(runtime) {
     if (file && fd >= 0) {
       const data = runtime.vfs.get(file.path);
       if (data) {
-        const chunk = data.subarray(offset, offset + len);
-        mem.writeBytes(allocated, chunk);
+        const len = Math.min(len, Math.max(0, runtime.fileLength(data) - offset));
+        if (len > 0) {
+          const chunk = data.subarray(offset, offset + len);
+          mem.writeBytes(allocated, chunk);
+        }
       }
     }
     void addr;

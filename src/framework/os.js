@@ -284,10 +284,6 @@ export class Handler {
   }
 
   dispatchMessage(message) {
-    if (typeof process !== 'undefined' && process.env?.APKJS_DBG_MSG) {
-      const w = messageField(message, 'what', undefined);
-      console.error('[HANDLER] dispatch owner=', this.owner?.$dexClass?.descriptor || this.owner?.$nativeClass || '(js)', 'what=', w, 'msgKeys=', message && typeof message === 'object' ? Object.keys(message).slice(0,8).join(',') : typeof message);
-    }
     const callback = messageField(message, 'callback', null);
     if (callback) {
       this.vm.runRunnable(callback);

@@ -1,16 +1,21 @@
 /**
  * 原生 .so 运行时：加载 ELF、解析符号到宿主 stub、建立 JNI 环境、
- * 在 ARM/Thumb 解释器上执行 JNI 原生方法。
+ * 在 ARM/Thumb、AArch64、x86、x86_64 解释器上执行 JNI 原生方法。
  */
 import { NativeMemory } from './memory.js';
 import { LoadedElf, MACHINE } from './elf.js';
 import { ArmCpu, ARM_RETURN_SENTINEL } from './arm.js';
-import { installStandardSymbols, NativeAbortError, readF32Bits, f32Bits, f64Bits, bitsToF64 } from './libc.js';
+import { Arm64Cpu, ARM64_RETURN_SENTINEL } from './arm64.js';
+import { X86Cpu, X86_RETURN_SENTINEL } from './x86.js';
+import { installStandardSymbols, NativeAbortError, readF32Bits, f32Bits, f64Bits, bitsToF64, FloatResult } from './libc.js';
 import { createJniEnv } from './jni.js';
+import { ProcessScheduler } from './process.js';
 import { isJavaArray, isJavaObject, JavaArray, defaultValueFor } from '../runtime/values.js';
 import { parseProtoDescriptor } from '../runtime/xposed.js';
 
 const SUPPORTED_ABIS = ['armeabi-v7a', 'armeabi', 'arm64-v8a', 'x86', 'x86_64'];
+// 有对应解释器的 ELF machine。
+const SUPPORTED_MACHINES = new Set([MACHINE.ARM, MACHINE.AARCH64, MACHINE.I386, MACHINE.X86_64]);
 const STACK_TOP = 0x7ff00000;
 const STACK_STRIDE = 0x20000;
 
@@ -41,7 +46,7 @@ export class NativeRuntime {
     this.warnedMissingJni = new Set();
     this.warnedSymbols = new Set();
     this.callDepth = 0;
-    this.maxInstructions = options.maxInstructions || 250_000_000;
+    this.maxInstructions = options.maxInstructions || 2_000_000_000;
     this.rngState = 0x123456789abcn;
     this.logger = options.logger || null;
     this.trace = options.trace || null;
@@ -49,6 +54,28 @@ export class NativeRuntime {
     this.nativeLogs = [];
     this.jniOptions = options.jni || null;
     this.initialized = false;
+    this.scheduler = null;
+    this.activeMemory = this.memory;
+    this.currentProcess = null;
+    this.virtualTimeNs = 0;
+    this.virtualEpochSec = 1700000000;
+    // 虚拟 CPU 速率：每条指令折算的虚拟耗时。真机约 1.2GHz，解释器单条指令
+    // 远慢于真机，取 10ns 让算力基准（lmbench）落在真机量级，同时评测总时长仍可控。
+    this.virtualNsPerInstruction = options.virtualNsPerInstruction || 10;
+    // VFS 文件 I/O 的虚拟耗时模型（纳秒/字节）。内存文件系统本身不消耗时间，
+    // 若不计入耗时，测速类基准（lmbench 文件带宽等）会算出离谱的带宽分。
+    this.ioNsPerByte = {
+      internal: options.ioNsPerByteInternal ?? 0.9,
+      sdcard: options.ioNsPerByteSdcard ?? 2.6,
+    };
+    // GL 光栅化虚拟耗时模型：按绘制调用与顶点数量计费，
+    // 并按 60Hz 垂直同步限制每帧最小间隔，避免 GPU 基准算出无限帧率。
+    this.gpuNsPerDrawCall = options.gpuNsPerDrawCall ?? 4000;
+    this.gpuNsPerVertex = options.gpuNsPerVertex ?? 40;
+    this.gpuNsPerClearPixel = options.gpuNsPerClearPixel ?? 0.4;
+    this.gpuFrameIntervalNs = options.gpuFrameIntervalNs ?? 16_666_667;
+    this.gpuFrameStartNs = null;
+    this.gpuFramePixels = 0;
     this.supportedAbis = options.abis || SUPPORTED_ABIS;
     this.setupMemoryConstants();
     installStandardSymbols(this);
@@ -141,6 +168,21 @@ export class NativeRuntime {
         }
         if (name === 'glGetError') return 0;
         if (name === 'glGetIntegerv') return undefined;
+        // 光栅化计费：绘制调用有固定开销，顶点/索引数量线性计费，
+        // 清屏按视口像素计费。否则 GL 桩是纯 no-op，GPU 基准会测出无限帧率。
+        if (name === 'glViewport') {
+          this.gpuFramePixels = Math.max(0, cpu.r[2] | 0) * Math.max(0, cpu.r[3] | 0);
+          return undefined;
+        }
+        if (name === 'glClear') {
+          this.virtualTimeNs += this.gpuFramePixels * this.gpuNsPerClearPixel;
+          return undefined;
+        }
+        if (name === 'glDrawElements' || name === 'glDrawArrays') {
+          const count = name === 'glDrawElements' ? (cpu.r[1] | 0) : (cpu.r[2] | 0);
+          this.virtualTimeNs += this.gpuNsPerDrawCall + Math.max(0, count) * this.gpuNsPerVertex;
+          return undefined;
+        }
         return undefined;
       });
     }
@@ -160,12 +202,67 @@ export class NativeRuntime {
     return this.stubs.has(addr >>> 0);
   }
 
+  advanceClock(cpu) {
+    if (!cpu) return;
+    const count = cpu.instructionCount || 0;
+    const last = cpu._virtualCounted || 0;
+    if (count > last) {
+      this.virtualTimeNs += (count - last) * this.virtualNsPerInstruction;
+      cpu._virtualCounted = count;
+    } else if (cpu._virtualCounted === undefined) {
+      cpu._virtualCounted = count;
+    }
+  }
+
+  virtualNowNs(cpu) {
+    if (cpu) this.advanceClock(cpu);
+    return this.virtualTimeNs;
+  }
+
+  // 垂直同步：每帧渲染前调用，保证相邻两帧之间至少间隔一个刷新周期，
+  // 帧率上限 60fps。没有它，GL 桩执行太快，GPU 基准会测出远超真机的帧率。
+  beginGpuFrame() {
+    if (this.gpuFrameStartNs !== null) {
+      const target = this.gpuFrameStartNs + this.gpuFrameIntervalNs;
+      if (this.virtualTimeNs < target) this.virtualTimeNs = target;
+    }
+    this.gpuFrameStartNs = this.virtualTimeNs;
+  }
+
+  endGpuFrame() {
+    this.gpuFrameStartNs = null;
+  }
+
+  // VFS 读写按字节计入虚拟耗时（内部存储与 SD 卡速率不同）。
+  chargeFileIo(path, bytes) {
+    if (!bytes || bytes <= 0) return;
+    const text = String(path || '');
+    const external = text.startsWith('/sdcard') || text.startsWith('/storage/')
+      || text.startsWith('/mnt/sdcard') || text.startsWith('/external_sd');
+    const rate = external ? this.ioNsPerByte.sdcard : this.ioNsPerByte.internal;
+    this.virtualTimeNs += bytes * rate;
+  }
+
+  virtualTimeval(cpu) {
+    const ns = this.virtualNowNs(cpu);
+    return {
+      sec: (this.virtualEpochSec + Math.floor(ns / 1e9)) >>> 0,
+      usec: Math.floor((ns % 1e9) / 1000) >>> 0,
+    };
+  }
+
   invokeStub(addr, cpu) {
+    this.advanceClock(cpu);
     const stub = this.stubs.get(addr >>> 0);
     if (!stub) return;
     try {
       const result = stub.fn(cpu);
-      if (typeof result === 'bigint') {
+      if (result instanceof FloatResult) {
+        // 浮点返回值按目标 ABI 放进 d0 / xmm0 / r0-r1。
+        cpu.setFpReturn(result.bits, result.size);
+      } else if (typeof cpu.setReturnValue === 'function') {
+        cpu.setReturnValue(result);
+      } else if (typeof result === 'bigint') {
         const u = BigInt.asUintN(64, result);
         cpu.r[0] = Number(u & 0xffffffffn);
         cpu.r[1] = Number((u >> 32n) & 0xffffffffn);
@@ -266,8 +363,8 @@ export class NativeRuntime {
     });
     this.nextBase += 0x01000000;
     // 检查架构支持
-    if (elf.machine !== MACHINE.ARM) {
-      this.logToVm('warn', `[native] 当前仅完整支持 ARM32 解释器，库 ${libName} 架构 machine=${elf.machine}`);
+    if (!SUPPORTED_MACHINES.has(elf.machine)) {
+      this.logToVm('warn', `[native] 暂不支持的原生库架构 machine=${elf.machine}，库 ${libName} 将无法执行`);
     }
     this.libs.set(libName, elf);
     this.libList.push(elf);
@@ -313,9 +410,25 @@ export class NativeRuntime {
   }
 
   // ---- 调用原生函数 ----
-  packArgs(argSpecs) {
+  /**
+   * 按目标 ABI 打包参数。
+   *
+   * - ARM32（AAPCS 软浮点）：r0..r3 + 栈；64 位参数占偶数寄存器对。
+   * - AArch64（AAPCS64）：x0..x7 + 栈（8 字节槽）；64 位参数独占一个寄存器。
+   * - x86-64（SysV）：rdi/rsi/rdx/rcx/r8/r9 + 栈（8 字节槽）。
+   * - x86（cdecl）：参数全部走栈（4 字节槽）。
+   */
+  packArgs(machine, argSpecs) {
+    if (machine === MACHINE.AARCH64) return this.packArgsArm64(argSpecs);
+    if (machine === MACHINE.X86_64) return this.packArgsX86_64(argSpecs);
+    if (machine === MACHINE.I386) return this.packArgsX86_32(argSpecs);
+    return this.packArgsArm32(argSpecs);
+  }
+
+  packArgsArm32(argSpecs) {
     const regs = [0, 0, 0, 0];
     const stack = [];
+    const fpRegs = [];
     let regIndex = 0;
     let stackMode = false;
     for (const arg of argSpecs) {
@@ -343,16 +456,93 @@ export class NativeRuntime {
         }
       }
     }
-    return { regs, stack };
+    return { regs, fpRegs, stackWords: stack };
   }
 
-  callFunction(fnAddr, argSpecs = []) {
+  packArgsArm64(argSpecs) {
+    const regs = new Array(8).fill(0n);
+    const fpRegs = [];
+    const stackWords = [];
+    let regIndex = 0;
+    for (const arg of argSpecs) {
+      const size = arg.size === 2 ? 2 : 1;
+      const value = size === 2
+        ? (BigInt((arg.hi ?? 0) >>> 0) << 32n) | BigInt(arg.lo >>> 0)
+        : BigInt(arg.value >>> 0);
+      if (arg.fp) {
+        // AAPCS64：浮点参数走 v0..v7，不占用通用参数寄存器。
+        if (fpRegs.length < 8) fpRegs.push({ bits: value, size: size === 2 ? 8 : 4 });
+        else stackWords.push(Number(value & 0xffffffffn), Number((value >> 32n) & 0xffffffffn));
+        continue;
+      }
+      if (regIndex < 8) {
+        regs[regIndex] = value;
+        regIndex += 1;
+        continue;
+      }
+      stackWords.push(Number(value & 0xffffffffn), Number((value >> 32n) & 0xffffffffn));
+    }
+    return { regs, fpRegs, stackWords };
+  }
+
+  packArgsX86_64(argSpecs) {
+    const regs = new Array(6).fill(0n);
+    const fpRegs = [];
+    const stackWords = [];
+    let regIndex = 0;
+    for (const arg of argSpecs) {
+      const size = arg.size === 2 ? 2 : 1;
+      const value = size === 2
+        ? (BigInt((arg.hi ?? 0) >>> 0) << 32n) | BigInt(arg.lo >>> 0)
+        : BigInt(arg.value >>> 0);
+      if (arg.fp) {
+        // SysV：浮点参数走 xmm0..xmm7，不占用通用参数寄存器。
+        if (fpRegs.length < 8) fpRegs.push({ bits: value, size: size === 2 ? 8 : 4 });
+        else stackWords.push(Number(value & 0xffffffffn), Number((value >> 32n) & 0xffffffffn));
+        continue;
+      }
+      if (regIndex < 6) {
+        regs[regIndex] = value;
+        regIndex += 1;
+        continue;
+      }
+      stackWords.push(Number(value & 0xffffffffn), Number((value >> 32n) & 0xffffffffn));
+    }
+    return { regs, fpRegs, stackWords };
+  }
+
+  packArgsX86_32(argSpecs) {
+    const stackWords = [];
+    for (const arg of argSpecs) {
+      const size = arg.size === 2 ? 2 : 1;
+      if (size === 2) {
+        // cdecl：双精度参数在栈上占 8 字节。
+        if (stackWords.length & 1) stackWords.push(0);
+        stackWords.push(arg.lo >>> 0, (arg.hi ?? 0) >>> 0);
+      } else {
+        stackWords.push(arg.value >>> 0);
+      }
+    }
+    return { regs: [], fpRegs: [], stackWords };
+  }
+
+  /** 创建指定架构的解释器实例。 */
+  createCpu(machine, memory, options) {
+    if (machine === MACHINE.AARCH64) return new Arm64Cpu(memory, this, options);
+    if (machine === MACHINE.X86_64) return new X86Cpu(memory, this, { ...options, bits: 64 });
+    if (machine === MACHINE.I386) return new X86Cpu(memory, this, { ...options, bits: 32 });
+    return new ArmCpu(memory, this, options);
+  }
+
+  callFunction(fnAddr, argSpecs = [], returnType = null) {
     const address = fnAddr >>> 0;
     if (!address) return { r0: 0, r1: 0 };
     const machine = this.inferMachineForAddress(address);
-    if (machine === MACHINE.ARM) return this.callArm32(address, argSpecs);
-    // 其它架构留给后续扩展；目前抛出清晰错误
-    throw new Error(`暂不支持的原生架构 machine=${machine}（地址 0x${address.toString(16)}）`);
+    if (machine !== MACHINE.ARM && machine !== MACHINE.AARCH64
+      && machine !== MACHINE.X86_64 && machine !== MACHINE.I386) {
+      throw new Error(`暂不支持的原生架构 machine=${machine}（地址 0x${address.toString(16)}）`);
+    }
+    return this.callNative(machine, address, argSpecs, returnType);
   }
 
   inferMachineForAddress(addr) {
@@ -362,37 +552,102 @@ export class NativeRuntime {
     return MACHINE.ARM;
   }
 
-  callArm32(fnAddr, argSpecs) {
-    const { regs, stack } = this.packArgs(argSpecs);
-    const alignedStackWords = (stack.length + 1) & ~1 ? (stack.length + (stack.length & 1)) : 0;
-    const stackWords = stack.slice();
-    if (stackWords.length & 1) stackWords.push(0);
+  /**
+   * 在指定架构的解释器上调用一个原生函数。
+   *
+   * 栈布局按各 ABI 约定摆放：x86 系列的返回地址占栈顶一个槽，
+   * 栈参数紧随其后；ARM/AArch64 直接把栈参数放在栈顶。
+   */
+  callNative(machine, fnAddr, argSpecs, returnType = null) {
+    const packed = this.packArgs(machine, argSpecs);
+    const regs = packed.regs;
+    const stackWords = packed.stackWords.slice();
+    // AAPCS 要求栈参数区 8 字节对齐，ARM32 补齐到偶数个 32 位字。
+    if (machine === MACHINE.ARM && (stackWords.length & 1)) stackWords.push(0);
     const depth = this.callDepth++;
-    const sp = (STACK_TOP - depth * STACK_STRIDE) >>> 0;
-    const newSp = (sp - stackWords.length * 4) >>> 0;
-    for (let i = 0; i < stackWords.length; i += 1) {
-      this.memory.writeU32((newSp + i * 4) >>> 0, stackWords[i]);
+    const spBase = (STACK_TOP - depth * STACK_STRIDE) >>> 0;
+    const stackBytes = stackWords.length * 4;
+    // x86 的 call 指令会把返回地址压栈，函数入口处 [rsp] 即返回地址。
+    const retSlotWords = machine === MACHINE.X86_64 ? 2 : machine === MACHINE.I386 ? 1 : 0;
+    let newSp = (spBase - stackBytes - retSlotWords * 4) >>> 0;
+    if (machine === MACHINE.AARCH64) {
+      newSp = (newSp & ~0xf) >>> 0; // AAPCS64 要求 16 字节对齐
+    } else if (machine === MACHINE.X86_64) {
+      newSp = (((newSp & ~0xf) - 8) >>> 0); // 入口处 rsp ≡ 8 (mod 16)
     }
-    const cpu = new ArmCpu(this.memory, this, {
-      thumb: (fnAddr & 1) !== 0,
+    const argsBase = (newSp + retSlotWords * 4) >>> 0;
+    for (let i = 0; i < stackWords.length; i += 1) {
+      this.memory.writeU32((argsBase + i * 4) >>> 0, stackWords[i]);
+    }
+    if (retSlotWords) {
+      // 写入返回哨兵：函数 ret 时弹回该地址，解释器据此结束本次调用。
+      if (retSlotWords === 2) this.memory.writeU64(newSp, BigInt(X86_RETURN_SENTINEL));
+      else this.memory.writeU32(newSp, X86_RETURN_SENTINEL);
+    }
+    const returnAddress = machine === MACHINE.AARCH64 ? ARM64_RETURN_SENTINEL
+      : (machine === MACHINE.X86_64 || machine === MACHINE.I386) ? X86_RETURN_SENTINEL
+        : ARM_RETURN_SENTINEL;
+    const cpu = this.createCpu(machine, this.memory, {
+      thumb: machine === MACHINE.ARM ? (fnAddr & 1) !== 0 : false,
       sp: newSp,
-      returnAddress: ARM_RETURN_SENTINEL,
+      returnAddress,
       threadId: depth,
       trace: this.trace,
       traceLimit: this.traceLimit,
       maxInstructions: this.maxInstructions,
+      returnType,
     });
-    cpu.r[0] = regs[0];
-    cpu.r[1] = regs[1];
-    cpu.r[2] = regs[2];
-    cpu.r[3] = regs[3];
-    cpu.r[14] = ARM_RETURN_SENTINEL;
-    cpu.pc = (fnAddr & ~1) >>> 0;
-    void alignedStackWords;
+    if (machine === MACHINE.AARCH64) {
+      for (let i = 0; i < regs.length && i < 8; i += 1) cpu.x[i] = regs[i];
+      for (let i = 0; i < (packed.fpRegs || []).length; i += 1) {
+        const fp = packed.fpRegs[i];
+        cpu.setFpArg(i, fp.bits, fp.size);
+      }
+      cpu.x[30] = BigInt(ARM64_RETURN_SENTINEL);
+      cpu.pc = fnAddr >>> 0;
+    } else if (machine === MACHINE.X86_64 || machine === MACHINE.I386) {
+      // SysV：rdi/rsi/rdx/rcx/r8/r9
+      const order = [7, 6, 2, 1, 8, 9];
+      for (let i = 0; i < regs.length; i += 1) cpu.r[order[i]] = regs[i];
+      for (let i = 0; i < (packed.fpRegs || []).length; i += 1) {
+        const fp = packed.fpRegs[i];
+        cpu.setFpArg(i, fp.bits, fp.size);
+      }
+      cpu.pc = fnAddr >>> 0;
+    } else {
+      cpu.r[0] = regs[0];
+      cpu.r[1] = regs[1];
+      cpu.r[2] = regs[2];
+      cpu.r[3] = regs[3];
+      cpu.r[14] = ARM_RETURN_SENTINEL;
+      cpu.pc = (fnAddr & ~1) >>> 0;
+    }
     try {
+      if (depth === 0) {
+        const scheduler = new ProcessScheduler(this);
+        this.scheduler = scheduler;
+        try {
+          return scheduler.run(cpu);
+        } finally {
+          this.scheduler = null;
+        }
+      }
       cpu.run();
     } finally {
       this.callDepth--;
+    }
+    return this.readCallResult(cpu);
+  }
+
+  /** 归一化调用结果：低 32 位 / 高 32 位。 */
+  readCallResult(cpu) {
+    if (typeof cpu.readReturnU64 === 'function') {
+      const value = cpu.readReturnU64();
+      return {
+        r0: Number(value & 0xffffffffn),
+        r1: Number((value >> 32n) & 0xffffffffn),
+        cpu,
+      };
     }
     return { r0: cpu.r[0] >>> 0, r1: cpu.r[1] >>> 0, cpu };
   }
@@ -512,9 +767,10 @@ export class NativeRuntime {
         argSpecs.push({ size: 2, lo: Number(big & 0xffffffffn), hi: Number((big >> 32n) & 0xffffffffn) });
       } else if (type === 'D') {
         const bits = f64Bits(Number(value) || 0);
-        argSpecs.push({ size: 2, lo: Number(bits & 0xffffffffn), hi: Number((bits >> 32n) & 0xffffffffn) });
+        // fp 标记：浮点参数在 AArch64 / x86-64 走独立浮点参数寄存器。
+        argSpecs.push({ size: 2, lo: Number(bits & 0xffffffffn), hi: Number((bits >> 32n) & 0xffffffffn), fp: true });
       } else if (type === 'F') {
-        argSpecs.push({ size: 1, value: f32Bits(Number(value) || 0) });
+        argSpecs.push({ size: 1, value: f32Bits(Number(value) || 0), fp: true });
       } else if (type === 'Z') {
         argSpecs.push({ size: 1, value: value ? 1 : 0 });
       } else if (type === 'B' || type === 'C' || type === 'S' || type === 'I') {
@@ -525,7 +781,7 @@ export class NativeRuntime {
     }
     let result;
     try {
-      result = this.callFunction(fnAddr, argSpecs);
+      result = this.callFunction(fnAddr, argSpecs, proto.returnType);
     } catch (error) {
       this.logToVm('error', `[native] 执行 ${classDesc}.${name}${sig} 异常: ${error.message}`);
       throw error;
@@ -535,9 +791,14 @@ export class NativeRuntime {
     const r1 = result.r1 >>> 0;
     if (returnType === 'V') return undefined;
     if (returnType === 'D') {
+      // AArch64 / x86-64 的双精度返回值在 d0 / xmm0。
+      if (result.cpu?.readReturnF64Bits) return bitsToF64(result.cpu.readReturnF64Bits());
       return bitsToF64((BigInt(r1) << 32n) | BigInt(r0));
     }
-    if (returnType === 'F') return readF32Bits(r0);
+    if (returnType === 'F') {
+      if (result.cpu?.readReturnF32Bits) return readF32Bits(result.cpu.readReturnF32Bits());
+      return readF32Bits(r0);
+    }
     if (returnType === 'J') return BigInt.asIntN(64, (BigInt(r1) << 32n) | BigInt(r0));
     if (returnType === 'Z') return (r0 & 1) ? 1 : 0;
     if (returnType === 'B') return (r0 << 24) >> 24;
@@ -599,6 +860,11 @@ export class NativeRuntime {
     this.vfs.set('/sys/devices/system/cpu/possible', enc('0-3\n'));
   }
 
+  fileLength(data) {
+    if (!data) return 0;
+    return data._logicalLength !== undefined ? data._logicalLength : data.length;
+  }
+
   readVirtualFile(path) {
     if (this.vfs.has(path)) return this.vfs.get(path);
     if (path.startsWith('/proc/') || path.startsWith('/sys/')) {
@@ -616,30 +882,42 @@ export class NativeRuntime {
     const existing = this.readVirtualFile(path);
     const writeMode = /[wa+]/.test(mode);
     if (!existing && !writeMode) return 0;
-    let data = existing ? new Uint8Array(existing) : new Uint8Array(0);
-    if (mode.includes('w')) data = new Uint8Array(0);
-    if (mode.includes('a')) data = new Uint8Array(existing || new Uint8Array(0));
-    if (!this.vfs.has(path)) this.vfs.set(path, data);
+    let data = new Uint8Array(0);
+    if (existing && !mode.includes('w')) {
+      const exLen = this.fileLength(existing);
+      data = new Uint8Array(existing.subarray(0, exLen));
+    }
+    data._logicalLength = data.length;
+    if (!this.vfs.has(path) || mode.includes('w') || mode.includes('a')) this.vfs.set(path, data);
     const ptr = this.memory.alloc(32, 8);
-    const file = { path, pos: mode.includes('a') ? data.length : 0, write: writeMode, ptr };
+    const file = { path, pos: mode.includes('a') ? this.fileLength(this.vfs.get(path)) : 0, write: writeMode, ptr };
     this.fileObjects.set(ptr, file);
     return ptr;
   }
 
   writeFileData(file, bytes) {
     let data = this.vfs.get(file.path);
-    if (!data) { data = new Uint8Array(0); this.vfs.set(file.path, data); }
+    if (!data) {
+      data = new Uint8Array(0);
+      data._logicalLength = 0;
+      this.vfs.set(file.path, data);
+    }
+    const len = this.fileLength(data);
     const end = file.pos + bytes.length;
     if (end > data.length) {
-      const next = new Uint8Array(Math.max(end, data.length * 2));
-      next.set(data);
+      // 预留容量按倍数增长，避免反复扩容拷贝导致大文件写入退化为 O(n^2)
+      const capacity = Math.max(end, data.length ? data.length * 2 : 4096);
+      const next = new Uint8Array(capacity);
+      next.set(data.subarray(0, len));
+      next._logicalLength = len;
       data = next;
-    } else {
-      data = new Uint8Array(data);
+      this.vfs.set(file.path, data);
     }
+    // 已分配的缓冲区原地写入，避免每次写都整文件复制
     data.set(bytes, file.pos);
-    this.vfs.set(file.path, data);
+    data._logicalLength = Math.max(len, end);
     file.pos = end;
+    this.chargeFileIo(file.path, bytes.length);
   }
 
   closeFileObject(file) {
@@ -657,11 +935,13 @@ export class NativeRuntime {
     if (!data && !create && !writable) return -1;
     if (truncate || !data) {
       if (!this.vfs.has(path) && !create) return -1;
-      this.vfs.set(path, new Uint8Array(0));
+      const empty = new Uint8Array(0);
+      empty._logicalLength = 0;
+      this.vfs.set(path, empty);
     }
     if (!this.vfs.has(path)) this.vfs.set(path, data || new Uint8Array(0));
     const fd = this.nextFd++;
-    const file = { fd, path, pos: append ? (this.vfs.get(path)?.length || 0) : 0, readable, writable };
+    const file = { fd, path, pos: append ? this.fileLength(this.vfs.get(path)) : 0, readable, writable };
     this.fdTable.set(fd, file);
     return fd;
   }
@@ -675,10 +955,11 @@ export class NativeRuntime {
     const file = this.fdTable.get(fd);
     if (!file) return -1;
     const data = this.vfs.get(file.path) || new Uint8Array(0);
-    const avail = Math.max(0, data.length - file.pos);
+    const avail = Math.max(0, this.fileLength(data) - file.pos);
     const take = Math.min(count, avail);
     if (take > 0) mem.writeBytes(ptr, data.subarray(file.pos, file.pos + take));
     file.pos += take;
+    this.chargeFileIo(file.path, take);
     return take;
   }
 
@@ -711,7 +992,7 @@ export class NativeRuntime {
     const data = this.vfs.get(file.path) || new Uint8Array(0);
     if (whence === 0) file.pos = Math.max(0, offset);
     else if (whence === 1) file.pos = Math.max(0, file.pos + offset);
-    else file.pos = Math.max(0, data.length + offset);
+    else file.pos = Math.max(0, this.fileLength(data) + offset);
     return file.pos;
   }
 
@@ -720,12 +1001,13 @@ export class NativeRuntime {
     if (!file) return -1;
     const data = this.vfs.get(file.path) || new Uint8Array(0);
     if (buf) {
+      const size = this.fileLength(data);
       mem.fill(buf, 0, 96);
       // Android/Linux arm 32 位 struct stat 常用布局
       mem.writeU32(buf + 12, 0x81a4); // st_mode = 0100644
       mem.writeU32(buf + 16, 1); // st_nlink
-      mem.writeU32(buf + 40, data.length & 0xffffffff);
-      mem.writeU32(buf + 44, Math.floor(data.length / 0x100000000));
+      mem.writeU32(buf + 40, size & 0xffffffff);
+      mem.writeU32(buf + 44, Math.floor(size / 0x100000000));
       mem.writeU32(buf + 48, 4096); // st_blksize
     }
     return 0;

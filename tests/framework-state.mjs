@@ -9163,4 +9163,116 @@ assert.equal(cfg.locales, null);
   assert.equal(frameLp.$layoutParams.height, -1, 'FrameLayout 默认高度为 MATCH_PARENT');
 }
 
+/* 原生运行器：虚拟时钟、文件 I/O 与 GPU 帧耗时模型 */
+{
+  const { NativeRuntime } = await import('../src/native/runtime.js');
+  const rt = new NativeRuntime({}, {});
+  const cpu = { r: new Uint32Array(16), memory: rt.memory, instructionCount: 0 };
+
+  // 虚拟 CPU 速率：默认 10ns/指令，advanceClock 按指令增量推进
+  assert.equal(rt.virtualNsPerInstruction, 10, '默认虚拟 CPU 速率为 10ns/指令');
+  cpu.instructionCount = 100;
+  const t0 = rt.virtualTimeNs;
+  rt.advanceClock(cpu);
+  assert.equal(rt.virtualTimeNs - t0, 1000, '100 条指令推进 1000ns');
+  cpu.instructionCount = 150;
+  rt.advanceClock(cpu);
+  assert.equal(rt.virtualTimeNs - t0, 1500, '增量推进，不重复计费');
+
+  // 文件 I/O 按字节计入虚拟耗时，内部存储与 SD 卡速率不同
+  const io0 = rt.virtualTimeNs;
+  rt.chargeFileIo('/data/local/tmp/bench', 1000);
+  rt.chargeFileIo('/sdcard/bench', 1000);
+  assert.ok(Math.abs((rt.virtualTimeNs - io0) - (1000 * 0.9 + 1000 * 2.6)) < 1e-6, '内部存储与 SD 卡按不同速率计费');
+  const io1 = rt.virtualTimeNs;
+  rt.chargeFileIo('/data/local/tmp/bench', 0);
+  assert.equal(rt.virtualTimeNs, io1, '零字节不计费');
+
+  // VFS 写入计入耗时，并维护逻辑长度
+  const fd = rt.openFile('/data/local/tmp/io-test', 0x42, 0o644);
+  assert.ok(fd > 0, 'openFile 应返回有效 fd');
+  const buf = rt.memory.alloc(4096, 8);
+  rt.memory.fill(buf, 0xab, 4096);
+  const io2 = rt.virtualTimeNs;
+  assert.equal(rt.writeFd(fd, buf, 4096, rt.memory), 4096);
+  assert.ok(Math.abs((rt.virtualTimeNs - io2) - 4096 * 0.9) < 1e-6, '写入按字节计入虚拟耗时');
+  assert.equal(rt.fileLength(rt.vfs.get('/data/local/tmp/io-test')), 4096, '逻辑长度为 4096');
+  assert.equal(rt.readFd(fd, buf, 4096, rt.memory), 0, '已到文件末尾');
+  rt.seekFd(fd, 0, 0);
+  assert.equal(rt.readFd(fd, buf, 4096, rt.memory), 4096, '回退后可完整读回');
+  rt.closeFd(fd);
+
+  // 垂直同步：相邻两帧至少间隔一个刷新周期
+  rt.beginGpuFrame();
+  const f0 = rt.virtualTimeNs;
+  rt.beginGpuFrame();
+  assert.equal(rt.virtualTimeNs - f0, rt.gpuFrameIntervalNs, '帧间隔受 60Hz 垂直同步约束');
+  rt.endGpuFrame();
+  const f1 = rt.virtualTimeNs;
+  rt.beginGpuFrame();
+  assert.equal(rt.virtualTimeNs, f1, 'endGpuFrame 后不再强制帧间隔');
+
+  // GL 桩按绘制调用与顶点数量计费，清屏按视口像素计费
+  cpu.r[1] = 300;
+  const d0 = rt.virtualTimeNs;
+  rt.invokeStub(rt.resolveSymbol('glDrawElements'), cpu);
+  assert.equal(rt.virtualTimeNs - d0, rt.gpuNsPerDrawCall + 300 * rt.gpuNsPerVertex, 'glDrawElements 按索引数计费');
+  cpu.r[2] = 300;
+  const d1 = rt.virtualTimeNs;
+  rt.invokeStub(rt.resolveSymbol('glDrawArrays'), cpu);
+  assert.equal(rt.virtualTimeNs - d1, rt.gpuNsPerDrawCall + 300 * rt.gpuNsPerVertex, 'glDrawArrays 按顶点数计费');
+  cpu.r[2] = 720;
+  cpu.r[3] = 1520;
+  rt.invokeStub(rt.resolveSymbol('glViewport'), cpu);
+  const c0 = rt.virtualTimeNs;
+  rt.invokeStub(rt.resolveSymbol('glClear'), cpu);
+  assert.equal(rt.virtualTimeNs - c0, 720 * 1520 * rt.gpuNsPerClearPixel, 'glClear 按视口像素计费');
+}
+
+/* dex 解释器：return-wide 必须同时支持 long 与 double */
+{
+  const { DexInterpreter } = await import('../src/runtime/interpreter.js');
+  const interpreter = new DexInterpreter({ pendingException: null });
+  // return-wide v2（参数占 v2/v3）
+  const insns = new Uint16Array([0x0210]);
+  const wideMethod = (returnType, parameters) => ({
+    classDesc: 'LTest;',
+    name: 'w',
+    isStatic: true,
+    proto: { parameters, returnType },
+    code: { registersSize: 4, insSize: 2, insns, tries: [] },
+  });
+  const doubleResult = interpreter.execute(wideMethod('D', ['D']), null, [10611.718]);
+  assert.equal(typeof doubleResult, 'number', 'double 返回值不能被截断成 long');
+  assert.equal(doubleResult, 10611.718, 'double 返回值保持原值');
+  const longResult = interpreter.execute(wideMethod('J', ['J']), null, [10612n]);
+  assert.equal(typeof longResult, 'bigint', 'long 返回值保持 BigInt');
+  assert.equal(longResult, 10612n);
+}
+
+/* ContentResolver.insert：返回带自增行号的新 URI */
+{
+  const { uriObject } = await import('../src/framework/webkit.js');
+  const resolverDef = defOf('Landroid/content/ContentResolver;');
+  const insert = resolverDef.methods.get('insert(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;');
+  const self = {};
+  const base = uriObject(vm, 'content://com.example.provider/bench');
+  const first = insert(self, [base], vm);
+  const second = insert(self, [base], vm);
+  const lastSegment = (uri) => uri?.$peer?.$path?.split('/').filter(Boolean).pop();
+  assert.equal(lastSegment(first), '1', '第一次插入返回行号 1');
+  assert.equal(lastSegment(second), '2', '行号自增');
+  assert.equal(insert(self, [null], vm), null, '空 URI 返回 null');
+}
+
+/* Context.TELEPHONY_SERVICE 常量值为 "phone" */
+{
+  const telephony = vm.getSystemService('phone');
+  assert.ok(telephony, 'getSystemService("phone") 必须返回 TelephonyManager');
+  assert.equal(telephony.$nativeClass, 'Landroid/telephony/TelephonyManager;');
+  const byShortName = vm.getSystemService('telephony');
+  assert.equal(byShortName.$nativeClass, 'Landroid/telephony/TelephonyManager;');
+  assert.equal(vm.getSystemService('definitely_not_a_service'), null, '未知服务返回 null');
+}
+
 console.log('framework state OK');
