@@ -213,8 +213,12 @@ npm run site
    - x86（36 字节）：cdecl 栈传参 + x87 `fild/fadd/fistp` + EDX:EAX 返回 → `0xa06d3a00a06d3a00`；
    - arm64（68 + 108 字节）：movi/dup/ldr/add(v16.4s)/add(v16.2d)/mla/addv/fmov/uzp1 → 489；zip1/trn1/smax/umin/dup/umov/ins → 84。
    这条回归把「机器码 + 真值」固化进仓库，以后改解释器不会再靠记忆判断对错。
-8. **360 跑分王评测链路（进度存档，尚未收口）**：评测 8 项可以全部跑完（8/8，出现「提交得分，可参与性能评比！」），`lib/armeabi-v7a/libScore.so` 正常加载、`JNI_OnLoad` 返回 0x10006。但**分项得分有回归**：`HardwareJNILib.get_cpu (III)D` 目前恒返回 `0.0000`（第一百零七轮实测为 `16.6955` / `369.7233`），导致 CPU 整数 / CPU 浮点得 0 分、总分始终停在显示屏的 218 分。回归引入于本轮 `src/native/arm.js` / `libc.js` / `runtime.js` 的跨架构统一接口改造，**下一轮第一件事就是定位 `get_cpu` 返回 0 的根因**（优先怀疑 `readArg`/`readArgU64`/`readReturnF64Bits` 的 32 位软浮点双精度返回路径，以及 libc 计时桩 `clock`/`gettimeofday` 在统一接口下的取值）。
-   参考实测（第一百零七轮，正常）：显示屏 218 / CPU整数 17 / CPU浮点 370 / 2D 0 / 3D 0 / 内存 295 / 本机存储IO 1764700 / SD卡 49，总分 1765600。
+8. **360 跑分王评测链路**：评测 8 项可以全部跑完（8/8，出现「提交得分，可参与性能评比！」），`lib/armeabi-v7a/libScore.so` 正常加载、`JNI_OnLoad` 返回 0x10006。
+   - **分项得分回归已定位并修复**（本轮收尾）：`HardwareJNILib.get_cpu (III)D` 曾恒返回 `0.0000`（第一百零七轮实测为 `16.6955` / `369.7233`），导致 CPU 整数 / CPU 浮点得 0 分、总分停在显示屏的 218 分。根因有两个，都在 `src/native/arm.js`：
+     1. `readReturnU64()` 把「非 `'J'` 的返回类型」一律截断成只取 r0，而 **ARM32 softfp ABI 下 double 返回值与 long long 一样占 r1:r0**（clang 真实编译产物里显式生成 `vmov r0, r1, d0`），`'D'` 被截断后高 32 位丢失，位模式变成极小值。现在 `'J'` 与 `'D'` 都读满 r1:r0，只有 Z/B/S/C/I/F 才只看 r0。
+     2. **ARM 模式的 `movw/movt`（bits27..20 = 0x30 / 0x34）此前没有实现**，被误解码成 opcode=8 的 `CMP`，寄存器根本没被写。libScore.so 走 Thumb-2 所以一直没暴露；现在在通用数据处理之前单独解码。Thumb-32 的 `movw/movt` 早已实现。
+   - 两条修复都有回归：`tests/native-arch.mjs` 新增 ARM32 返回值宽度用例（clang `-mfloat-abi=softfp` 真实产物），覆盖 double / long long / int 三种返回宽度。
+   - 参考实测（第一百零七轮，正常）：显示屏 218 / CPU整数 17 / CPU浮点 370 / 2D 0 / 3D 0 / 内存 295 / 本机存储IO 1764700 / SD卡 49，总分 1765600。**下一轮需重跑评测确认分项得分恢复到这个量级。**
 9. **硬流程**：`npm run docs:coverage`（585 个类 / 14735 个方法键）、`npm run test:all`、`npm run build`、`npm run site` 全部通过；DeviceInfoHW 18 页冒烟 0 未绑定 / 0 异常。
 
 ### 本轮已完成（2026-12-14 第一百零七轮：清零第一百零六轮阻断项与通用方法解析修复）

@@ -164,8 +164,11 @@ export class ArmCpu {
 
   /** 取 64 位返回值。 */
   readReturnU64() {
-    // ARM32 的 64 位整数返回值放在 r1:r0；32 位返回值只有 r0 有效。
-    if (this.returnType && this.returnType !== 'J') return BigInt(this.r[0] >>> 0);
+    // ARM32 软浮点 ABI：64 位整数（J）与双精度（D）返回值都占 r1:r0；
+    // 只有 Z/B/S/C/I/F 这类 32 位返回才只有 r0 有效。
+    // 注意不能只按 'J' 判断，否则 double 返回会丢掉高 32 位变成 0。
+    const wide = !this.returnType || this.returnType === 'J' || this.returnType === 'D';
+    if (!wide) return BigInt(this.r[0] >>> 0);
     return (BigInt(this.r[1] >>> 0) << 32n) | BigInt(this.r[0] >>> 0);
   }
 
@@ -1709,6 +1712,16 @@ export class ArmCpu {
 
     // 数据处理 / 乘法 / 额外加载存储 / 媒体
     if (classBits === 0 || classBits === 1) {
+      // MOVW / MOVT（ARMv7）：cond 0011 0x00 imm4 Rd imm12
+      // 必须放在通用数据处理之前，否则会被误判成 opcode=8 的 CMP。
+      if ((word & 0x0ff00000) === 0x03000000 || (word & 0x0ff00000) === 0x03400000) {
+        const isTop = (word & 0x00400000) !== 0;
+        const rd = (word >>> 12) & 0xf;
+        const imm16 = (((word >>> 16) & 0xf) << 12) | (word & 0xfff);
+        if (isTop) this.writeReg(rd, ((this.readReg(rd) & 0xffff) | (imm16 << 16)) >>> 0);
+        else this.writeReg(rd, imm16 >>> 0);
+        return;
+      }
       // 乘法与长乘
       if ((word & 0x0fc000f0) === 0x00000090) {
         const opA = (word >>> 21) & 1;

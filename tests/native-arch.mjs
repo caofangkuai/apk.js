@@ -1,5 +1,5 @@
 /**
- * 原生解释器多架构回归：x86_64 / x86(32 位) / arm64。
+ * 原生解释器多架构回归：x86_64 / x86(32 位) / arm / arm64。
  *
  * 用例里的机器码是**真实编译产物**（gcc / clang），期望值由 qemu-user-static 在真机
  * 语义下跑出，测试本身不需要编译器或模拟器，直接把机器码塞进解释器比对返回值。
@@ -7,6 +7,7 @@
  * 覆盖点：
  *   - x86_64：SysV 参数寄存器、imul、双精度 SHLD（0f a4）、shr、xor、64 位返回；
  *   - x86：cdecl 栈传参、x87 浮点栈（fild / fadd / fistp）、32 位 ABI 的 EDX:EAX 返回；
+ *   - arm：ARM32 softfp 的返回值宽度（double 与 long long 都占 r1:r0，只有 32 位返回才只看 r0）；
  *   - arm64：AAPCS64 参数寄存器、Advanced SIMD（movi/dup/ldr/add/mla/addv/uzp1/zip1/
  *     trn1/smax/umin/ins/umov）、SIMD&FP 标量寄存器视图（V(n) 低位 + 写标量清零高位）。
  */
@@ -52,6 +53,31 @@ const ARM64_PROBE2_EXPECT = 84n;
 
 /** arm64 探针读入的 4 个 int32 lane：3、0、4、0。 */
 const ARM64_LANES = [3, 0, 4, 0];
+
+/**
+ * arm（ARM32）返回值宽度探针，clang --target=armv7a-linux-gnueabihf -mfloat-abi=softfp -O2 编译。
+ *
+ * softfp ABI 下 double 返回值**与 long long 一样占 r1:r0**（编译器显式生成 `vmov r0, r1, d0`），
+ * 只有 Z/B/S/C/I/F 这类 32 位返回才只有 r0 有效。硬浮点（-mfloat-abi=hard）则把 double 留在 d0，
+ * Android 的 armeabi-v7a 走的是 softfp 约定。
+ *
+ * ret_double（24 字节，含文字池）：
+ *   vldr d0, [pc, #8]   @ 文字池在 +0x10
+ *   vmov r0, r1, d0
+ *   bx   lr
+ *   nop
+ *   .word 0x49ba5e35 / 0x4030b20c   → 16.6955
+ */
+const ARM32_RET_DOUBLE = '020b9fed100b51ec1eff2fe100f020e3355eba490cb23040';
+const ARM32_RET_DOUBLE_EXPECT = 16.6955;
+
+/** ret_i64：movw/movt 拼出 0x0123456789abcdef 后 bx lr。 */
+const ARM32_RET_I64 = 'ef0d0ce3671504e3ab0948e3231140e31eff2fe1';
+const ARM32_RET_I64_EXPECT = 0x0123456789abcdefn;
+
+/** ret_i32：movw/movt 拼出 0x12345678 后 bx lr（此时 r1 是脏值，不应被读）。 */
+const ARM32_RET_I32 = '780605e3340241e31eff2fe1';
+const ARM32_RET_I32_EXPECT = 0x12345678;
 
 function hexToBytes(hex) {
   const out = new Uint8Array(hex.length / 2);
@@ -103,8 +129,39 @@ function runArm64() {
   assert.equal(secondValue, ARM64_PROBE2_EXPECT, `arm64 探针 2 返回值不符：实际 ${secondValue}`);
 }
 
+function bitsToF64(bits) {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setUint32(0, Number(BigInt(bits) & 0xffffffffn), true);
+  view.setUint32(4, Number((BigInt(bits) >> 32n) & 0xffffffffn), true);
+  return view.getFloat64(0, true);
+}
+
+/**
+ * ARM32 softfp 的返回值宽度：'D' 与 'J' 必须读满 r1:r0，32 位返回只看 r0。
+ *
+ * 这条回归对应一个真实缺陷：readReturnU64 曾经把「非 'J' 的返回类型」一律截断成 r0，
+ * 导致 double 返回丢掉高 32 位，360 跑分王的 get_cpu (III)D 恒返回 0。
+ */
+function runArm32Return() {
+  const runtime = createRuntime();
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(ARM32_RET_DOUBLE));
+  const d = runtime.callNative(MACHINE.ARM, CODE_ADDR, [], 'D');
+  const dValue = bitsToF64(d.cpu.readReturnF64Bits());
+  assert.equal(dValue, ARM32_RET_DOUBLE_EXPECT, `arm32 double 返回值不符：实际 ${dValue}`);
+
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(ARM32_RET_I64));
+  const j = runtime.callNative(MACHINE.ARM, CODE_ADDR, [], 'J');
+  const jValue = BigInt(j.r0 >>> 0) | (BigInt(j.r1 >>> 0) << 32n);
+  assert.equal(jValue, ARM32_RET_I64_EXPECT, `arm32 long long 返回值不符：实际 0x${jValue.toString(16)}`);
+
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(ARM32_RET_I32));
+  const i = runtime.callNative(MACHINE.ARM, CODE_ADDR, [], 'I');
+  assert.equal(i.r0 >>> 0, ARM32_RET_I32_EXPECT, `arm32 int 返回值不符：实际 0x${(i.r0 >>> 0).toString(16)}`);
+}
+
 runX86_64();
 runX86();
+runArm32Return();
 runArm64();
 
 console.log('native-arch: ok');
