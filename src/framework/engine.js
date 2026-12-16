@@ -183,6 +183,7 @@ export class EmulatorEngine {
       hooks: this.hooks,
       xposed: this.xposed,
       glContextFactory: this.options.glContextFactory || null,
+      glCanvasFactory: this.options.glCanvasFactory || null,
     });
     this.vm = vm;
     vm.nightMode = this.options.nightMode ?? null;

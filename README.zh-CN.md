@@ -241,6 +241,14 @@ npm run render -- /path/to/app.apk my-app
 
 改 `RENDER_WIDTH`、`RENDER_HEIGHT` 或 `RENDER_DENSITY` 可以调整输出尺寸。
 
+原生 2D/3D 场景由软件 GLES 光栅器（`src/native/gles.js`）出图。`tools/render-gles.mjs` 会加载 APK 里的 `.so`，按顺序调用导出函数，并把帧缓冲写到 `image-debug/`：
+
+```bash
+npm run render:gles -- apks/ranfen.apk lib/armeabi-v7a/libScore.so --out=ranfen-stars \
+  --call=G3dInit --call=_Z9StarsIniti:1 --call=G3dResize:720,1520 \
+  --call=_Z11StarsRenderi:1 --call=_Z11DrawGLScenev
+```
+
 `tools/hook-apk.mjs` 在此基础上先装一个 hook 模块再渲染，是确认 hook 真的改变界面最快的办法：
 
 ```bash

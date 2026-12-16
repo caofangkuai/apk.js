@@ -75,6 +75,7 @@ const engine = new EmulatorEngine({
   density,
   nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
   xposed,
+  glCanvasFactory: ({ width: w, height: h }) => Canvas.createCanvas(Math.max(1, w), Math.max(1, h)),
 });
 engine.attachCanvas(canvas);
 

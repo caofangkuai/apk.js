@@ -1,5 +1,6 @@
 import { NativeClassDef } from '../runtime/class-registry.js';
 import { floatBitsToNumber, numberToFloatBits, toInt, toLong } from '../runtime/values.js';
+import { SoftwareGles } from '../native/gles.js';
 import { View } from './view.js';
 import {
   bufferTypedArray,
@@ -494,11 +495,24 @@ function createGlState(vm, options = {}) {
   const width = Math.max(1, toInt(options.width || vm?.screen?.width || 720));
   const height = Math.max(1, toInt(options.height || vm?.screen?.height || 1520));
   const created = readWebGlCanvas(vm, { ...options, width, height });
+  // Node 侧没有 WebGL：用软件光栅器 + node-canvas 承接原生 GL 输出。
+  let softwareGles = null;
+  let canvas = created?.canvas ?? null;
+  if (!created?.gl && vm && typeof vm.glCanvasFactory === 'function') {
+    try {
+      canvas = vm.glCanvasFactory({ width, height }) || null;
+      if (canvas) softwareGles = new SoftwareGles({ width, height });
+    } catch (_error) {
+      void _error;
+      canvas = null;
+    }
+  }
   const state = {
     kind: 'glstate',
     vm,
     gl: created?.gl ?? null,
-    canvas: created?.canvas ?? null,
+    canvas,
+    softwareGles,
     isWebGL2: !!created?.isWebGL2,
     nextHandle: 1,
     objects: {
@@ -3208,6 +3222,7 @@ class GLSurfaceViewPeer {
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
     }
+    if (this.glState?.softwareGles) this.glState.softwareGles.resize(width, height);
     if (this.glState) this.glState.surface = { view: this.$view, width, height };
     if (width !== this.lastWidth || height !== this.lastHeight) {
       this.lastWidth = width;
@@ -3226,6 +3241,11 @@ class GLSurfaceViewPeer {
       // 原生 GL 基准按帧耗时换算帧率，帧间隔受垂直同步约束（60fps 上限）
       const nativeRuntime = this.vm?.nativeRuntime;
       nativeRuntime?.beginGpuFrame?.();
+      // Node 下把原生 GL 输出接到本视图的软件光栅器上，present 时再上屏。
+      if (this.glState?.softwareGles && nativeRuntime?.attachGles) {
+        nativeRuntime.attachGles(this.glState.softwareGles);
+        this.glState.softwareGles.resize(this.lastWidth || this.$view.getWidth(), this.lastHeight || this.$view.getHeight());
+      }
       this.invokeRenderer('onDrawFrame', [this.currentGl()]);
       this.needFrame = false;
     } finally {
@@ -3267,6 +3287,8 @@ class GLSurfaceViewPeer {
     if (this.needFrame) this.drawFrame();
     const glCanvas = this.glState?.canvas;
     if (!glCanvas) return;
+    // 软件光栅器的帧缓冲先刷到 GL 画布，再按视图位置合成到屏幕画布。
+    if (this.glState.softwareGles?.dirty) this.glState.softwareGles.presentTo(glCanvas);
     const context = canvas?.context;
     if (context && typeof context.drawImage === 'function') {
       context.save?.();

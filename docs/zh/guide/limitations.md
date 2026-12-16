@@ -2,7 +2,7 @@
 
 ## 原生库
 
-浏览器模拟器（`createSimulator`）会拒绝包含 `lib/` 的 APK。底层 Node 引擎带有多架构 `.so` 解释器（`armeabi-v7a`、`arm64-v8a`、`x86`、`x86_64`）与 JNI 支持，供命令行工具与测试使用，但原生指令覆盖仍然有限。Node 下原生代码的 OpenGL ES 调用是计费桩，基准测试能产出分数但不会绘制画面。详见[原生运行器](../api/native.md)。
+浏览器模拟器（`createSimulator`）会拒绝包含 `lib/` 的 APK。底层 Node 引擎带有多架构 `.so` 解释器（`armeabi-v7a`、`arm64-v8a`、`x86`、`x86_64`）与 JNI 支持，供命令行工具与测试使用，但原生指令覆盖仍然有限。Node 下原生代码的 OpenGL ES 1.x 调用由软件光栅器（`src/native/gles.js`）绘制，带颜色/深度缓冲、纹理与 `presentTo(canvas)`；浏览器端继续使用 WebGL。详见[原生运行器](../api/native.md)。
 
 ## 体积
 

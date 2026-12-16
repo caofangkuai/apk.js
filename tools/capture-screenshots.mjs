@@ -181,6 +181,7 @@ async function captureApp(app) {
     density,
     nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
     onLog: () => {},
+    glCanvasFactory: ({ width: w, height: h }) => createCanvas(Math.max(1, w), Math.max(1, h)),
   });
   engine.attachCanvas(canvas);
   globalThis.__shotEngine = engine;

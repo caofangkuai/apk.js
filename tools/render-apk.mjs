@@ -46,6 +46,7 @@ canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width, height });
 const engine = new EmulatorEngine({
   onLog: () => {}, width, height, density,
   nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
+  glCanvasFactory: ({ width: w, height: h }) => Canvas.createCanvas(Math.max(1, w), Math.max(1, h)),
 });
 engine.attachCanvas(canvas);
 

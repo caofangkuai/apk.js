@@ -51,6 +51,7 @@ const engine = new EmulatorEngine({
   density: 2,
   nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
   onLog: (entry) => logs.push(`${entry?.level}/${entry?.tag} ${entry?.message ?? ''}`),
+  glCanvasFactory: ({ width: w, height: h }) => createCanvas(Math.max(1, w), Math.max(1, h)),
 });
 engine.attachCanvas(canvas);
 

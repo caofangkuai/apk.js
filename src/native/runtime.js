@@ -7,7 +7,8 @@ import { LoadedElf, MACHINE } from './elf.js';
 import { ArmCpu, ARM_RETURN_SENTINEL } from './arm.js';
 import { Arm64Cpu, ARM64_RETURN_SENTINEL } from './arm64.js';
 import { X86Cpu, X86_RETURN_SENTINEL } from './x86.js';
-import { installStandardSymbols, NativeAbortError, readF32Bits, f32Bits, f64Bits, bitsToF64, FloatResult } from './libc.js';
+import { installStandardSymbols, NativeAbortError, readF32Bits, f32Bits, f64Bits, bitsToF64, FloatResult, argAt } from './libc.js';
+import { SoftwareGles, GLES_SIGNATURES, readGlesArgs } from './gles.js';
 import { createJniEnv } from './jni.js';
 import { ProcessScheduler } from './process.js';
 import { isJavaArray, isJavaObject, JavaArray, defaultValueFor } from '../runtime/values.js';
@@ -76,6 +77,9 @@ export class NativeRuntime {
     this.gpuFrameIntervalNs = options.gpuFrameIntervalNs ?? 16_666_667;
     this.gpuFrameStartNs = null;
     this.gpuFramePixels = 0;
+    // 软件 GLES 上下文：Node 侧没有真实 GPU，原生 GL 调用在这里光栅化出图。
+    this.gles = null;
+    this.glesPresenters = [];
     this.supportedAbis = options.abis || SUPPORTED_ABIS;
     this.setupMemoryConstants();
     installStandardSymbols(this);
@@ -132,60 +136,181 @@ export class NativeRuntime {
     }
   }
 
-  installGlesSymbols() {
-    const glFunctions = [
-      'glDrawElements', 'glTexCoordPointer', 'glHint', 'glFogfv', 'glFogf', 'glTexImage2D',
-      'glGenTextures', 'glDrawTexiOES', 'glTexParameteriv', 'glClearDepthf', 'glRotatef',
-      'glTexParameterx', 'glEnableClientState', 'glDrawArrays', 'glMultMatrixf',
-      'glTexParameterf', 'glDisable', 'glMatrixMode', 'glViewport', 'glLightfv',
-      'glLoadIdentity', 'glPopMatrix', 'glVertexPointer', 'glClearColor', 'glTexEnvf',
-      'glPushMatrix', 'glBindTexture', 'glEnable', 'glClear', 'glDisableClientState',
-      'glColorPointer', 'glShadeModel', 'glScalef', 'glNormalPointer', 'glColor4f',
-      'glBlendFunc', 'glFrustumf', 'glTranslatef', 'glDepthFunc', 'glTexParameteri',
-      'glPixelStorei', 'glReadPixels', 'glFinish', 'glFlush', 'glGetError', 'glGetIntegerv',
-      'glGetString', 'glDeleteTextures', 'glDepthMask', 'glAlphaFunc', 'glCullFace',
-      'glFrontFace', 'glLineWidth', 'glPointSize', 'glPolygonOffset', 'glStencilFunc',
-      'glStencilOp', 'glStencilMask', 'glMaterialfv', 'glMaterialf', 'glLightModelfv',
-      'glLightModelx', 'glNormal3f', 'glColor4ub', 'glTexEnvx', 'glTexParameterx',
-      'glClearStencil', 'glDepthRangef', 'glClipPlanef', 'glOrthof', 'glMultMatrixx',
-      'glRotatex', 'glScalex', 'glTranslatex', 'glVertexPointer', 'glTexCoordPointer',
-      'glColorPointer', 'glNormalPointer', 'glCompressedTexImage2D', 'glCopyTexImage2D',
-      'glGenerateMipmap',
-    ];
-    const unique = [...new Set(glFunctions)];
-    for (const name of unique) {
-      if (this.hostSymbols.has(name)) continue;
-      this.defineFunctionSymbol(name, (cpu) => {
-        if (name === 'glGenTextures') {
-          // glGenTextures(GLsizei n, GLuint* textures)
-          const count = cpu.r[0] | 0;
-          const ptr = cpu.r[1] >>> 0;
-          for (let i = 0; i < Math.min(count, 64); i += 1) {
-            this.glTextureCounter = (this.glTextureCounter || 0) + 1;
-            if (ptr) this.memory.writeU32(ptr + i * 4, this.glTextureCounter);
-          }
-          return undefined;
-        }
-        if (name === 'glGetError') return 0;
-        if (name === 'glGetIntegerv') return undefined;
-        // 光栅化计费：绘制调用有固定开销，顶点/索引数量线性计费，
-        // 清屏按视口像素计费。否则 GL 桩是纯 no-op，GPU 基准会测出无限帧率。
-        if (name === 'glViewport') {
-          this.gpuFramePixels = Math.max(0, cpu.r[2] | 0) * Math.max(0, cpu.r[3] | 0);
-          return undefined;
-        }
-        if (name === 'glClear') {
-          this.virtualTimeNs += this.gpuFramePixels * this.gpuNsPerClearPixel;
-          return undefined;
-        }
-        if (name === 'glDrawElements' || name === 'glDrawArrays') {
-          const count = name === 'glDrawElements' ? (cpu.r[1] | 0) : (cpu.r[2] | 0);
-          this.virtualTimeNs += this.gpuNsPerDrawCall + Math.max(0, count) * this.gpuNsPerVertex;
-          return undefined;
-        }
-        return undefined;
+  /**
+   * 取得（必要时创建）软件 GLES 上下文。尺寸默认跟随设备屏幕。
+   * Node 侧 EGL/GLSurfaceView 或渲染工具可通过参数同步真实画布尺寸。
+   */
+  ensureGles(width, height) {
+    const w = Math.max(1, Math.round(width || this.vm?.screen?.width || 720));
+    const h = Math.max(1, Math.round(height || this.vm?.screen?.height || 1520));
+    if (!this.gles) {
+      this.gles = new SoftwareGles({
+        width: w,
+        height: h,
+        memory: this.memory,
+        intern: (text) => this.internCString(text),
+        logger: (message) => this.logToVm('debug', `[gles] ${message}`),
       });
+    } else if (width && height && (this.gles.width !== w || this.gles.height !== h)) {
+      this.gles.resize(w, h);
     }
+    return this.gles;
+  }
+
+  /** 绑定外部（例如 GLSurfaceView）提供的软件 GL 上下文。 */
+  attachGles(context) {
+    if (context instanceof SoftwareGles) this.gles = context;
+    return this.gles;
+  }
+
+  /** 注册帧呈现回调：glSwapBuffers 或显式 present 时触发。 */
+  onGlesFrame(callback) {
+    if (typeof callback !== 'function') return () => {};
+    this.glesPresenters.push(callback);
+    return () => {
+      const index = this.glesPresenters.indexOf(callback);
+      if (index >= 0) this.glesPresenters.splice(index, 1);
+    };
+  }
+
+  presentGles() {
+    if (!this.gles) return false;
+    this.gles.stats.frames += 1;
+    for (const presenter of this.glesPresenters) {
+      try { presenter(this.gles); } catch { /* 呈现回调异常不影响原生执行 */ }
+    }
+    return true;
+  }
+
+  installGlesSymbols() {
+    for (const [name, signature] of Object.entries(GLES_SIGNATURES)) {
+      if (this.hostSymbols.has(name)) continue;
+      this.defineFunctionSymbol(name, (cpu) => this.invokeGles(name, signature, cpu));
+    }
+    this.installEglSymbols();
+  }
+
+  /** 原生 EGL：只为拿到窗口尺寸/触发上屏，真正的像素由软件光栅器产生。 */
+  installEglSymbols() {
+    const writeI32 = (address, value) => {
+      if (address) this.memory.writeU32(address >>> 0, value >>> 0);
+    };
+    const symbols = {
+      eglGetDisplay: () => 1,
+      eglGetPlatformDisplay: () => 1,
+      eglInitialize: (cpu) => {
+        const version = argAt(cpu, 1);
+        writeI32(version, 1);
+        writeI32(version + 4, 4);
+        return 1;
+      },
+      eglTerminate: () => 1,
+      eglGetError: () => 0x3000,
+      eglChooseConfig: (cpu) => {
+        const configs = argAt(cpu, 2);
+        const size = argAt(cpu, 3) | 0;
+        const count = argAt(cpu, 4);
+        const total = Math.max(0, Math.min(size, 1));
+        writeI32(count, total || 1);
+        for (let i = 0; i < total; i += 1) writeI32(configs + i * 4, i + 1);
+        return 1;
+      },
+      eglGetConfigs: (cpu) => {
+        const configs = argAt(cpu, 1);
+        const size = argAt(cpu, 2) | 0;
+        const count = argAt(cpu, 3);
+        const total = Math.max(0, Math.min(size, 1));
+        writeI32(count, total || 1);
+        for (let i = 0; i < total; i += 1) writeI32(configs + i * 4, i + 1);
+        return 1;
+      },
+      eglGetConfigAttrib: (cpu) => {
+        const attribute = argAt(cpu, 2) & 0xffff;
+        const value = argAt(cpu, 3);
+        const values = {
+          0x3021: 8, 0x3022: 8, 0x3023: 8, 0x3024: 8,
+          0x3025: 24, 0x3026: 8, 0x3027: 1, 0x3028: 1,
+          0x3031: 4, 0x3033: 0x0004, 0x3040: 0x0004,
+        };
+        writeI32(value, values[attribute] || 0);
+        return 1;
+      },
+      eglCreateContext: () => 1,
+      eglDestroyContext: () => 1,
+      eglCreateWindowSurface: () => 1,
+      eglCreatePbufferSurface: () => 1,
+      eglDestroySurface: () => 1,
+      eglMakeCurrent: () => 1,
+      eglGetCurrentContext: () => 1,
+      eglGetCurrentSurface: () => 1,
+      eglGetCurrentDisplay: () => 1,
+      eglSwapBuffers: () => {
+        this.presentGles();
+        return 1;
+      },
+      eglSwapInterval: () => 1,
+      eglQuerySurface: (cpu) => {
+        const attribute = argAt(cpu, 2) & 0xffff;
+        const value = argAt(cpu, 3);
+        const gles = this.ensureGles();
+        if (attribute === 0x3057) writeI32(value, gles.width);
+        else if (attribute === 0x3056) writeI32(value, gles.height);
+        else writeI32(value, 0);
+        return 1;
+      },
+      eglQueryContext: (cpu) => {
+        const attribute = argAt(cpu, 2) & 0xffff;
+        const value = argAt(cpu, 3);
+        writeI32(value, attribute === 0x3098 ? 1 : 0);
+        return 1;
+      },
+      eglQueryString: (cpu) => {
+        const name = argAt(cpu, 1) & 0xffff;
+        const strings = {
+          0x3053: 'Android',
+          0x3054: '1.4 apk.js',
+          0x3055: 'EGL_KHR_image_base EGL_ANDROID_presentation_time',
+          0x308d: 'OpenGL_ES',
+        };
+        return this.internCString(strings[name] || 'apk.js');
+      },
+      eglBindAPI: () => 1,
+      eglQueryAPI: () => 0x30a0,
+      eglReleaseThread: () => 1,
+      eglWaitGL: () => 1,
+      eglWaitClient: () => 1,
+      eglWaitNative: () => 1,
+      eglCopyBuffers: () => 1,
+    };
+    for (const [name, fn] of Object.entries(symbols)) {
+      if (this.hostSymbols.has(name)) continue;
+      this.defineFunctionSymbol(name, fn);
+    }
+  }
+
+  /** 调用软件光栅器，并按绘制/清屏规模计入虚拟耗时。 */
+  invokeGles(name, signature, cpu) {
+    const gles = this.ensureGles();
+    const args = readGlesArgs(cpu, signature);
+    if (name === 'glViewport') {
+      this.gpuFramePixels = Math.max(0, args[2] | 0) * Math.max(0, args[3] | 0);
+    } else if (name === 'glClear') {
+      this.virtualTimeNs += this.gpuFramePixels * this.gpuNsPerClearPixel;
+    } else if (name === 'glDrawElements') {
+      this.virtualTimeNs += this.gpuNsPerDrawCall + Math.max(0, args[1] | 0) * this.gpuNsPerVertex;
+    } else if (name === 'glDrawArrays') {
+      this.virtualTimeNs += this.gpuNsPerDrawCall + Math.max(0, args[2] | 0) * this.gpuNsPerVertex;
+    }
+    if (name === 'glGetString') {
+      return this.internCString(gles.glGetString(args[0]));
+    }
+    const method = gles[name];
+    if (typeof method !== 'function') return 0;
+    const result = method.apply(gles, args);
+    // 指针输出型接口返回 undefined；glGetError/glIsTexture 等返回整数值。
+    if (typeof result === 'number') return result;
+    if (Array.isArray(result)) return undefined;
+    return undefined;
   }
 
   registerStub(name, fn) {

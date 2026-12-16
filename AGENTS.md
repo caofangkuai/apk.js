@@ -72,16 +72,17 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 - **Tested apps 截图**：README 顶部两张旧图已删；表格位于 `<!-- tested-apps:start -->` / `<!-- tested-apps:end -->` 之间，由 `tools/capture-screenshots.mjs` 按 `screenshots/apps.json` 抓取并自动回写中英文 README。表格按「应用 × 截图列」横向排列，每列一张 360×760 截图（width=160），不再纵向堆叠。新增页面/应用改 `apps.json`（支持 `click`、`input`、`wait` 步骤）后重跑脚本。
 - **Thread.sleep 工作线程修复**：`Thread.start()` 的工作线程在 `performThreadSleep` 中使用 `workerSleepBudget`（常量 `WORKER_SLEEP_BURST = 16`）：一轮任务内前 16 次连续 sleep 直接虚拟推进时钟返回，超过预算才抛 `$apkjsThreadYield` 退栈重排队。这样顺序依赖多次 sleep 的线程（如 Fossify Notes）不会卡死在第一次 sleep 被反复重跑，死循环 sleep 的动画线程仍会让出事件循环。回归在 `tests/jdk-core.mjs` 末尾。
 - **多架构原生运行器**：`src/native/` 支持 ELF32/64 加载与 `armeabi-v7a` / `arm64-v8a` / `x86` / `x86_64` 指令解释、JNI、`RegisterNatives`、`JNI_OnLoad`。360 跑分王 8/8 终态、总分 121045（8 项之和）。ARM32 softfp 的 `double` 返回值占 `r1:r0`、ARM 模式 `movw/movt` 已修复并有夹具回归。
-- **GLES 现状**：Node 沙箱下 `installGlesSymbols()` 是**计费桩**（`glViewport`/`glClear`/`glDrawArrays`/`glDrawElements` 只累加虚拟时间，`beginGpuFrame()` 模拟 60fps），**没有光栅化、没有画面**；浏览器端 `opengl.js` 才是真实 WebGL。
+- **GLES 现状**：Node 下 `installGlesSymbols()` 已接到软件光栅器 `src/native/gles.js`：矩阵栈、颜色/深度缓冲、三角形/线段/点填充、简单光照/雾、纹理（含 RGB565/4444）、`glDrawTexiOES`、`glReadPixels` 与 `presentTo(canvas)`；原生 EGL 符号只提供尺寸/上屏。`npm run render:gles` 可直接给原生 3D 场景出图（360 跑分王星空场景：12792 三角形 / 2993904 像素，紫蓝背景 + 白色星点）。浏览器端 `opengl.js` 仍走真实 WebGL。
+- **Node GL 上屏**：`createGlState` 在没有 WebGL 时用 `vm.glCanvasFactory`（Node 工具传 node-canvas）建画布并挂 `softwareGles`；GLSurfaceView 每帧把原生 GL 绑到这个上下文，`present()` 时 `presentTo` 合成到视图画布。Java 侧 GL10/GLES20 的绘制与纹理上传尚未桥接到软件光栅器（跑分王星空贴图仍显示为白色方块）。
 - **模拟器门面**：`createSimulator`/`loadFromZip` 仍拒绝含 `lib/` 的 APK；`.so` 运行能力目前只在 Node 引擎/CLI 层可用。
 - **文档**：`docs/api/`（中英）已补全模拟器方法/事件/引擎层 API 与 `native.md` 原生运行器说明；`docs/guide/limitations` 已同步原生库现状。
 - **覆盖率基线**：585 个类 / 14735 个方法键（`npm run docs:coverage`，第一百零八轮后未变）。
-- **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、framework-state、native-arch。
+- **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、gles、framework-state、native-arch。
 
 ## 下一步（按优先级）
 
-1. **node-canvas 运行 2D/3D 渲染**（明确下一步）：当前 Node 下 GLES 是计费桩，原生 APK 的 2D/3D 只算分不出图。用 node-canvas 实现最小软件光栅器（或接 `gl` 包/headless-gl），补齐 `installGlesSymbols()`：清屏、视口、`glDrawArrays`/`glDrawElements`、矩阵栈、颜色/深度缓冲、简单纹理与 `present()` 输出到画布，并在 360 跑分王 / 带 GL 的 APK 上出图对拍；浏览器端继续走真实 WebGL。
-2. **360 跑分王 UI 样式修复**：`screenshots/apps/360-benchmark/home.png` 可见标题「360跑分王」字形挤压重叠、状态文字尺寸/行高异常、浅灰背景与按钮/底部栏样式不对；对照真机界面补齐通用字体度量、TextView 行高/对齐、背景与主题样式处理，不加应用特判，修完重新抓图核对。
+1. **360 跑分王 UI 样式修复**（明确下一步）：`screenshots/apps/360-benchmark/home.png` 标题「360跑分王」字形挤压重叠、状态文字尺寸/行高异常、浅灰背景与按钮/底部栏样式不对；对照真机补齐通用字体度量、TextView 行高/对齐、背景与主题样式处理，不加应用特判，修完重新抓图核对。
+2. **Java 侧 GL 桥接**：把 `opengl.js` 里 GL10/GLES20 的绘制与纹理上传接到 `state.softwareGles`（含 Bitmap → 纹理），让 Node 下 Java GL 场景与原生 GL 共用同一帧缓冲；跑分王星空贴图仍为白色方块，可作为验收对象。
 3. **ARM32 系统化回归**：`tests/native-arm32.mjs`，用 `qemu-arm-static` 给真实机器码夹具取真值，覆盖更多 Thumb/ARM 指令与 ABI 边界。
 4. **AArch64 SIMD 补全**：SABA/SABD/SADALP、CMEQ/CMGT/CMHI、TBL/TBX、SDOT/UDOT、LD1/ST1 等；真实 APK 用到会抛「未实现的 AArch64 指令」。同时补 x86 的 SSE/AVX（`movups/movaps/xorps/paddd` 等）。
 5. **原生解释器性能**：360 跑分王 CPU 整数单项约 190s，8 项合计 20 分钟以上；优化取指/访存热路径或做轻量热点 JIT/缓存。

@@ -241,6 +241,14 @@ npm run render -- /path/to/app.apk my-app
 
 Set `RENDER_WIDTH`, `RENDER_HEIGHT` or `RENDER_DENSITY` to change the output size.
 
+Native 2D/3D scenes render through the software GLES rasterizer (`src/native/gles.js`). `tools/render-gles.mjs` loads a `.so` from the APK, calls its exported functions in order, and writes the framebuffer to `image-debug/`:
+
+```bash
+npm run render:gles -- apks/ranfen.apk lib/armeabi-v7a/libScore.so --out=ranfen-stars \
+  --call=G3dInit --call=_Z9StarsIniti:1 --call=G3dResize:720,1520 \
+  --call=_Z11StarsRenderi:1 --call=_Z11DrawGLScenev
+```
+
 `tools/hook-apk.mjs` does the same with a hook module installed first, which is the quickest way to verify that a hook changes what the app renders:
 
 ```bash

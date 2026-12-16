@@ -40,13 +40,22 @@ const runtime = engine.vm.getNativeRuntime(); // NativeRuntime
 
 ## Node 沙箱里的 GLES
 
-原生库导入 OpenGL ES 1.x 符号（`glDrawArrays`、`glDrawElements`、`glClear`、`glViewport` 等）时，`installGlesSymbols()` 提供的是计费桩而不是光栅器：
+原生库导入 OpenGL ES 1.x 符号（`glDrawArrays`、`glDrawElements`、`glClear`、`glViewport` 等）时，`installGlesSymbols()` 会把调用接到软件光栅器（`src/native/gles.js`），不再只是空桩：
 
-- `glViewport` 记录帧缓冲尺寸，`glClear` 按像素累加虚拟时间。
-- `glDrawArrays` / `glDrawElements` 按 draw call 与顶点数计费。
-- `beginGpuFrame()` 模拟 60fps 垂直同步。
+- 渲染器自带矩阵栈、颜色/深度缓冲、纹理、光照与雾，把三角形、线段、点真正填进 RGBA 帧缓冲。
+- `glDrawTexiOES` 直接铺当前纹理矩形，`glReadPixels` 可回读帧缓冲。
+- 虚拟耗时口径不变：清屏按视口像素计费，绘制按 draw call 与顶点数计费，`beginGpuFrame()` 仍模拟 60fps 垂直同步。
+- `present()` / `eglSwapBuffers` 通过 `gles.presentTo(canvas)` 把帧缓冲写到画布；Node 下画布来自 `glCanvasFactory` 选项（node-canvas），GLSurfaceView 会把它合成到视图画布。
 
-因此 360 跑分王这类应用的 2D/3D 循环能跑完并产出分数，但 Node 下不会生成画面。真实 WebGL 绘制只在浏览器里通过 `document.createElement('canvas')` 与 `opengl.js` 宿主层发生；Node 没有 DOM/WebGL，`present()` 会直接返回。
+```bash
+# 原生 3D 场景直接出图到 image-debug/
+npm run render:gles -- apks/ranfen.apk lib/armeabi-v7a/libScore.so --out=ranfen-stars \
+  --call=G3dInit --call=_Z9StarsIniti:1 --call=G3dResize:720,1520 \
+  --call=_Z11StarsRenderi:1 --call=_Z11DrawGLScenev
+```
+
+浏览器端继续走 `document.createElement('canvas')` 与 `opengl.js` 宿主层的真实 WebGL；Node 光栅器由 `tests/gles-software.mjs` 覆盖。
+
 
 ## 原生回归测试
 

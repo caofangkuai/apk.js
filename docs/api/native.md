@@ -47,17 +47,28 @@ binds `native` DEX methods to exported symbols.
 ## GLES in the Node sandbox
 
 When a native library imports OpenGL ES 1.x symbols (`glDrawArrays`, `glDrawElements`,
-`glClear`, `glViewport`, …), `installGlesSymbols()` provides bookkeeping stubs rather than a
-rasterizer:
+`glClear`, `glViewport`, …), `installGlesSymbols()` routes them to a software rasterizer
+(`src/native/gles.js`) instead of a no-op:
 
-- `glViewport` records the framebuffer size, `glClear` adds pixel-based virtual time.
-- `glDrawArrays` / `glDrawElements` add time based on draw-call and vertex counts.
-- `beginGpuFrame()` models 60 fps vertical sync.
+- The renderer keeps its own matrices, matrix stacks, color/depth buffers, textures, lights
+  and fog, and fills triangles, lines and points into an RGBA framebuffer.
+- `glDrawTexiOES` blits the bound texture rectangle, and `glReadPixels` reads the framebuffer back.
+- Virtual time accounting is unchanged: clears are charged per viewport pixel and draws per
+  call and vertex, and `beginGpuFrame()` still models 60 fps vertical sync.
+- `present()` / `eglSwapBuffers` push the framebuffer to a canvas through
+  `gles.presentTo(canvas)`; in Node the canvas comes from the `glCanvasFactory` option
+  (`node-canvas`), while GLSurfaceView composes it into the view canvas.
 
-Benchmarks such as 360 跑分王 therefore run their 2D/3D loops and produce scores, but no
-pixels are produced in Node. Real WebGL rendering only happens in the browser through
-`document.createElement('canvas')` and the `opengl.js` host layer. Node has no DOM/WebGL, so
-`present()` is a no-op there.
+```bash
+# Render a native 3D scene straight to image-debug/
+npm run render:gles -- apks/ranfen.apk lib/armeabi-v7a/libScore.so --out=ranfen-stars \
+  --call=G3dInit --call=_Z9StarsIniti:1 --call=G3dResize:720,1520 \
+  --call=_Z11StarsRenderi:1 --call=_Z11DrawGLScenev
+```
+
+The browser keeps using real WebGL through `document.createElement('canvas')` and the
+`opengl.js` host layer; `tests/gles-software.mjs` covers the Node rasterizer.
+
 
 ## Native regression tests
 
