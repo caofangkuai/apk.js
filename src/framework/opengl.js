@@ -501,7 +501,8 @@ function createGlState(vm, options = {}) {
   if (!created?.gl && vm && typeof vm.glCanvasFactory === 'function') {
     try {
       canvas = vm.glCanvasFactory({ width, height }) || null;
-      if (canvas) softwareGles = new SoftwareGles({ width, height });
+      // 原生 .so 的顶点数组/纹理数据在 NativeRuntime 的内存里，软件光栅器要共享同一块内存。
+      if (canvas) softwareGles = new SoftwareGles({ width, height, memory: vm.nativeRuntime?.memory || null });
     } catch (_error) {
       void _error;
       canvas = null;
@@ -3243,6 +3244,8 @@ class GLSurfaceViewPeer {
       nativeRuntime?.beginGpuFrame?.();
       // Node 下把原生 GL 输出接到本视图的软件光栅器上，present 时再上屏。
       if (this.glState?.softwareGles && nativeRuntime?.attachGles) {
+        // 原生库可能晚于 GL 上下文创建：补齐共享内存，否则原生顶点数组读不到数据。
+        if (!this.glState.softwareGles.memory) this.glState.softwareGles.memory = nativeRuntime.memory;
         nativeRuntime.attachGles(this.glState.softwareGles);
         this.glState.softwareGles.resize(this.lastWidth || this.$view.getWidth(), this.lastHeight || this.$view.getHeight());
       }

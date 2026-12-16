@@ -130,6 +130,18 @@
         {
           "slug": "home",
           "label": { "en": "Home", "zh": "首页" }
+        },
+        {
+          "slug": "2d",
+          "label": { "en": "2D runtime", "zh": "2D 运行时" },
+          "activity": "com.qihoo360.mobilesafe.bench.StartFlash",
+          "settle": 600
+        },
+        {
+          "slug": "3d",
+          "label": { "en": "3D runtime", "zh": "3D 运行时" },
+          "activity": "com.qihoo360.mobilesafe.bench.ui.OpenGLTest",
+          "settle": 2500
         }
       ]
     }

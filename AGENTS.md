@@ -64,16 +64,16 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 8. 更新本文件「当前状态」。
 9. `git add -A && git commit && git push origin main`。
 
-## 当前状态（截至 2026-12-16）
+## 当前状态（截至 2026-12-17）
 
 - **测试用 APK 已入库**：`apks/devinfo.apk`（Device Info HW 5.4.1）、`apks/ranfen.apk`（360 跑分王）、`apks/fossify-notes.apk`（1.7.0）、`apks/fossify-calculator.apk`（1.4.0）、`apks/fossify-clock.apk`（1.6.0）；另有 `samples/hello-dex.apk`。优先用 `apks/`，不要依赖 `/tmp`。
 - **入口迁移**：根目录 `apk.js` / `android-framework.js` 已移到 `src/entries/`，`webpack.config.js`、`tests/api.mjs`、`tests/hooks.mjs` 已同步；云端根目录不再有这两个文件。
 - **playground.html**：已改为极简纯色风格（无渐变/极光/网格/毛玻璃），桌面两栏、手机单栏，画布在手机上限制为 `60vh` 高度，无重叠。保留全部元素 id 与交互，`npm run check:playground` 通过。
-- **Tested apps 截图**：README 顶部两张旧图已删；表格位于 `<!-- tested-apps:start -->` / `<!-- tested-apps:end -->` 之间，由 `tools/capture-screenshots.mjs` 按 `screenshots/apps.json` 抓取并自动回写中英文 README。表格按「应用 × 截图列」横向排列，每列一张 360×760 截图（width=160），不再纵向堆叠。新增页面/应用改 `apps.json`（支持 `click`、`input`、`wait` 步骤）后重跑脚本。
+- **Tested apps 截图**：README 顶部两张旧图已删；表格位于 `<!-- tested-apps:start -->` / `<!-- tested-apps:end -->` 之间，由 `tools/capture-screenshots.mjs` 按 `screenshots/apps.json` 抓取并自动回写中英文 README。表格按「应用 × 截图列」横向排列，每列一张 360×760 截图（width=160），不再纵向堆叠。新增页面/应用改 `apps.json`（支持 `click`、`input`、`wait` 步骤，`activity` 可直接启动某个 Activity 并在 `settle` 后截图）后重跑脚本；`--no-capture` 只按现有图片回写表格。360 跑分王额外收录 2D（`StartFlash`）与 3D（`ui.OpenGLTest`）评测运行时画面，这类页面会自己起定时器并在结束后回主界面，脚本用独立会话逐个启动。
 - **Thread.sleep 工作线程修复**：`Thread.start()` 的工作线程在 `performThreadSleep` 中使用 `workerSleepBudget`（常量 `WORKER_SLEEP_BURST = 16`）：一轮任务内前 16 次连续 sleep 直接虚拟推进时钟返回，超过预算才抛 `$apkjsThreadYield` 退栈重排队。这样顺序依赖多次 sleep 的线程（如 Fossify Notes）不会卡死在第一次 sleep 被反复重跑，死循环 sleep 的动画线程仍会让出事件循环。回归在 `tests/jdk-core.mjs` 末尾。
 - **多架构原生运行器**：`src/native/` 支持 ELF32/64 加载与 `armeabi-v7a` / `arm64-v8a` / `x86` / `x86_64` 指令解释、JNI、`RegisterNatives`、`JNI_OnLoad`。360 跑分王 8/8 终态、总分 121045（8 项之和）。ARM32 softfp 的 `double` 返回值占 `r1:r0`、ARM 模式 `movw/movt` 已修复并有夹具回归。
 - **GLES 现状**：Node 下 `installGlesSymbols()` 已接到软件光栅器 `src/native/gles.js`：矩阵栈、颜色/深度缓冲、三角形/线段/点填充、简单光照/雾、纹理（含 RGB565/4444）、`glDrawTexiOES`、`glReadPixels` 与 `presentTo(canvas)`；原生 EGL 符号只提供尺寸/上屏。`npm run render:gles` 可直接给原生 3D 场景出图（360 跑分王星空场景：12792 三角形 / 2993904 像素，紫蓝背景 + 白色星点）。浏览器端 `opengl.js` 仍走真实 WebGL。
-- **Node GL 上屏**：`createGlState` 在没有 WebGL 时用 `vm.glCanvasFactory`（Node 工具传 node-canvas）建画布并挂 `softwareGles`；GLSurfaceView 每帧把原生 GL 绑到这个上下文，`present()` 时 `presentTo` 合成到视图画布。Java 侧 GL10/GLES20 的绘制与纹理上传尚未桥接到软件光栅器（跑分王星空贴图仍显示为白色方块）。
+- **Node GL 上屏**：`createGlState` 在没有 WebGL 时用 `vm.glCanvasFactory`（Node 工具传 node-canvas）建画布并挂 `softwareGles`；GLSurfaceView 每帧把原生 GL 绑到这个上下文，`present()` 时 `presentTo` 合成到视图画布。软件上下文与 `NativeRuntime` 共享同一块内存（原生库晚于 GL 上下文创建时在 `drawFrame` 补齐），否则原生顶点数组全部读成 0、只出背景色。Java 侧 GL10/GLES20 的绘制与纹理上传仍未桥接到软件光栅器（跑分王 3D 场景里 Java 端只做清屏/读 GPU 字符串，原生端三角形已能画出来）。
 - **布局/主题保真（360 跑分王 UI 修复）**：`FrameLayout` 子项水平重力改按 `gravity & 0x07` 判定，`right|center_vertical(0x15)` 不再被误判成居中（标题与「设置」不再重叠）；背景 drawable 的 padding（9-patch npTc、shape）按 AOSP 语义只在未显式设置的方向并入 View padding，卡片内容不再压到边框；弹出菜单按根布局 `layout_width` 定宽并在越界时左移，菜单项恢复单行。Node 工具通过 `globalThis.__APKJS_IMAGE_LOADER`（node-canvas `loadImage`）解码资源图，标题栏/底栏/图标等不再是灰块。`screenshots/apps/360-benchmark/home.png` 已按修复后重抓。
 - **模拟器门面**：`createSimulator`/`loadFromZip` 仍拒绝含 `lib/` 的 APK；`.so` 运行能力目前只在 Node 引擎/CLI 层可用。
 - **文档**：`docs/api/`（中英）已补全模拟器方法/事件/引擎层 API 与 `native.md` 原生运行器说明；`docs/guide/limitations` 已同步原生库现状。

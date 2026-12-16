@@ -26,7 +26,7 @@ These screenshots are rendered from real APKs through the framework with `tools/
 | **Fossify Notes** 1.7.0<br>`apks/fossify-notes.apk` | <img src="screenshots/apps/fossify-notes/new-note.png" width="160" alt="Fossify Notes New note dialog"><br>New note dialog |  |  |
 | **Fossify Calculator** 1.4.0<br>`apks/fossify-calculator.apk` | <img src="screenshots/apps/fossify-calculator/unit-converter.png" width="160" alt="Fossify Calculator Unit converter"><br>Unit converter | <img src="screenshots/apps/fossify-calculator/temperature.png" width="160" alt="Fossify Calculator Temperature conversion"><br>Temperature conversion |  |
 | **Fossify Clock** 1.6.0<br>`apks/fossify-clock.apk` | <img src="screenshots/apps/fossify-clock/clock.png" width="160" alt="Fossify Clock Clock tab"><br>Clock tab |  |  |
-| **360 跑分王**<br>`apks/ranfen.apk` | <img src="screenshots/apps/360-benchmark/home.png" width="160" alt="360 跑分王 Home"><br>Home |  |  |
+| **360 跑分王**<br>`apks/ranfen.apk` | <img src="screenshots/apps/360-benchmark/home.png" width="160" alt="360 跑分王 Home"><br>Home | <img src="screenshots/apps/360-benchmark/2d.png" width="160" alt="360 跑分王 2D runtime"><br>2D runtime | <img src="screenshots/apps/360-benchmark/3d.png" width="160" alt="360 跑分王 3D runtime"><br>3D runtime |
 <!-- tested-apps:end -->
 
 ## Features

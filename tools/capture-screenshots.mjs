@@ -11,11 +11,15 @@
  *   node tools/capture-screenshots.mjs              # 抓全部 + 更新 README
  *   node tools/capture-screenshots.mjs --app=hello-dex
  *   node tools/capture-screenshots.mjs --no-readme  # 只出图，不改文档
+ *   node tools/capture-screenshots.mjs --no-capture # 只按现有图片回写 README
  *
  * 步骤（steps）支持的写法：
  *   { "click": "文字或 contentDescription" }  点击匹配到的可点击控件（会自动向上找可点击父节点）
  *   { "input": { "id": "echo_input", "text": "..." } }  给输入框填字（找不到 id 时取第一个可编辑控件）
  *   { "wait": 400 }                            额外等待毫秒数
+ *
+ * 页面还可以用 "activity" 直接启动一个 Activity（例如跑分王的 2D/3D 评测页），
+ * 此时页面会在启动后按 "settle" 等待再截图。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,6 +39,7 @@ const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 const args = process.argv.slice(2);
 const onlyApp = args.find((arg) => arg.startsWith('--app='))?.slice(6) || null;
 const writeReadme = !args.includes('--no-readme');
+const captureOnly = args.includes('--no-capture');
 
 const { width, height, density, outputWidth, outputHeight } = manifest.viewport;
 
@@ -158,12 +163,7 @@ async function capturePage(file) {
   fs.writeFileSync(file, out.toBuffer('image/png'));
 }
 
-async function captureApp(app) {
-  const apkPath = path.join(root, app.apk);
-  if (!fs.existsSync(apkPath)) {
-    console.warn(`跳过 ${app.id}：找不到 ${app.apk}`);
-    return false;
-  }
+async function bootSession(apkPath) {
   const canvas = createCanvas(width, height);
   Object.assign(canvas, {
     style: {},
@@ -187,9 +187,34 @@ async function captureApp(app) {
   engine.attachCanvas(canvas);
   globalThis.__shotEngine = engine;
   await engine.start(await loadApkFiles(await JSZip.loadAsync(fs.readFileSync(apkPath))));
+  await pump(1200);
+  return engine;
+}
+
+async function captureApp(app) {
+  const apkPath = path.join(root, app.apk);
+  if (!fs.existsSync(apkPath)) {
+    console.warn(`跳过 ${app.id}：找不到 ${app.apk}`);
+    return false;
+  }
+  const mainEngine = await bootSession(apkPath);
   await pump(app.settle ?? 1500);
 
   for (const page of app.pages) {
+    let engine = mainEngine;
+    if (page.activity) {
+      // 评测类页面会自己起定时器计时，结束后回到主界面；
+      // 用独立会话启动，避免上一个页面的定时任务把新界面顶掉。
+      engine = await bootSession(apkPath);
+      const vm = engine.vm;
+      const extras = new Map(Object.entries(page.extras || {}));
+      try {
+        vm.startActivity({ className: page.activity, packageName: vm.packageName, extras }, null);
+      } catch (error) {
+        console.warn(`- ${app.id}/${page.slug}: 启动 ${page.activity} 失败 ${error?.message || error}`);
+      }
+      await pump(page.settle ?? 1200);
+    }
     for (const step of page.steps || []) {
       if (step.wait) { await pump(step.wait); continue; }
       applyStep(step);
@@ -241,6 +266,7 @@ function updateReadme(file, lang) {
 
 console.log(`[screenshots] 视口 ${width}×${height} → 输出 ${outputWidth}×${outputHeight}`);
 for (const app of manifest.apps) {
+  if (captureOnly) break;
   if (onlyApp && app.id !== onlyApp) continue;
   console.log(`[screenshots] ${app.id}`);
   await captureApp(app);

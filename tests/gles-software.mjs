@@ -342,4 +342,26 @@ function setup2D(rig) {
   assert.deepEqual(pixel, [0, 255, 0, 255], 'GLSurfaceView 应把软件帧缓冲合成到屏幕画布');
 }
 
+/* 11. GLSurfaceView 的软件光栅器与原生运行器共享同一块内存 */
+{
+  const vm = new JavaVM({ glCanvasFactory: ({ width, height }) => createCanvas(Math.max(1, width), Math.max(1, height)) });
+  registerFrameworkNativeClasses(vm);
+  for (const cls of Object.values(JAVA_CORE_CLASSES)) vm.registry.registerNative(cls);
+  const def = vm.registry.resolve('Landroid/opengl/GLSurfaceView;').nativeDef;
+  const peer = new def.ctor(vm, {});
+  peer.$view.right = 32;
+  peer.$view.bottom = 32;
+  const renderer = { onSurfaceCreated() {}, onSurfaceChanged() {}, onDrawFrame() {} };
+  def.methods.get('setRenderer(Landroid/opengl/GLSurfaceView$Renderer;)V')(peer, [renderer], vm);
+  const gles = peer.glState.softwareGles;
+  assert.equal(gles.memory, null, '原生运行器尚未创建时没有共享内存');
+
+  // 原生库在 GL 上下文之后加载：下一帧应补齐内存，否则读顶点数组全是 0。
+  const rt = new NativeRuntime({ screen: { width: 32, height: 32 } });
+  vm.nativeRuntime = rt;
+  peer.needFrame = true;
+  peer.drawFrame();
+  assert.equal(gles.memory, rt.memory, '原生 GL 与 Java GL 必须共享同一块内存');
+}
+
 console.log('gles-software: ok');
