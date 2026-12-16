@@ -80,7 +80,11 @@ export async function loadApkFiles(zip, limits = {}) {
   };
 }
 
-async function defaultImageLoader(bytes, key) {
+export async function defaultImageLoader(bytes, key) {
+  // Node 工具（node-canvas）注入的加载器；浏览器走 createImageBitmap / Image。
+  if (typeof globalThis.__APKJS_IMAGE_LOADER === 'function') {
+    return globalThis.__APKJS_IMAGE_LOADER(bytes, key);
+  }
   if (typeof createImageBitmap === 'function' && typeof Blob === 'function') {
     const blob = new Blob([bytes], { type: guessImageMime(key) });
     return createImageBitmap(blob);

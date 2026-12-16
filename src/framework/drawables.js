@@ -2241,6 +2241,16 @@ export function drawablePadding(drawable, vm) {
   if (isResourceDrawable(drawable)) {
     if (drawable.type === 'shape') return attrPadding(vm, drawable.xml);
     if (drawable.type === 'xml') return xmlDrawablePadding(drawable.xml, vm);
+    if (drawable.type === 'bitmap') {
+      const padding = drawable.bitmap?.ninePatch?.padding;
+      if (!Array.isArray(padding) || padding.length < 4) return null;
+      return {
+        left: Math.max(0, padding[0] | 0),
+        top: Math.max(0, padding[1] | 0),
+        right: Math.max(0, padding[2] | 0),
+        bottom: Math.max(0, padding[3] | 0),
+      };
+    }
     return null;
   }
   const peer = resolvePeer(drawable, vm);

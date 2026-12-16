@@ -94,9 +94,11 @@ export class FrameLayout extends ViewGroup {
       let gravity = (lp.gravity ?? -1) === -1 ? 0x800033 : lp.gravity;
       let x = parentLeft + (lp.leftMargin || 0);
       let y = parentTop + (lp.topMargin || 0);
-      if ((gravity & 0x01) === 0x01) {
+      // 水平重力只看低 3 位：RIGHT(0x05) 与 CENTER_HORIZONTAL(0x01) 的位会重叠，
+      // 直接与 0x01 比较会把 right|center_vertical(0x15) 误判成居中。
+      if ((gravity & 0x07) === 0x01) {
         x = parentLeft + Math.floor((parentRight - parentLeft - width) / 2) + (lp.leftMargin || 0) - (lp.rightMargin || 0);
-      } else if ((gravity & 0x05) === 0x05) {
+      } else if ((gravity & 0x07) === 0x05) {
         x = parentRight - width - (lp.rightMargin || 0);
       }
       if ((gravity & 0x10) === 0x10) {

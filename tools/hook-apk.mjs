@@ -31,6 +31,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
 const { default: Canvas } = await import('canvas');
+globalThis.__APKJS_IMAGE_LOADER = (bytes) => Canvas.loadImage(Buffer.from(bytes));
 const { loadApkFiles, EmulatorEngine } = await import('../src/framework/engine.js');
 const { XposedRuntime } = await import('../src/runtime/xposed.js');
 globalThis.__APKJS_MEASURE_CANVAS = Canvas.createCanvas(8, 8);

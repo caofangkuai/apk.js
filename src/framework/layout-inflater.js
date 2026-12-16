@@ -5,6 +5,7 @@ import {
   VISIBILITY,
   View,
   ViewGroup,
+  applyBackgroundPadding,
 } from './view.js';
 import {
   Button,
@@ -901,19 +902,36 @@ export class LayoutInflater {
       const value = resolveDimensionAttr(paddingAttr, resources, density);
       view.setPadding(value, value, value, value);
     }
+    // 记录显式 padding：背景 drawable 的 padding 不覆盖这些方向（AOSP 语义）。
+    const explicitPadding = view.$explicitPadding || (view.$explicitPadding = {});
     const paddingLeft = get(ATTR_IDS.paddingLeft);
-    if (paddingLeft) view.paddingLeft = resolveDimensionAttr(paddingLeft, resources, density);
+    if (paddingLeft) {
+      view.paddingLeft = resolveDimensionAttr(paddingLeft, resources, density);
+      explicitPadding.left = true;
+    }
     const paddingTop = get(ATTR_IDS.paddingTop);
-    if (paddingTop) view.paddingTop = resolveDimensionAttr(paddingTop, resources, density);
+    if (paddingTop) {
+      view.paddingTop = resolveDimensionAttr(paddingTop, resources, density);
+      explicitPadding.top = true;
+    }
     const paddingRight = get(ATTR_IDS.paddingRight);
-    if (paddingRight) view.paddingRight = resolveDimensionAttr(paddingRight, resources, density);
+    if (paddingRight) {
+      view.paddingRight = resolveDimensionAttr(paddingRight, resources, density);
+      explicitPadding.right = true;
+    }
     const paddingBottom = get(ATTR_IDS.paddingBottom);
-    if (paddingBottom) view.paddingBottom = resolveDimensionAttr(paddingBottom, resources, density);
+    if (paddingBottom) {
+      view.paddingBottom = resolveDimensionAttr(paddingBottom, resources, density);
+      explicitPadding.bottom = true;
+    }
 
     const backgroundAttr = get(ATTR_IDS.background);
     if (backgroundAttr) {
       const background = resolveBackgroundDrawable(backgroundAttr, resources, (value) => resolveAttrValue(value, resources));
-      if (background) view.background = background;
+      if (background) {
+        view.background = background;
+        applyBackgroundPadding(view, background);
+      }
     }
 
     const backgroundTint = get(ATTR_IDS.backgroundTint);

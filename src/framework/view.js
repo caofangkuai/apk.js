@@ -204,6 +204,22 @@ export const GRAVITY = {
 export const HORIZONTAL = 0;
 export const VERTICAL = 1;
 
+/**
+ * AOSP 语义：背景 drawable 的 padding 只在对应方向没有显式 padding 时生效。
+ * 9-patch / shape 背景都带 padding，卡片类背景靠它留出边框内边距。
+ */
+export function applyBackgroundPadding(view, background) {
+  const padding = drawablePadding(background, view.vm || view.$vm || null);
+  if (!padding) return false;
+  const explicit = view.$explicitPadding || {};
+  let changed = false;
+  if (!explicit.left && !view.paddingLeft && padding.left) { view.paddingLeft = padding.left; changed = true; }
+  if (!explicit.top && !view.paddingTop && padding.top) { view.paddingTop = padding.top; changed = true; }
+  if (!explicit.right && !view.paddingRight && padding.right) { view.paddingRight = padding.right; changed = true; }
+  if (!explicit.bottom && !view.paddingBottom && padding.bottom) { view.paddingBottom = padding.bottom; changed = true; }
+  return changed;
+}
+
 export class View {
   getDensity() {
     if (this.$density) return this.$density;
@@ -236,6 +252,7 @@ export class View {
     this.paddingTop = 0;
     this.paddingRight = 0;
     this.paddingBottom = 0;
+    this.$explicitPadding = null;
     this.layoutParams = null;
     this.left = 0;
     this.top = 0;
@@ -356,6 +373,7 @@ export class View {
 
   setBackground(background) {
     this.background = background;
+    if (applyBackgroundPadding(this, background)) this.requestLayout();
     this.refreshDrawableState();
     this.invalidate();
     return this;
@@ -561,6 +579,7 @@ export class View {
     this.paddingTop = top;
     this.paddingRight = right;
     this.paddingBottom = bottom;
+    this.$explicitPadding = { left: true, top: true, right: true, bottom: true };
     this.requestLayout();
     return this;
   }
@@ -2166,8 +2185,8 @@ export class View {
     else height = Math.min(height, containerHeight);
     let left = container.left;
     let top = container.top;
-    if ((gravity & 0x01) === 0x01) left = container.left + Math.floor((containerWidth - width) / 2);
-    else if ((gravity & 0x05) === 0x05) left = container.right - width;
+    if ((gravity & 0x07) === 0x01) left = container.left + Math.floor((containerWidth - width) / 2);
+    else if ((gravity & 0x07) === 0x05) left = container.right - width;
     if ((gravity & 0x10) === 0x10) top = container.top + Math.floor((containerHeight - height) / 2);
     else if ((gravity & 0x50) === 0x50) top = container.bottom - height;
     return { left, top, right: left + width, bottom: top + height };
@@ -2217,12 +2236,12 @@ export class View {
   }
 
   compoundPadding() {
-    const background = this.getBackgroundPadding();
+    // 背景 padding 在 setBackground/XML inflate 时已并入字段，这里不再重复叠加。
     return {
-      left: this.paddingLeft + (background.left || 0),
-      top: this.paddingTop + (background.top || 0),
-      right: this.paddingRight + (background.right || 0),
-      bottom: this.paddingBottom + (background.bottom || 0),
+      left: this.paddingLeft,
+      top: this.paddingTop,
+      right: this.paddingRight,
+      bottom: this.paddingBottom,
     };
   }
 

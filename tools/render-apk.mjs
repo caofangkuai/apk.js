@@ -12,6 +12,8 @@ const JSZip = require('jszip');
 const { default: Canvas } = await import('canvas');
 const { loadApkFiles, EmulatorEngine } = await import('../src/framework/engine.js');
 globalThis.__APKJS_MEASURE_CANVAS = Canvas.createCanvas(8, 8);
+// Node 下用 node-canvas 解码资源图片（9-patch 背景、图标等）
+globalThis.__APKJS_IMAGE_LOADER = (bytes) => Canvas.loadImage(Buffer.from(bytes));
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const apkPath = process.argv[2];

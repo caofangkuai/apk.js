@@ -17,7 +17,8 @@ import { loadApkFiles, EmulatorEngine } from '../src/framework/engine.js';
 
 const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
-const { createCanvas } = require('canvas');
+const { createCanvas, loadImage } = require('canvas');
+globalThis.__APKJS_IMAGE_LOADER = (bytes) => loadImage(Buffer.from(bytes));
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const apkPath = process.argv[2];

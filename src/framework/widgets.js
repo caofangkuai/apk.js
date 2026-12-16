@@ -3,6 +3,7 @@ import {
   MeasureSpec,
   VISIBILITY,
   View,
+  applyBackgroundPadding,
   colorToCss,
   getChildMeasureSpec,
   resolveSize,
@@ -582,6 +583,7 @@ export class Button extends TextView {
     this.minHeight = Math.round(48 * this.getDensity());
     this.minWidth = Math.round(88 * this.getDensity());
     this.background = defaultButtonBackground(this);
+    applyBackgroundPadding(this, this.background);
     this.pressedScale = 1;
     this.backgroundTint = null;
     this.layoutDirty = true;

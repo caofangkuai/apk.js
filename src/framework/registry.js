@@ -1720,27 +1720,35 @@ function popupLayout(peer) {
   const maxHeight = screen?.height || 640;
   const left = Math.max(0, Math.min(peer.$left | 0, maxWidth - 1));
   const top = Math.max(0, Math.min(peer.$top | 0, maxHeight - 1));
-  const availableWidth = Math.max(0, maxWidth - left - 4);
+  // 先按整屏宽度量出自然宽度，再向左平移避免被屏幕右边缘截断，
+  // 否则贴右侧锚点的菜单会被压窄导致条目文字换行。
+  const availableWidth = Math.max(0, maxWidth - 8);
   const availableHeight = Math.max(0, maxHeight - top - 4);
   let width = peer.width > 0 ? peer.width | 0 : 0;
   let height = peer.height > 0 ? peer.height | 0 : 0;
-  const widthSpec = width > 0
-    ? MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
+  // 弹出内容的根布局宽度（例如菜单的 100dp）在直接 measure 时不会被父容器解析，
+  // 这里显式按 layoutParams 固定宽度，避免菜单被拉成整屏宽。
+  const declaredWidth = width > 0 ? width : (view.layoutParams?.width > 0 ? view.layoutParams.width | 0 : 0);
+  const measuredWidth = declaredWidth > 0 ? Math.min(declaredWidth, availableWidth) : 0;
+  const widthSpec = measuredWidth > 0
+    ? MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY)
     : MeasureSpec.makeMeasureSpec(availableWidth, MeasureSpec.AT_MOST);
   const heightSpec = height > 0
     ? MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
     : MeasureSpec.makeMeasureSpec(availableHeight, MeasureSpec.AT_MOST);
   try {
     view.measure(widthSpec, heightSpec);
-    if (!width) width = Math.min(view.getMeasuredWidth(), availableWidth);
+    if (!width) width = measuredWidth || Math.min(view.getMeasuredWidth(), availableWidth);
     if (!height) height = Math.min(view.getMeasuredHeight(), availableHeight);
+    const resolvedLeft = Math.max(0, Math.min(left, maxWidth - width - 4));
+    peer.$left = resolvedLeft;
     view.layout(0, 0, width, height);
+    peer.$width = width;
+    peer.$height = height;
+    return { view, left: resolvedLeft, top, width, height };
   } catch {
     return null;
   }
-  peer.$width = width;
-  peer.$height = height;
-  return { view, left, top, width, height };
 }
 
 function dismissPopup(peer) {
@@ -41179,6 +41187,7 @@ function viewExtraMethods() {
       view.paddingTop = top | 0;
       view.paddingRight = right | 0;
       view.paddingBottom = bottom | 0;
+      view.$explicitPadding = { left: true, top: true, right: true, bottom: true };
       view.$resolvedPaddingLeft = left | 0;
       view.$resolvedPaddingRight = right | 0;
     },
