@@ -55,7 +55,7 @@ npm run serve
 
 浏览器打开 <http://localhost:8080>，点击「选择 APK」或把 APK 拖进页面。
 
-打包产物 `dist/apk.min.js` 和 `dist/android-framework.min.js` 已经提交在仓库里。把 `playground.html`、`dist/`、`vendor/`、`samples/` 放进任意静态服务器就能用，不必先打包。
+`dist/` 不纳入版本库：CI 会在每次推送到 `main` 时运行 `npm run build`，并把产物连同 `playground.html`、`vendor/`、`samples/` 部署到 `gh-pages` 分支。本地运行 `npm run build` 也能生成同样的产物。
 
 ## 产物说明
 
@@ -85,7 +85,7 @@ npm run serve
       width: 360,
       height: 640,
       dpr: window.devicePixelRatio || 1,
-      style: 'material',
+      style: 'default',
       maxApkSize: Infinity,
     },
     onLog: (entry) => console.log(`[${entry.level}] ${entry.tag}: ${entry.message}`),
@@ -195,17 +195,17 @@ await sim.loadFromFile(file);
 
 ```
 .
-├── apk.js                    # 核心引擎入口（webpack 基础 chunk）
-├── android-framework.js      # 模拟器入口：宿主类 + ApkSimulator
 ├── playground.html           # Playground / 演示页面
 ├── webpack.config.js         # 打包配置
-├── dist/                     # 打包产物（已提交）
+├── dist/                     # 打包产物（`npm run build` 生成，不入库，由 CI 部署）
 │   ├── apk.min.js
 │   └── android-framework.min.js
 ├── samples/
 │   ├── hello-dex.apk         # 可运行示例 APK
 │   └── apk-src/              # 示例 APK 源码
 ├── src/
+│   ├── entries/apk.js        # 核心引擎打包入口（webpack 基础 chunk）
+│   ├── entries/android-framework.js  # 模拟器打包入口：宿主类 + ApkSimulator
 │   ├── core/apk-file.js      # APK 文件装载（不依赖框架）
 │   ├── core/binary.js        # 二进制读取工具
 │   ├── dex/                  # DEX 解析与指令定义

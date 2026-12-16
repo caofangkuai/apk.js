@@ -13,7 +13,7 @@
       width: 360,
       height: 640,
       dpr: window.devicePixelRatio || 1,
-      style: 'material',
+      style: 'default',
       maxApkSize: Infinity,
     },
     onLog: (entry) => console.log(`[${entry.level}] ${entry.tag}: ${entry.message}`),
