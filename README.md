@@ -19,14 +19,14 @@ Run Android APKs in the browser with plain JavaScript. apk.js parses `classes.de
 These screenshots are rendered from real APKs through the framework with `tools/capture-screenshots.mjs` (node-canvas, 720×1520, scaled to 360×760). Each page is also checked for uncaught exceptions and unbound framework methods. The page steps live in `screenshots/apps.json`; running the script regenerates both the PNGs and the table below.
 
 <!-- tested-apps:start -->
-| App | Screenshots |
-| --- | --- |
-| **hello-dex**<br>`samples/hello-dex.apk` | <img src="screenshots/apps/hello-dex/main.png" width="160" alt="hello-dex Main screen"><br>Main screen <img src="screenshots/apps/hello-dex/input-echo.png" width="160" alt="hello-dex Input echo"><br>Input echo <img src="screenshots/apps/hello-dex/second-activity.png" width="160" alt="hello-dex Second Activity"><br>Second Activity |
-| **Device Info HW** 5.4.1<br>`apks/devinfo.apk` | <img src="screenshots/apps/device-info-hw/general.png" width="160" alt="Device Info HW General"><br>General <img src="screenshots/apps/device-info-hw/chipset.png" width="160" alt="Device Info HW CPU / GPU"><br>CPU / GPU <img src="screenshots/apps/device-info-hw/battery.png" width="160" alt="Device Info HW Battery"><br>Battery |
-| **Fossify Notes** 1.7.0<br>`apks/fossify-notes.apk` | <img src="screenshots/apps/fossify-notes/new-note.png" width="160" alt="Fossify Notes New note dialog"><br>New note dialog |
-| **Fossify Calculator** 1.4.0<br>`apks/fossify-calculator.apk` | <img src="screenshots/apps/fossify-calculator/unit-converter.png" width="160" alt="Fossify Calculator Unit converter"><br>Unit converter <img src="screenshots/apps/fossify-calculator/temperature.png" width="160" alt="Fossify Calculator Temperature conversion"><br>Temperature conversion |
-| **Fossify Clock** 1.6.0<br>`apks/fossify-clock.apk` | <img src="screenshots/apps/fossify-clock/clock.png" width="160" alt="Fossify Clock Clock tab"><br>Clock tab |
-| **360 跑分王**<br>`apks/ranfen.apk` | <img src="screenshots/apps/360-benchmark/home.png" width="160" alt="360 跑分王 Home"><br>Home |
+| App | Screenshot 1 | Screenshot 2 | Screenshot 3 |
+| --- | --- | --- | --- |
+| **hello-dex**<br>`samples/hello-dex.apk` | <img src="screenshots/apps/hello-dex/main.png" width="160" alt="hello-dex Main screen"><br>Main screen | <img src="screenshots/apps/hello-dex/input-echo.png" width="160" alt="hello-dex Input echo"><br>Input echo | <img src="screenshots/apps/hello-dex/second-activity.png" width="160" alt="hello-dex Second Activity"><br>Second Activity |
+| **Device Info HW** 5.4.1<br>`apks/devinfo.apk` | <img src="screenshots/apps/device-info-hw/general.png" width="160" alt="Device Info HW General"><br>General | <img src="screenshots/apps/device-info-hw/chipset.png" width="160" alt="Device Info HW CPU / GPU"><br>CPU / GPU | <img src="screenshots/apps/device-info-hw/battery.png" width="160" alt="Device Info HW Battery"><br>Battery |
+| **Fossify Notes** 1.7.0<br>`apks/fossify-notes.apk` | <img src="screenshots/apps/fossify-notes/new-note.png" width="160" alt="Fossify Notes New note dialog"><br>New note dialog |  |  |
+| **Fossify Calculator** 1.4.0<br>`apks/fossify-calculator.apk` | <img src="screenshots/apps/fossify-calculator/unit-converter.png" width="160" alt="Fossify Calculator Unit converter"><br>Unit converter | <img src="screenshots/apps/fossify-calculator/temperature.png" width="160" alt="Fossify Calculator Temperature conversion"><br>Temperature conversion |  |
+| **Fossify Clock** 1.6.0<br>`apks/fossify-clock.apk` | <img src="screenshots/apps/fossify-clock/clock.png" width="160" alt="Fossify Clock Clock tab"><br>Clock tab |  |  |
+| **360 跑分王**<br>`apks/ranfen.apk` | <img src="screenshots/apps/360-benchmark/home.png" width="160" alt="360 跑分王 Home"><br>Home |  |  |
 <!-- tested-apps:end -->
 
 ## Features

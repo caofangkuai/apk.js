@@ -69,7 +69,7 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 - **测试用 APK 已入库**：`apks/devinfo.apk`（Device Info HW 5.4.1）、`apks/ranfen.apk`（360 跑分王）、`apks/fossify-notes.apk`（1.7.0）、`apks/fossify-calculator.apk`（1.4.0）、`apks/fossify-clock.apk`（1.6.0）；另有 `samples/hello-dex.apk`。优先用 `apks/`，不要依赖 `/tmp`。
 - **入口迁移**：根目录 `apk.js` / `android-framework.js` 已移到 `src/entries/`，`webpack.config.js`、`tests/api.mjs`、`tests/hooks.mjs` 已同步；云端根目录不再有这两个文件。
 - **playground.html**：已改为极简纯色风格（无渐变/极光/网格/毛玻璃），桌面两栏、手机单栏，画布在手机上限制为 `60vh` 高度，无重叠。保留全部元素 id 与交互，`npm run check:playground` 通过。
-- **Tested apps 截图**：README 顶部两张旧图已删；表格位于 `<!-- tested-apps:start -->` / `<!-- tested-apps:end -->` 之间，由 `tools/capture-screenshots.mjs` 按 `screenshots/apps.json` 抓取并自动回写中英文 README。新增页面/应用改 `apps.json`（支持 `click`、`input`、`wait` 步骤）后重跑脚本。
+- **Tested apps 截图**：README 顶部两张旧图已删；表格位于 `<!-- tested-apps:start -->` / `<!-- tested-apps:end -->` 之间，由 `tools/capture-screenshots.mjs` 按 `screenshots/apps.json` 抓取并自动回写中英文 README。表格按「应用 × 截图列」横向排列，每列一张 360×760 截图（width=160），不再纵向堆叠。新增页面/应用改 `apps.json`（支持 `click`、`input`、`wait` 步骤）后重跑脚本。
 - **Thread.sleep 工作线程修复**：`Thread.start()` 的工作线程在 `performThreadSleep` 中使用 `workerSleepBudget`（常量 `WORKER_SLEEP_BURST = 16`）：一轮任务内前 16 次连续 sleep 直接虚拟推进时钟返回，超过预算才抛 `$apkjsThreadYield` 退栈重排队。这样顺序依赖多次 sleep 的线程（如 Fossify Notes）不会卡死在第一次 sleep 被反复重跑，死循环 sleep 的动画线程仍会让出事件循环。回归在 `tests/jdk-core.mjs` 末尾。
 - **多架构原生运行器**：`src/native/` 支持 ELF32/64 加载与 `armeabi-v7a` / `arm64-v8a` / `x86` / `x86_64` 指令解释、JNI、`RegisterNatives`、`JNI_OnLoad`。360 跑分王 8/8 终态、总分 121045（8 项之和）。ARM32 softfp 的 `double` 返回值占 `r1:r0`、ARM 模式 `movw/movt` 已修复并有夹具回归。
 - **GLES 现状**：Node 沙箱下 `installGlesSymbols()` 是**计费桩**（`glViewport`/`glClear`/`glDrawArrays`/`glDrawElements` 只累加虚拟时间，`beginGpuFrame()` 模拟 60fps），**没有光栅化、没有画面**；浏览器端 `opengl.js` 才是真实 WebGL。
@@ -81,14 +81,15 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 ## 下一步（按优先级）
 
 1. **node-canvas 运行 2D/3D 渲染**（明确下一步）：当前 Node 下 GLES 是计费桩，原生 APK 的 2D/3D 只算分不出图。用 node-canvas 实现最小软件光栅器（或接 `gl` 包/headless-gl），补齐 `installGlesSymbols()`：清屏、视口、`glDrawArrays`/`glDrawElements`、矩阵栈、颜色/深度缓冲、简单纹理与 `present()` 输出到画布，并在 360 跑分王 / 带 GL 的 APK 上出图对拍；浏览器端继续走真实 WebGL。
-2. **ARM32 系统化回归**：`tests/native-arm32.mjs`，用 `qemu-arm-static` 给真实机器码夹具取真值，覆盖更多 Thumb/ARM 指令与 ABI 边界。
-3. **AArch64 SIMD 补全**：SABA/SABD/SADALP、CMEQ/CMGT/CMHI、TBL/TBX、SDOT/UDOT、LD1/ST1 等；真实 APK 用到会抛「未实现的 AArch64 指令」。同时补 x86 的 SSE/AVX（`movups/movaps/xorps/paddd` 等）。
-4. **原生解释器性能**：360 跑分王 CPU 整数单项约 190s，8 项合计 20 分钟以上；优化取指/访存热路径或做轻量热点 JIT/缓存。
-5. **x87 精度**：当前用 JS double 模拟 80 位扩展精度，累加型基准有舍入差异。
-6. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`；Markor 日志里 `android.database.DataSetObservable.notifyChanged()`、`ThreadPoolExecutor.<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V` 仍未绑定。
-7. **模拟器门面接入原生 APK**：如要让浏览器端也能运行含 `lib/` 的 APK，需要放开 `loadFromZip` 的原生库限制，并把 `NativeRuntime` 的加载路径接到浏览器可用的 `.so` 来源；需同时评估包体与性能。
-8. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步。
-9. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。
+2. **360 跑分王 UI 样式修复**：`screenshots/apps/360-benchmark/home.png` 可见标题「360跑分王」字形挤压重叠、状态文字尺寸/行高异常、浅灰背景与按钮/底部栏样式不对；对照真机界面补齐通用字体度量、TextView 行高/对齐、背景与主题样式处理，不加应用特判，修完重新抓图核对。
+3. **ARM32 系统化回归**：`tests/native-arm32.mjs`，用 `qemu-arm-static` 给真实机器码夹具取真值，覆盖更多 Thumb/ARM 指令与 ABI 边界。
+4. **AArch64 SIMD 补全**：SABA/SABD/SADALP、CMEQ/CMGT/CMHI、TBL/TBX、SDOT/UDOT、LD1/ST1 等；真实 APK 用到会抛「未实现的 AArch64 指令」。同时补 x86 的 SSE/AVX（`movups/movaps/xorps/paddd` 等）。
+5. **原生解释器性能**：360 跑分王 CPU 整数单项约 190s，8 项合计 20 分钟以上；优化取指/访存热路径或做轻量热点 JIT/缓存。
+6. **x87 精度**：当前用 JS double 模拟 80 位扩展精度，累加型基准有舍入差异。
+7. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`；Markor 日志里 `android.database.DataSetObservable.notifyChanged()`、`ThreadPoolExecutor.<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V` 仍未绑定。
+8. **模拟器门面接入原生 APK**：如要让浏览器端也能运行含 `lib/` 的 APK，需要放开 `loadFromZip` 的原生库限制，并把 `NativeRuntime` 的加载路径接到浏览器可用的 `.so` 来源；需同时评估包体与性能。
+9. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步。
+10. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。
 
 ## 已知限制与排错
 

@@ -19,14 +19,14 @@
 下表中的效果图由 `tools/capture-screenshots.mjs` 用真实 APK 渲染（node-canvas，720×1520，缩放到 360×760）。每个页面同时检查未捕获异常与未绑定的 Framework 方法。各应用的页面步骤定义在 `screenshots/apps.json`，运行脚本会自动重新生成图片与下面的表格。
 
 <!-- tested-apps:start -->
-| 软件 | 效果图 |
-| --- | --- |
-| **hello-dex**<br>`samples/hello-dex.apk` | <img src="screenshots/apps/hello-dex/main.png" width="160" alt="hello-dex 主界面"><br>主界面 <img src="screenshots/apps/hello-dex/input-echo.png" width="160" alt="hello-dex 输入回显"><br>输入回显 <img src="screenshots/apps/hello-dex/second-activity.png" width="160" alt="hello-dex 第二个 Activity"><br>第二个 Activity |
-| **Device Info HW** 5.4.1<br>`apks/devinfo.apk` | <img src="screenshots/apps/device-info-hw/general.png" width="160" alt="Device Info HW 常规"><br>常规 <img src="screenshots/apps/device-info-hw/chipset.png" width="160" alt="Device Info HW 芯片"><br>芯片 <img src="screenshots/apps/device-info-hw/battery.png" width="160" alt="Device Info HW 电池"><br>电池 |
-| **Fossify Notes** 1.7.0<br>`apks/fossify-notes.apk` | <img src="screenshots/apps/fossify-notes/new-note.png" width="160" alt="Fossify Notes 新建笔记"><br>新建笔记 |
-| **Fossify Calculator** 1.4.0<br>`apks/fossify-calculator.apk` | <img src="screenshots/apps/fossify-calculator/unit-converter.png" width="160" alt="Fossify Calculator 单位换算"><br>单位换算 <img src="screenshots/apps/fossify-calculator/temperature.png" width="160" alt="Fossify Calculator 温度换算"><br>温度换算 |
-| **Fossify Clock** 1.6.0<br>`apks/fossify-clock.apk` | <img src="screenshots/apps/fossify-clock/clock.png" width="160" alt="Fossify Clock 时钟页"><br>时钟页 |
-| **360 跑分王**<br>`apks/ranfen.apk` | <img src="screenshots/apps/360-benchmark/home.png" width="160" alt="360 跑分王 首页"><br>首页 |
+| 应用 | 截图 1 | 截图 2 | 截图 3 |
+| --- | --- | --- | --- |
+| **hello-dex**<br>`samples/hello-dex.apk` | <img src="screenshots/apps/hello-dex/main.png" width="160" alt="hello-dex 主界面"><br>主界面 | <img src="screenshots/apps/hello-dex/input-echo.png" width="160" alt="hello-dex 输入回显"><br>输入回显 | <img src="screenshots/apps/hello-dex/second-activity.png" width="160" alt="hello-dex 第二个 Activity"><br>第二个 Activity |
+| **Device Info HW** 5.4.1<br>`apks/devinfo.apk` | <img src="screenshots/apps/device-info-hw/general.png" width="160" alt="Device Info HW 常规"><br>常规 | <img src="screenshots/apps/device-info-hw/chipset.png" width="160" alt="Device Info HW 芯片"><br>芯片 | <img src="screenshots/apps/device-info-hw/battery.png" width="160" alt="Device Info HW 电池"><br>电池 |
+| **Fossify Notes** 1.7.0<br>`apks/fossify-notes.apk` | <img src="screenshots/apps/fossify-notes/new-note.png" width="160" alt="Fossify Notes 新建笔记"><br>新建笔记 |  |  |
+| **Fossify Calculator** 1.4.0<br>`apks/fossify-calculator.apk` | <img src="screenshots/apps/fossify-calculator/unit-converter.png" width="160" alt="Fossify Calculator 单位换算"><br>单位换算 | <img src="screenshots/apps/fossify-calculator/temperature.png" width="160" alt="Fossify Calculator 温度换算"><br>温度换算 |  |
+| **Fossify Clock** 1.6.0<br>`apks/fossify-clock.apk` | <img src="screenshots/apps/fossify-clock/clock.png" width="160" alt="Fossify Clock 时钟页"><br>时钟页 |  |  |
+| **360 跑分王**<br>`apks/ranfen.apk` | <img src="screenshots/apps/360-benchmark/home.png" width="160" alt="360 跑分王 首页"><br>首页 |  |  |
 <!-- tested-apps:end -->
 
 ## 特性

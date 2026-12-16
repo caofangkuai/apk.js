@@ -203,17 +203,23 @@ async function captureApp(app) {
 }
 
 function renderTable(lang) {
-  const header = lang === 'zh' ? '| 软件 | 效果图 |\n| --- | --- |' : '| App | Screenshots |\n| --- | --- |';
+  const columns = Math.max(1, ...manifest.apps.map((app) => app.pages.length));
+  const shotHeader = lang === 'zh' ? '截图' : 'Screenshot';
+  const firstHeader = lang === 'zh' ? '应用' : 'App';
+  const head = [firstHeader, ...Array.from({ length: columns }, (_, i) => `${shotHeader} ${i + 1}`)];
+  const header = `| ${head.join(' | ')} |\n| ${head.map(() => '---').join(' | ')} |`;
   const rows = manifest.apps.map((app) => {
     const version = app.version ? ` ${app.version}` : '';
-    const first = `**${app.name}**${version}<br>${app.apkLabel}`;
-    const cells = app.pages.map((page) => {
+    const cells = [ `**${app.name}**${version}<br>${app.apkLabel}` ];
+    for (let i = 0; i < columns; i++) {
+      const page = app.pages[i];
+      if (!page) { cells.push(''); continue; }
       const label = page.label[lang] || page.label.en;
       const src = `screenshots/apps/${app.id}/${page.slug}.png`;
       const alt = `${app.name} ${label}`;
-      return `<img src="${src}" width="160" alt="${alt}"><br>${label}`;
-    });
-    return `| ${first} | ${cells.join(' ')} |`;
+      cells.push(`<img src="${src}" width="160" alt="${alt}"><br>${label}`);
+    }
+    return `| ${cells.join(' | ')} |`;
   });
   return [header, ...rows].join('\n');
 }
