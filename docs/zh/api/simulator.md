@@ -11,11 +11,14 @@
 | `device.width` | number | `360` | 逻辑宽度（像素） |
 | `device.height` | number | `640` | 逻辑高度（像素） |
 | `device.dpr` | number | `window.devicePixelRatio`，上限 2 | 设备像素比 |
-| `device.style` | string | `'material'` | 主题风格 |
+| `device.style` | string | `'default'` | 主题风格 |
+| `device.nightMode` | boolean \| null | `null` | 强制夜间 / 日间模式；`null` 跟随系统主题 |
 | `device.maxApkSize` | number | `Infinity` | APK 大小上限（字节），默认不限制 |
 | `onLog` | `(entry) => void` | `null` | 日志回调，收到 `{ level, tag, message }` |
 | `onFinished` | `() => void` | `null` | Activity 结束时触发 |
 | `onError` | `(error) => void` | `null` | 加载或启动失败时触发 |
+| `hooks` | HookBus | `null` | 可复用的外部事件总线，省略时新建 |
+| `xposed` | XposedRuntime | `null` | 可复用的 Xposed 运行时 |
 
 ## 示例
 
@@ -36,7 +39,8 @@ const DEFAULT_DEVICE = {
   width: 360,
   height: 640,
   dpr: undefined,
-  style: 'material',
+  style: 'default',
+  nightMode: null,
   maxApkSize: Infinity,
 };
 ```
@@ -72,3 +76,5 @@ await sim.loadFromFile(file);
 ```
 
 完整 API（注册入口、`MethodHookParam`、字段读写、从 hook 里抛异常以及已知限制）见[拦截方法](./hooks.md)。
+
+`ApkSimulator` 完整方法列表见[方法](./methods.md)；引擎层 `.so` / JNI 运行器见[原生运行器](./native.md)。

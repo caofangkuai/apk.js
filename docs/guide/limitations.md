@@ -2,7 +2,7 @@
 
 ## Native libraries
 
-APKs with native code under `lib/` cannot run. The interpreter executes Dalvik bytecode; it has no way to load `.so` files.
+The browser simulator (`createSimulator`) rejects APKs with files under `lib/`. The underlying Node engine has a multi-architecture `.so` interpreter (`armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`) with JNI support for CLI tools and tests; coverage of native instructions is still limited. OpenGL ES calls from native code fall back to accounting stubs in Node, so benchmarks produce scores without rendering pixels. See [Native runtime](../api/native.md).
 
 ## Size
 

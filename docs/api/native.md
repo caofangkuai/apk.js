@@ -1,0 +1,83 @@
+# Native runtime
+
+`src/native/` contains a multi-architecture ELF / `.so` interpreter that runs native code
+called through JNI from the Dalvik side. It is used by the Node engine and CLI tools; the
+browser simulator facade (`createSimulator`) still rejects APKs that contain `lib/` files.
+
+## Supported targets
+
+| ABI / ELF machine | Interpreter | Notes |
+| --- | --- | --- |
+| `armeabi-v7a` (ARM, EABI5) | `src/native/arm.js` | ARM + Thumb/Thumb-2; softfp ABI (`double` / `long long` returns in `r1:r0`). |
+| `arm64-v8a` (AArch64) | `src/native/arm64.js` | Scalar integer / FP and a subset of Advanced SIMD. |
+| `x86` (i386) | `src/native/x86.js` | cdecl, x87 FPU stack, 64-bit return in `EDX:EAX`. |
+| `x86_64` | `src/native/x86.js` | SysV calling convention. |
+
+## How it fits together
+
+| File | Role |
+| --- | --- |
+| `src/native/elf.js` | ELF32/ELF64 headers, program headers, dynamic section, `.dynsym` / `.dynstr`, REL/RELA relocations and `.init_array`. |
+| `src/native/memory.js` | Flat address space, typed reads/writes and stack frames per ABI. |
+| `src/native/arm.js` / `arm64.js` / `x86.js` | Instruction interpreters registered per `e_machine`. |
+| `src/native/jni.js` | JNI environment, `RegisterNatives`, native method resolution, type conversions. |
+| `src/native/libc.js` | Minimal libc / `android_log` / POSIX shims used by common `.so` files. |
+| `src/native/process.js` | Cooperative thread scheduling, timers and timeouts for native code. |
+| `src/native/runtime.js` | `NativeRuntime` facade: library search & loading, `callFunction` / `callNative`, JNI glue and `installGlesSymbols()`. |
+
+## Loading and calling
+
+`JavaVM.getNativeRuntime()` returns a lazily created `NativeRuntime` (`ensureNativeRuntime(vm)`).
+`System.loadLibrary` / `System.load` / `Runtime.loadLibrary` are routed to it, so a normal APK
+call loads the matching `.so` from the APK's `lib/<abi>/` directory. Libraries are resolved by
+name; missing ones raise `UnsatisfiedLinkError`.
+
+```js
+import { loadApkFiles, EmulatorEngine } from './src/framework/engine.js';
+
+const engine = new EmulatorEngine({ width: 720, height: 1520, density: 2 });
+engine.attachCanvas(canvas);
+await engine.start(await loadApkFiles(zip));
+const runtime = engine.vm.getNativeRuntime(); // NativeRuntime
+```
+
+Native `JNI_OnLoad` is invoked automatically when a library is loaded, and `RegisterNatives`
+binds `native` DEX methods to exported symbols.
+
+## GLES in the Node sandbox
+
+When a native library imports OpenGL ES 1.x symbols (`glDrawArrays`, `glDrawElements`,
+`glClear`, `glViewport`, …), `installGlesSymbols()` provides bookkeeping stubs rather than a
+rasterizer:
+
+- `glViewport` records the framebuffer size, `glClear` adds pixel-based virtual time.
+- `glDrawArrays` / `glDrawElements` add time based on draw-call and vertex counts.
+- `beginGpuFrame()` models 60 fps vertical sync.
+
+Benchmarks such as 360 跑分王 therefore run their 2D/3D loops and produce scores, but no
+pixels are produced in Node. Real WebGL rendering only happens in the browser through
+`document.createElement('canvas')` and the `opengl.js` host layer. Node has no DOM/WebGL, so
+`present()` is a no-op there.
+
+## Native regression tests
+
+`tests/native-arch.mjs` embeds machine-code fixtures produced by real compilers (clang / gcc)
+with expected values captured from qemu-user-static, so the tests need neither toolchain nor
+emulator. Run it with:
+
+```bash
+npm run test:native-arch
+```
+
+ARM32 fixtures cover the softfp return-width rules (`double`, `long long`, `int`) and ARM-mode
+`movw` / `movt`.
+
+## Related tools
+
+- `npm run render -- <apk>` / `node tools/render-apk.mjs <apk>` — render an APK to PNG with the
+  Node engine (the editor-style canvas used by tests).
+- `node tools/apk-smoke.mjs <apk> --out=<name> --settle=3000` — click-through smoke test.
+- `node tools/capture-screenshots.mjs` — regenerate the README "Tested apps" screenshots from
+  `screenshots/apps.json`.
+- `npm run check:duplicates` — guard against duplicate native class registrations in the host
+  framework.

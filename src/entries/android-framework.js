@@ -4,8 +4,8 @@
  * 依赖 dist/apk.min.js（核心引擎：dex 解析器、axml/arsc 解析器、VM、Xposed 拦截层），
  * 浏览器里需要先加载 apk.min.js 再加载本文件。
  */
-import { loadApkFiles, EmulatorEngine } from './src/framework/engine.js';
-import { createHookBus, HookBus } from './src/runtime/hooks.js';
+import { loadApkFiles, EmulatorEngine } from '../framework/engine.js';
+import { createHookBus, HookBus } from '../runtime/hooks.js';
 import {
   XposedRuntime,
   XposedBridge,
@@ -16,7 +16,7 @@ import {
   XposedClassInfo,
   parseProtoDescriptor,
   typeToDescriptor,
-} from './src/runtime/xposed.js';
+} from '../runtime/xposed.js';
 
 const DEFAULT_DEVICE = {
   width: 360,

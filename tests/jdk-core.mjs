@@ -746,4 +746,17 @@ const uidBuilder = vm.instantiate('Ljava/lang/StringBuilder;', []);
 stat('Landroid/os/UserHandle;', 'formatUid(Ljava/lang/StringBuilder;I)V', [uidBuilder, 10050]);
 assert.equal(uidBuilder.$peer.parts.join(''), 'u0a50');
 
+/* 工作线程 sleep 预算：顺序 sleep 不立即退栈，超出预算才让出事件循环 */
+vm.workerYieldable = true;
+vm.workerSleepBudget = 16;
+const clockBefore = vm.clockOffset || 0;
+for (let i = 0; i < 16; i++) stat('Ljava/lang/Thread;', 'sleep(J)V', [200n]);
+assert.equal((vm.clockOffset || 0) - clockBefore, 16 * 200);
+assert.throws(
+  () => stat('Ljava/lang/Thread;', 'sleep(J)V', [200n]),
+  (error) => error.$apkjsThreadYield === true && error.delay === 200,
+);
+vm.workerYieldable = false;
+vm.workerSleepBudget = 0;
+
 console.log('jdk-core OK');

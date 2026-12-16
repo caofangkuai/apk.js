@@ -11,11 +11,14 @@
 | `device.width` | number | `360` | Logical width in pixels |
 | `device.height` | number | `640` | Logical height in pixels |
 | `device.dpr` | number | `window.devicePixelRatio` capped at 2 | Device pixel ratio |
-| `device.style` | string | `'material'` | Theme style |
+| `device.style` | string | `'default'` | Theme style |
+| `device.nightMode` | boolean \| null | `null` | Force night / day mode; `null` follows the device theme |
 | `device.maxApkSize` | number | `Infinity` | APK size limit in bytes; unlimited by default |
 | `onLog` | `(entry) => void` | `null` | Log callback, receives `{ level, tag, message }` |
 | `onFinished` | `() => void` | `null` | Fired when the activity finishes |
 | `onError` | `(error) => void` | `null` | Fired on load or start failure |
+| `hooks` | HookBus | `null` | Optional event bus to reuse; a fresh one is created when omitted |
+| `xposed` | XposedRuntime | `null` | Optional Xposed runtime to reuse |
 
 ## Example
 
@@ -36,7 +39,8 @@ const DEFAULT_DEVICE = {
   width: 360,
   height: 640,
   dpr: undefined,
-  style: 'material',
+  style: 'default',
+  nightMode: null,
   maxApkSize: Infinity,
 };
 ```
@@ -72,3 +76,5 @@ await sim.loadFromFile(file);
 ```
 
 The full API — registration helpers, `MethodHookParam`, field access, throwing from a hook and the limits — is documented in [Hooking methods](./hooks.md).
+
+See also [Methods](./methods.md) for the full `ApkSimulator` surface and [Native runtime](./native.md) for the engine-level `.so` / JNI runner.

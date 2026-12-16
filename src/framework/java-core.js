@@ -2046,6 +2046,7 @@ export const JAVA_CORE_CLASSES = {
             // start() 意味着新线程，任务运行期间应表现为非主线程。
             runAsWorkerThread(vm, () => {
               vm.workerYieldable = true;
+              vm.workerSleepBudget = WORKER_SLEEP_BURST;
               try {
                 if (self.runnable) {
                   vm.runRunnable(self.runnable);
@@ -2057,6 +2058,7 @@ export const JAVA_CORE_CLASSES = {
                 }
               } finally {
                 vm.workerYieldable = false;
+                vm.workerSleepBudget = 0;
               }
             });
           } catch (error) {
@@ -11265,11 +11267,22 @@ THREAD_METHODS.set('setUncaughtExceptionHandler(Ljava/lang/Thread$UncaughtExcept
 });
 
 let THREAD_ID_SEQUENCE = 0;
+// 工作线程一轮任务内允许连续 sleep 的次数：顺序执行的线程（启动前若干次 sleep）
+// 能一次跑完；死循环 sleep 的线程用满预算后让出事件循环。
+const WORKER_SLEEP_BURST = 16;
 
 function performThreadSleep(vm, milliseconds) {
   const duration = Number(milliseconds) || 0;
   if (duration <= 0) return undefined;
   if (vm?.workerYieldable) {
+    // 单线程宿主里无法真正挂起 Java 栈：先在同一轮任务内允许一小段连续 sleep
+    // （顺序执行的线程能跑完整个流程，不被退栈重跑打回第一步），
+    // 超过预算说明是循环等待的线程，此时退栈并延迟重入，把事件循环让出来。
+    if ((vm.workerSleepBudget ?? 0) > 0) {
+      vm.workerSleepBudget -= 1;
+      vm.clockOffset = (vm.clockOffset || 0) + duration;
+      return undefined;
+    }
     const signal = new Error('thread-sleep');
     signal.$apkjsThreadYield = true;
     signal.delay = Math.min(duration, 60000);

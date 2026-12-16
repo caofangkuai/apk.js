@@ -11,13 +11,13 @@
  * 浏览器产物分别是 dist/apk.min.js 与 dist/android-framework.min.js
  * （后者依赖前者，需要先加载核心引擎）。
  */
-export { loadApkFiles } from './src/core/apk-file.js';
-export { DexFile, descriptorToName, nameToDescriptor, descriptorToJavaType } from './src/dex/dexfile.js';
-export { ResourceTable } from './src/res/arsc.js';
-export { parseBinaryXml } from './src/res/axml.js';
-export { JavaVM } from './src/runtime/vm.js';
-export { DexInterpreter } from './src/runtime/interpreter.js';
-export { ClassRegistry, NativeClassDef, RuntimeClass } from './src/runtime/class-registry.js';
+export { loadApkFiles } from '../core/apk-file.js';
+export { DexFile, descriptorToName, nameToDescriptor, descriptorToJavaType } from '../dex/dexfile.js';
+export { ResourceTable } from '../res/arsc.js';
+export { parseBinaryXml } from '../res/axml.js';
+export { JavaVM } from '../runtime/vm.js';
+export { DexInterpreter } from '../runtime/interpreter.js';
+export { ClassRegistry, NativeClassDef, RuntimeClass } from '../runtime/class-registry.js';
 export {
   JavaArray,
   JavaObject,
@@ -25,8 +25,8 @@ export {
   isJavaObject,
   isJavaArray,
   isObjectType,
-} from './src/runtime/values.js';
-export { HookBus, createHookBus } from './src/runtime/hooks.js';
+} from '../runtime/values.js';
+export { HookBus, createHookBus } from '../runtime/hooks.js';
 export {
   XposedRuntime,
   XposedBridge,
@@ -42,4 +42,4 @@ export {
   resolveClassDescriptor,
   listDeclaredMethods,
   fieldDescriptorOf,
-} from './src/runtime/xposed.js';
+} from '../runtime/xposed.js';

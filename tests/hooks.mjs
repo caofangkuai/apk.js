@@ -3,7 +3,7 @@ import { HookBus } from '../src/runtime/hooks.js';
 import { JavaVM } from '../src/runtime/vm.js';
 import { NativeClassDef } from '../src/runtime/class-registry.js';
 import { XposedRuntime, XC_MethodHook, parseProtoDescriptor } from '../src/runtime/xposed.js';
-import { ApkSimulator } from '../android-framework.js';
+import { ApkSimulator } from '../src/entries/android-framework.js';
 
 /* ---------------- HookBus：生命周期事件总线 ---------------- */
 const bus = new HookBus();

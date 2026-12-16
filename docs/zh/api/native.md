@@ -1,0 +1,66 @@
+# 原生运行器
+
+`src/native/` 提供多架构 ELF / `.so` 解释器，用来执行 Dalvik 侧通过 JNI 调用的原生代码。Node 引擎与命令行工具会用到它；浏览器模拟器门面（`createSimulator`）仍会拒绝包含 `lib/` 的 APK。
+
+## 支持的架构
+
+| ABI / ELF machine | 解释器 | 说明 |
+| --- | --- | --- |
+| `armeabi-v7a`（ARM，EABI5） | `src/native/arm.js` | ARM + Thumb/Thumb-2；softfp ABI（`double` / `long long` 返回值占 `r1:r0`） |
+| `arm64-v8a`（AArch64） | `src/native/arm64.js` | 标量整数 / 浮点与部分 Advanced SIMD |
+| `x86`（i386） | `src/native/x86.js` | cdecl、x87 浮点栈、64 位返回在 `EDX:EAX` |
+| `x86_64` | `src/native/x86.js` | SysV 调用约定 |
+
+## 模块分工
+
+| 文件 | 职责 |
+| --- | --- |
+| `src/native/elf.js` | ELF32/ELF64 头、程序头、动态段、`.dynsym` / `.dynstr`、REL/RELA 重定位与 `.init_array` |
+| `src/native/memory.js` | 平坦地址空间、按类型读写与各 ABI 栈帧 |
+| `src/native/arm.js` / `arm64.js` / `x86.js` | 按 `e_machine` 注册的指令解释器 |
+| `src/native/jni.js` | JNI 环境、`RegisterNatives`、native 方法解析与类型转换 |
+| `src/native/libc.js` | 常见 `.so` 需要的最小 libc / `android_log` / POSIX 桩 |
+| `src/native/process.js` | 原生代码的协作式线程调度、定时器与超时 |
+| `src/native/runtime.js` | `NativeRuntime` 门面：库查找与加载、`callFunction` / `callNative`、JNI 胶水与 `installGlesSymbols()` |
+
+## 加载与调用
+
+`JavaVM.getNativeRuntime()` 返回懒创建的 `NativeRuntime`（`ensureNativeRuntime(vm)`）。`System.loadLibrary` / `System.load` / `Runtime.loadLibrary` 都会转给它，因此普通 APK 调用会从 APK 的 `lib/<abi>/` 中找到对应 `.so`。找不到时会抛 `UnsatisfiedLinkError`。
+
+```js
+import { loadApkFiles, EmulatorEngine } from './src/framework/engine.js';
+
+const engine = new EmulatorEngine({ width: 720, height: 1520, density: 2 });
+engine.attachCanvas(canvas);
+await engine.start(await loadApkFiles(zip));
+const runtime = engine.vm.getNativeRuntime(); // NativeRuntime
+```
+
+库加载后会自动调用 `JNI_OnLoad`，`RegisterNatives` 会把 DEX 里的 `native` 方法绑定到导出符号。
+
+## Node 沙箱里的 GLES
+
+原生库导入 OpenGL ES 1.x 符号（`glDrawArrays`、`glDrawElements`、`glClear`、`glViewport` 等）时，`installGlesSymbols()` 提供的是计费桩而不是光栅器：
+
+- `glViewport` 记录帧缓冲尺寸，`glClear` 按像素累加虚拟时间。
+- `glDrawArrays` / `glDrawElements` 按 draw call 与顶点数计费。
+- `beginGpuFrame()` 模拟 60fps 垂直同步。
+
+因此 360 跑分王这类应用的 2D/3D 循环能跑完并产出分数，但 Node 下不会生成画面。真实 WebGL 绘制只在浏览器里通过 `document.createElement('canvas')` 与 `opengl.js` 宿主层发生；Node 没有 DOM/WebGL，`present()` 会直接返回。
+
+## 原生回归测试
+
+`tests/native-arch.mjs` 内嵌真实编译器（clang / gcc）生成的机器码夹具，期望值取自 qemu-user-static，测试本身不依赖编译器或模拟器。运行：
+
+```bash
+npm run test:native-arch
+```
+
+ARM32 夹具覆盖 softfp 的返回值宽度规则（`double`、`long long`、`int`）与 ARM 模式 `movw` / `movt`。
+
+## 相关工具
+
+- `npm run render -- <apk>` / `node tools/render-apk.mjs <apk>` — 用 Node 引擎把 APK 渲染成 PNG。
+- `node tools/apk-smoke.mjs <apk> --out=<name> --settle=3000` — 点击冒烟测试。
+- `node tools/capture-screenshots.mjs` — 依据 `screenshots/apps.json` 重新生成 README「已测试应用」截图。
+- `npm run check:duplicates` — 防止宿主框架重复注册 native 类。

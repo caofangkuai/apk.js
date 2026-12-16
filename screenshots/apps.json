@@ -1,0 +1,137 @@
+{
+  "viewport": {
+    "width": 720,
+    "height": 1520,
+    "density": 2,
+    "outputWidth": 360,
+    "outputHeight": 760
+  },
+  "apps": [
+    {
+      "id": "hello-dex",
+      "name": "hello-dex",
+      "version": "",
+      "apk": "samples/hello-dex.apk",
+      "apkLabel": "`samples/hello-dex.apk`",
+      "settle": 1500,
+      "pages": [
+        {
+          "slug": "main",
+          "label": { "en": "Main screen", "zh": "主界面" }
+        },
+        {
+          "slug": "input-echo",
+          "label": { "en": "Input echo", "zh": "输入回显" },
+          "steps": [
+            { "input": { "id": "echo_input", "text": "hello dex" } },
+            { "click": "回显输入" }
+          ]
+        },
+        {
+          "slug": "second-activity",
+          "label": { "en": "Second Activity", "zh": "第二个 Activity" },
+          "steps": [
+            { "click": "打开第二个页面" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "device-info-hw",
+      "name": "Device Info HW",
+      "version": "5.4.1",
+      "apk": "apks/devinfo.apk",
+      "apkLabel": "`apks/devinfo.apk`",
+      "settle": 3000,
+      "pages": [
+        {
+          "slug": "general",
+          "label": { "en": "General", "zh": "常规" }
+        },
+        {
+          "slug": "chipset",
+          "label": { "en": "CPU / GPU", "zh": "芯片" },
+          "steps": [
+            { "click": "芯片" }
+          ]
+        },
+        {
+          "slug": "battery",
+          "label": { "en": "Battery", "zh": "电池" },
+          "steps": [
+            { "click": "电池" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fossify-notes",
+      "name": "Fossify Notes",
+      "version": "1.7.0",
+      "apk": "apks/fossify-notes.apk",
+      "apkLabel": "`apks/fossify-notes.apk`",
+      "settle": 6000,
+      "pages": [
+        {
+          "slug": "new-note",
+          "label": { "en": "New note dialog", "zh": "新建笔记" },
+          "steps": [
+            { "click": "创建新笔记" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fossify-calculator",
+      "name": "Fossify Calculator",
+      "version": "1.4.0",
+      "apk": "apks/fossify-calculator.apk",
+      "apkLabel": "`apks/fossify-calculator.apk`",
+      "settle": 1500,
+      "pages": [
+        {
+          "slug": "unit-converter",
+          "label": { "en": "Unit converter", "zh": "单位换算" },
+          "steps": [
+            { "click": "单位换算" }
+          ]
+        },
+        {
+          "slug": "temperature",
+          "label": { "en": "Temperature conversion", "zh": "温度换算" },
+          "steps": [
+            { "click": "温度" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fossify-clock",
+      "name": "Fossify Clock",
+      "version": "1.6.0",
+      "apk": "apks/fossify-clock.apk",
+      "apkLabel": "`apks/fossify-clock.apk`",
+      "settle": 2000,
+      "pages": [
+        {
+          "slug": "clock",
+          "label": { "en": "Clock tab", "zh": "时钟页" }
+        }
+      ]
+    },
+    {
+      "id": "360-benchmark",
+      "name": "360 跑分王",
+      "version": "",
+      "apk": "apks/ranfen.apk",
+      "apkLabel": "`apks/ranfen.apk`",
+      "settle": 2500,
+      "pages": [
+        {
+          "slug": "home",
+          "label": { "en": "Home", "zh": "首页" }
+        }
+      ]
+    }
+  ]
+}
