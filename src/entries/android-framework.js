@@ -39,17 +39,15 @@ const DEFAULT_OPTIONS = {
 function resolveElement(target) {
   if (!target) return null;
   if (typeof target === 'string') return document.querySelector(target);
-  if (typeof target === 'object' && typeof target.appendChild === 'function') return target;
+  // 浏览器传 HTMLElement（有 appendChild），Node 工具传 node-canvas 画布（有 getContext），
+  // 两种都算有效的渲染目标。
+  if (typeof target === 'object' && (typeof target.appendChild === 'function' || typeof target.getContext === 'function')) return target;
   return null;
 }
 
 function getJSZip() {
   if (typeof globalThis.JSZip !== 'undefined') return globalThis.JSZip;
   throw new Error('未找到 JSZip，请先加载 jszip.min.js');
-}
-
-async function hasNativeLibs(zip) {
-  return Object.keys(zip.files).some((name) => name.startsWith('lib/') && !zip.files[name].dir);
 }
 
 export class ApkSimulator {
@@ -144,9 +142,6 @@ export class ApkSimulator {
     if (!zip.file('AndroidManifest.xml')) {
       throw new Error('不是有效的 APK：缺少 AndroidManifest.xml');
     }
-    if (await hasNativeLibs(zip)) {
-      throw new Error('APK 含原生库（lib/），无法模拟');
-    }
     const apk = await loadApkFiles(zip, { maxTotalSize: Number.isFinite(this.device.maxApkSize) ? Math.max(this.device.maxApkSize * 4, 256 * 1024 * 1024) : 2 * 1024 * 1024 * 1024, maxEntries: 50000 });
     const result = await this.start(apk);
     this.hooks.emit('load:after', { simulator: this, apk, result });
@@ -171,6 +166,8 @@ export class ApkSimulator {
       nightMode: this.device.nightMode,
       hooks: this.hooks,
       xposed: this.xposed,
+      glContextFactory: this.options.glContextFactory || null,
+      glCanvasFactory: this.options.glCanvasFactory || null,
       onLog: (entry) => this.options.onLog?.(entry),
       onFinished: () => {
         this.activityFinished = true;

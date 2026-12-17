@@ -2,7 +2,7 @@
 
 ## Native libraries
 
-The browser simulator (`createSimulator`) rejects APKs with files under `lib/`. The underlying Node engine has a multi-architecture `.so` interpreter (`armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`) with JNI support for CLI tools and tests; coverage of native instructions is still limited. OpenGL ES 1.x calls from native code are rasterized by a software renderer in Node (`src/native/gles.js`) with color/depth buffers, textures and `presentTo(canvas)`; the browser continues to use WebGL. See [Native runtime](../api/native.md).
+The browser simulator supports APKs with `lib/` libraries: the multi-architecture `.so` interpreter (`armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`) with JNI support runs the library in JavaScript, but coverage of native instructions is still limited and slow compared to a device. OpenGL ES 1.x calls from native code are rasterized by a software renderer in Node (`src/native/gles.js`); in the browser they go through WebGL. See [Native runtime](../api/native.md).
 
 ## Size
 

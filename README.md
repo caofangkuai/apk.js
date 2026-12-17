@@ -10,7 +10,7 @@
 [![visitors](https://visitor-badge.laobi.icu/badge?page_id=caofangkuai.apk.js)](https://github.com/caofangkuai/apk.js)
 [![license](https://img.shields.io/github/license/caofangkuai/apk.js)](https://github.com/caofangkuai/apk.js/blob/main/LICENSE)
 
-Run Android APKs in the browser with plain JavaScript. apk.js parses `classes.dex`, `AndroidManifest.xml` and `resources.arsc` straight from the APK, executes the application logic with a DEX bytecode interpreter, and paints the UI through a Canvas-based subset of the Android Framework. No device, no emulator, no native libraries.
+Run Android APKs in the browser with plain JavaScript. apk.js parses `classes.dex`, `AndroidManifest.xml` and `resources.arsc` straight from the APK, executes the application logic with a DEX bytecode interpreter, runs bundled `.so` libraries in a multi-architecture native interpreter, and paints the UI through a Canvas-based subset of the Android Framework. No device, no emulator, no native host.
 
 > **一切开始，尽在 apk.js** — Everything starts with apk.js.
 
@@ -259,7 +259,8 @@ npm run hook:apk -- samples/hello-dex.apk samples/hooks/rename-title.mjs demo-ho
 
 ## Scope and limits
 
-- **Java/Kotlin APKs only.** APKs containing native libraries under `lib/` cannot run.
+- **Partial framework coverage.** The Canvas framework implements a practical subset of the Android APIs; uncommon classes and methods fall back to defaults.
+- **Native libraries are interpreted.** `.so` files under `lib/` run in a multi-architecture JavaScript interpreter (`armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`). Coverage of native instructions is still growing and the interpreter is much slower than real hardware.
 - APK size is unlimited by default.
 - The framework is a small subset of Android and keeps growing. Unimplemented framework classes or methods surface as log errors.
 - `startActivity` only resolves activities inside the same app. Launching another app throws `ActivityNotFoundException`.

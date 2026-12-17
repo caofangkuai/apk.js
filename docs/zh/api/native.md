@@ -1,6 +1,6 @@
 # 原生运行器
 
-`src/native/` 提供多架构 ELF / `.so` 解释器，用来执行 Dalvik 侧通过 JNI 调用的原生代码。Node 引擎与命令行工具会用到它；浏览器模拟器门面（`createSimulator`）仍会拒绝包含 `lib/` 的 APK。
+`src/native/` 提供多架构 ELF / `.so` 解释器，用来执行 Dalvik 侧通过 JNI 调用的原生代码。Node 引擎、命令行工具与浏览器模拟器门面（`createSimulator`）都会用到它。含 `lib/` 的 APK 现在也能交给门面：原生库字节直接从 APK zip 读取，由 JavaScript 解释执行，不需要任何原生宿主。
 
 ## 支持的架构
 

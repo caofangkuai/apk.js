@@ -10,7 +10,7 @@
 [![visitors](https://visitor-badge.laobi.icu/badge?page_id=caofangkuai.apk.js)](https://github.com/caofangkuai/apk.js)
 [![license](https://img.shields.io/github/license/caofangkuai/apk.js)](https://github.com/caofangkuai/apk.js/blob/main/LICENSE)
 
-在浏览器里运行 Android APK 的纯 JavaScript 模拟器。apk.js 直接解析 APK 里的 `classes.dex`、`AndroidManifest.xml` 和 `resources.arsc`，用 DEX 字节码解释器执行应用逻辑，再用一套 Canvas 版 Android Framework 把界面画出来。整个过程不依赖设备、模拟器或原生库。
+在浏览器里运行 Android APK 的纯 JavaScript 模拟器。apk.js 直接解析 APK 里的 `classes.dex`、`AndroidManifest.xml` 和 `resources.arsc`，用 DEX 字节码解释器执行应用逻辑，用多架构原生解释器执行 APK 里的 `.so`，再用一套 Canvas 版 Android Framework 把界面画出来。整个过程不依赖设备、模拟器或原生宿主。
 
 > **一切开始，尽在 apk.js**
 
@@ -259,7 +259,8 @@ npm run hook:apk -- samples/hello-dex.apk samples/hooks/rename-title.mjs demo-ho
 
 ## 支持范围与限制
 
-- 只支持**纯 Java/Kotlin APK**。含 `lib/` 原生库的 APK 无法运行。
+- **Framework 覆盖有限。** Canvas 版 Framework 实现了常用 API 子集，少见的类/方法会回退到默认值。
+- **原生库走解释执行。** `lib/` 下的 `.so` 由多架构 JavaScript 解释器（`armeabi-v7a`、`arm64-v8a`、`x86`、`x86_64`）执行，原生指令覆盖仍在扩充，速度也远慢于真机。
 - APK 大小默认不限制。
 - Framework 只覆盖 Android 的一小部分，还在持续扩充。未实现的类或方法会以日志形式报错。
 - `startActivity` 只能解析应用内部的 Activity，启动其他应用会抛 `ActivityNotFoundException`。

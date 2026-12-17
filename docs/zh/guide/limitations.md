@@ -2,7 +2,7 @@
 
 ## 原生库
 
-浏览器模拟器（`createSimulator`）会拒绝包含 `lib/` 的 APK。底层 Node 引擎带有多架构 `.so` 解释器（`armeabi-v7a`、`arm64-v8a`、`x86`、`x86_64`）与 JNI 支持，供命令行工具与测试使用，但原生指令覆盖仍然有限。Node 下原生代码的 OpenGL ES 1.x 调用由软件光栅器（`src/native/gles.js`）绘制，带颜色/深度缓冲、纹理与 `presentTo(canvas)`；浏览器端继续使用 WebGL。详见[原生运行器](../api/native.md)。
+浏览器模拟器现在支持包含 `lib/` 原生库的 APK：多架构 `.so` 解释器（`armeabi-v7a`、`arm64-v8a`、`x86`、`x86_64`）与 JNI 支持把原生库放在 JavaScript 里执行，但原生指令覆盖仍然有限，速度也远慢于真机。原生代码的 OpenGL ES 1.x 调用在 Node 下由软件光栅器（`src/native/gles.js`）绘制，浏览器端走 WebGL。详见[原生运行器](../api/native.md)。
 
 ## 体积
 

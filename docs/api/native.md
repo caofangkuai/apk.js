@@ -1,8 +1,9 @@
 # Native runtime
 
 `src/native/` contains a multi-architecture ELF / `.so` interpreter that runs native code
-called through JNI from the Dalvik side. It is used by the Node engine and CLI tools; the
-browser simulator facade (`createSimulator`) still rejects APKs that contain `lib/` files.
+called through JNI from the Dalvik side. It is used by the Node engine, the CLI tools and the
+browser simulator facade (`createSimulator`): APKs that ship `lib/` libraries are accepted and
+the library bytes are read from the APK zip and interpreted in JavaScript.
 
 ## Supported targets
 
