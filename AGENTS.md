@@ -44,6 +44,7 @@ npm run build                 # 打包 dist/
 npm run test:all              # 全量回归（含 docs 覆盖面、重复注册、API、native-arch 等）
 npm run test:native-arch      # 多架构解释器夹具回归
 npm run test:native-arm32     # ARM32 Thumb/ARM 双编码系统化回归
+npm run test:native-arm64-simd # AArch64 Advanced SIMD（CMEQ/SABD/SABA/TBL/TBX/SDOT/SADALP）
 npm run check:playground      # playground.html DOM id 与内联脚本语法
 npm run site                  # 构建完整站点（会检查文档死链/资源路径）
 node tools/capture-screenshots.mjs                 # 重抓全部截图并回写两份 README
@@ -87,13 +88,14 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 - **模拟器门面**：`createSimulator`/`loadFromZip` 仍拒绝含 `lib/` 的 APK；`.so` 运行能力目前只在 Node 引擎/CLI 层可用。
 - **文档**：`docs/api/`（中英）已补全模拟器方法/事件/引擎层 API 与 `native.md` 原生运行器说明；`docs/guide/limitations` 已同步原生库现状。
 - **ARM32 Thumb/ARM 双编码回归（`tests/native-arm32.mjs`）**：同一份 C 夹具用 clang 交叉编译成 Thumb 与 ARM 两份机器码，另有 16 条单指令夹具（`lsl/lsr/asr/ror`、`clz/rev/rev16/revsh/rbit`、`uxtab/sxtah/smulbb/smlabb`、`sdiv/udiv`），逐条对拍 unicorn（cortex-a15，需先写 CPACR=0x00f00000 / FPEXC=0x40000000）的真值。建这套回归时挖出并修掉的真实缺陷：Thumb 的 `REV/REV16/RBIT/REVSH/CLZ` 整组被当成「寄存器移位」执行（`0xfa9x/0xfabx` 与 `0xfa0x~0xfa7x` 只差 bit7，原来只按 `hw1&0xf != 15` 区分，`clz r5,r5` 直接把 r5 移成 0）；Thumb 的 `SXTAB/UXTAB/SXTAH` 只做扩展不加 `Rn`，且 `hw1` 低半字节不是 15 时会被误判成移位；Thumb 的 `SMLABB/SMULxy` 整组没实现（`op=1`）；ARM 模式没有 `SDIV/UDIV`（`sdiv` 掉进数据处理分支后把 pc 写坏，跳到 0 号地址死循环）、没有 `SMLAxy`、没有「扩展并相加」`UXTAB/SXTAH`。两个容易搞反的编码：Thumb 寄存器移位里 `hw1` 低半字节是**被移位的值**、`hw2` 低半字节是**移位量**（`lsl.w r0, r0, r1` → `0xfa00 0xf001`；曾按反的写法改，结果跑分王草地整块消失，`pixels` 从 60.8M 掉到 35.7M）；RBIT 编码在 `0xfa9x` 且 `hw2[7:4]=0xa`，CLZ 是 `0xfabx` + `hw2[7:4]=8`。验证 3D 场景别只看抓图脚本跑完：可直接 `node` 起引擎、等 45 个完整帧后把画布存 PNG 对比（草地/恐龙是否还在、`gles.stats.pixels` 是否回到 60.8M 量级）。
+- **AArch64 Advanced SIMD（`tests/native-arm64-simd.mjs`）**：补上 CMEQ/CMGT/CMHI（比较）、SABD/SABA（绝对差/绝对差累加）、TBL/TBX（按索引查表，越界分别为 0/保留原值）、SDOT/UDOT（dotprod）、SADALP/UADALP（成对相加后累加到宽一倍 lane），以及结构访存 LD1/ST1（1~4 个寄存器、Q=0 的 8 字节形式、立即数/寄存器后变址）、LD2/ST2（按元素交错）、LD1R（元素广播）。夹具用 clang `-march=armv8.2-a+dotprod` 生成真实机器码，真值来自 unicorn 单步执行（`emu_start` 的 `until` 会执行到 UDF，要用 `count=1` 单步到 PC==until；unicorn 没有 dotprod，SDOT 期望值按 ISA 定义手算）。同一份夹具还锁住了两个真实缺陷的修复：`sub sp, sp, #imm` / `add xN, sp, #imm` 里 Rn/Rd=31 是 SP 不是 XZR（原来当 XZR 处理，栈帧不调整，函数什么都不写）；SMAX/SMIN/SMAXV/SMINV 原来按无符号比较，负元素取错。分派顺序上结构访存的 `0Q0011000L`/`0Q0011010L` 两组 bit24=1，**必须在 `immediateForm`（MOVI）之前判**，否则 LD1R 会被当成 MOVI 把寄存器清零。
 - **覆盖率基线**：585 个类 / 14735 个方法键（`npm run docs:coverage`，第一百零八轮后未变）。
-- **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32。
+- **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32、native-arm64-simd。
 
 ## 下一步（按优先级）
 
 1. **软件光栅器**：光栅化热路径已重写（见「当前状态」），雾按固定管线的 `|z_eye|`（不要改成径向距离，会让草地整块雾化）。3D 页每帧约 6s 里 GL 只占不到一成，瓶颈已在原生解释器（MS3D 骨骼动画的矩阵/三角函数运算），所以继续提速要走第 3 项，不要再优化 `fillTriangle`。
-2. **AArch64 SIMD 补全**：SABA/SABD/SADALP、CMEQ/CMGT/CMHI、TBL/TBX、SDOT/UDOT、LD1/ST1 等；真实 APK 用到会抛「未实现的 AArch64 指令」。同时补 x86 的 SSE/AVX（`movups/movaps/xorps/paddd` 等）。
+2. **x86 SSE/AVX**：AArch64 的 Advanced SIMD 常用指令已补齐（见「当前状态」）；x86 / x86_64 还缺 `movups/movaps/xorps/paddd` 这类 SSE/AVX 指令，真实 APK 用到会抛「未实现的指令」。
 3. **原生解释器性能**：360 跑分王 CPU 整数单项约 190s，8 项合计 20 分钟以上；优化取指/访存热路径或做轻量热点 JIT/缓存。3D 页每帧约 6s 也卡在这里（GL 只占不到一成）。
 4. **x87 精度**：当前用 JS double 模拟 80 位扩展精度，累加型基准有舍入差异。
 5. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`；Markor 日志里 `android.database.DataSetObservable.notifyChanged()`、`ThreadPoolExecutor.<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V` 仍未绑定。

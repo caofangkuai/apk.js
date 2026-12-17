@@ -496,7 +496,7 @@ export class Arm64Cpu {
     }
     const cls = (instr >>> 23) & 0x3f;
     switch (cls) {
-      case 0x22: { // 100010 加减（立即数）
+      case 0x22: { // 100010 加减（立即数）：Rn/Rd 编码为 31 时表示 SP
         const sf = (instr >>> 31) & 1;
         const op = (instr >>> 30) & 1;
         const setFlags = (instr >>> 29) & 1;
@@ -506,9 +506,11 @@ export class Arm64Cpu {
         const rd = instr & 0x1f;
         const width = sf === 1 ? 64 : 32;
         const imm = BigInt.asUintN(width, BigInt(imm12) << BigInt(shift));
-        const a = this.readReg(rn);
+        // ADD/SUB（立即数）里 31 号寄存器是 SP 而不是 XZR；`sub sp, sp, #0x30`
+        // 这类栈帧调整必须真正改 sp，否则后面的 stp/ldr 全部落在错误地址上。
+        const a = this.readSP(rn);
         const { result, carry, overflow } = this.addSub(op, a, imm, width);
-        this.writeReg(rd, result);
+        this.writeSP(rd, result);
         if (setFlags) {
           this.setNZ(result, width);
           this.c = carry;
@@ -1541,8 +1543,33 @@ export class Arm64Cpu {
     const vectorBits = q === 1 ? 128 : 64;
     const lanes = vectorBits / elemBits;
 
+    // 结构访存：0Q0011000L...（LD1..LD4 / ST1..ST4）与 0Q0011010L...（LD1R..LD4R）。
+    // 注意这两组的 bit24 是 1，必须在 immediateForm 之前分派，否则会被当成 MOVI。
+    if (u === 0) {
+      const top = (instr >>> 24) & 0x1f;
+      if (top === 0x0c) {
+        this.simdLoadStoreMultiple(instr);
+        return;
+      }
+      if (top === 0x0d) {
+        this.simdLoadReplicate(instr);
+        return;
+      }
+    }
     if (immediateForm) {
       this.simdImmediate(instr, pc);
+      return;
+    }
+    // TBL / TBX：0Q001110 000 Rm 0 len 0 tbx 000 Rn Rd（bit12 = 1 是 TBX）
+    if (((instr >>> 29) & 1) === 0 && ((instr >>> 24) & 0x1f) === 0x0e
+      && ((instr >>> 21) & 7) === 0 && ((instr >>> 15) & 1) === 0
+      && ((instr >>> 10) & 3) === 0) {
+      this.simdTable(instr, { q, rn, rd, rm });
+      return;
+    }
+    // SDOT / UDOT（向量形式）：0Q101110 10 Rm 100101 Rn Rd
+    if (bit21 === 0 && size === 2 && ((instr >>> 10) & 0x3f) === 0x25) {
+      this.simdDot(instr, { q, u, rn, rd, rm });
       return;
     }
     if (bit21 === 1 && bit10 === 1) {
@@ -1600,6 +1627,163 @@ export class Arm64Cpu {
     }
   }
 
+  /**
+   * LD1/ST1 等多结构访存（`0Q0011000L...`）。
+   *
+   * 编码由 clang 交叉编译实测：
+   *   bits29..24 = 001100、bit30 Q、bit22 L（1 = 加载）
+   *   bit23 = 1 表示后变址；bits20..16 Rm（后变址时 31 表示「整个传输长度」立即数）
+   *   bits15..12 opcode：0111/1010/0110/0010 是 LD1/ST1 的 1/2/3/4 个寄存器（拼接到内存），
+   *                       1000/0100/0000 是 LD2/ST2、LD3/ST3、LD4/ST4（按元素交错）
+   *   bits11..10 size（00=8 位、01=16 位、10=32 位、11=64 位）、bits9..5 Rn、bits4..0 Rt
+   *
+   * Q=0（64 位向量）时只访问 8 字节，加载后高 64 位按 A64 语义清零。
+   */
+  simdLoadStoreMultiple(instr) {
+    const q = (instr >>> 30) & 1;
+    const load = (instr >>> 22) & 1;
+    const opcode = (instr >>> 12) & 0xf;
+    const size = (instr >>> 10) & 3;
+    const rn = (instr >>> 5) & 0x1f;
+    const rt = instr & 0x1f;
+    const vectorBytes = q === 1 ? 16 : 8;
+    let regs;
+    let interleaved = false;
+    switch (opcode) {
+      case 0x7: regs = 1; break;
+      case 0xa: regs = 2; break;
+      case 0x6: regs = 3; break;
+      case 0x2: regs = 4; break;
+      case 0x8: regs = 2; interleaved = true; break;
+      case 0x4: regs = 3; interleaved = true; break;
+      case 0x0: regs = 4; interleaved = true; break;
+      default:
+        throw new Error(`未实现的 AArch64 SIMD 结构访存 0x${(instr >>> 0).toString(16)}（opcode 0x${opcode.toString(16)}）`);
+    }
+    const elemBytes = 1 << size;
+    const addr = this.normAddr(this.readSP(rn));
+    const totalBytes = regs * vectorBytes;
+    if (!interleaved) {
+      // LD1/ST1 的 N 寄存器形式：内存里依次是第 1..N 个寄存器的整块数据。
+      for (let r = 0; r < regs; r += 1) {
+        const reg = (rt + r) & 0x1f;
+        const base = reg * 16;
+        const at = addr + r * vectorBytes;
+        if (load) {
+          for (let i = 0; i < vectorBytes; i += 1) this.vu8[base + i] = this.readU8(at + i);
+          if (vectorBytes < 16) this.zeroSimdUpper(reg, vectorBytes * 8);
+        } else {
+          for (let i = 0; i < vectorBytes; i += 1) this.writeU8(at + i, this.vu8[base + i]);
+        }
+      }
+    } else {
+      // LD2..LD4：内存里按「lane 优先」交错存放各寄存器的同一 lane 元素。
+      const lanes = vectorBytes / elemBytes;
+      for (let lane = 0; lane < lanes; lane += 1) {
+        for (let r = 0; r < regs; r += 1) {
+          const reg = (rt + r) & 0x1f;
+          const at = addr + (lane * regs + r) * elemBytes;
+          const off = reg * 16 + lane * elemBytes;
+          if (load) {
+            for (let b = 0; b < elemBytes; b += 1) this.vu8[off + b] = this.readU8(at + b);
+          } else {
+            for (let b = 0; b < elemBytes; b += 1) this.writeU8(at + b, this.vu8[off + b]);
+          }
+        }
+      }
+      if (load && vectorBytes < 16) {
+        for (let r = 0; r < regs; r += 1) this.zeroSimdUpper((rt + r) & 0x1f, vectorBytes * 8);
+      }
+    }
+    this.simdPostIndex(instr, rn, totalBytes);
+  }
+
+  /**
+   * LD1R..LD4R：读一个元素并广播到目标向量的所有 lane（`0Q0011010L...`）。
+   *
+   * bits15..12 = 1100 / 1110 分别是 1~2 / 3~4 个寄存器，bit21 在各自范围内再 +1：
+   * 实测 0x4d40c020(ld1r)、0x4d60c020(ld2r)、0x4d40e020(ld3r)、0x4d60e020(ld4r)。
+   */
+  simdLoadReplicate(instr) {
+    const q = (instr >>> 30) & 1;
+    const opcode = (instr >>> 12) & 0xf;
+    if (opcode !== 0xc && opcode !== 0xe) {
+      throw new Error(`未实现的 AArch64 SIMD 单结构访存 0x${(instr >>> 0).toString(16)}`);
+    }
+    const regs = 1 + (((instr >>> 21) & 1) === 1 ? 1 : 0) + (((instr >>> 13) & 1) === 1 ? 2 : 0);
+    const size = (instr >>> 10) & 3;
+    const rn = (instr >>> 5) & 0x1f;
+    const rt = instr & 0x1f;
+    const elemBits = 8 << size;
+    const elemBytes = elemBits / 8;
+    const vectorBytes = q === 1 ? 16 : 8;
+    const addr = this.normAddr(this.readSP(rn));
+    for (let r = 0; r < regs; r += 1) {
+      const reg = (rt + r) & 0x1f;
+      let value = 0n;
+      for (let b = 0; b < elemBytes; b += 1) value |= BigInt(this.readU8(addr + r * elemBytes + b)) << BigInt(b * 8);
+      for (let lane = 0; lane < vectorBytes / elemBytes; lane += 1) {
+        this.setSimdLane(reg, elemBits, lane, value);
+      }
+      if (vectorBytes < 16) this.zeroSimdUpper(reg, vectorBytes * 8);
+    }
+    this.simdPostIndex(instr, rn, regs * elemBytes);
+  }
+
+  /** 结构访存的后变址写回：bit23 = 1 时 Rn += 传输长度（Rm = 31）或 Rm 的值。 */
+  simdPostIndex(instr, rn, totalBytes) {
+    if (((instr >>> 23) & 1) === 0) return;
+    const rm = (instr >>> 16) & 0x1f;
+    const offset = rm === 31 ? BigInt(totalBytes) : this.readReg(rm);
+    this.writeSP(rn, this.readSP(rn) + offset);
+  }
+
+  /**
+   * TBL / TBX：按索引向量逐字节查表。
+   *
+   * 编码 `0Q001110 000 Rm 0 len 0 tbx 000 Rn Rd`：Rm 是索引向量，Rn 起是
+   * len+1 个连续的表寄存器，bit12 为 1 表示 TBX（越界保留 Vd 原值），
+   * 否则 TBL（越界写 0）。Q 决定每个表寄存器用 16 字节还是 8 字节。
+   */
+  simdTable(instr, ctx) {
+    const { q, rn, rd, rm } = ctx;
+    const bytesPerReg = q === 1 ? 16 : 8;
+    const tableCount = ((instr >>> 13) & 3) + 1;
+    const tbx = ((instr >>> 12) & 1) === 1;
+    const limit = tableCount * bytesPerReg;
+    for (let lane = 0; lane < bytesPerReg; lane += 1) {
+      const index = Number(this.getSimdLane(rm, 8, lane));
+      let value;
+      if (index < limit) {
+        value = this.getSimdLane(rn + Math.floor(index / bytesPerReg), 8, index % bytesPerReg);
+      } else {
+        value = tbx ? this.getSimdLane(rd, 8, lane) : 0n;
+      }
+      this.setSimdLane(rd, 8, lane, value);
+    }
+  }
+
+  /** SDOT / UDOT（向量形式）：每 4 个相邻 8 位元素点乘后累加到 32 位lane。 */
+  simdDot(instr, ctx) {
+    const { q, u, rn, rd, rm } = ctx;
+    const lanes = q === 1 ? 4 : 2;
+    for (let lane = 0; lane < lanes; lane += 1) {
+      let sum = 0n;
+      for (let k = 0; k < 4; k += 1) {
+        const index = lane * 4 + k;
+        const a = this.getSimdLane(rn, 8, index);
+        const b = this.getSimdLane(rm, 8, index);
+        if (u === 0) {
+          sum += BigInt.asIntN(8, a) * BigInt.asIntN(8, b);
+        } else {
+          sum += a * b;
+        }
+      }
+      const acc = this.getSimdLane(rd, 32, lane);
+      this.setSimdLane(rd, 32, lane, BigInt.asUintN(32, acc + sum));
+    }
+  }
+
   /** 三同源：ADD/SUB/MLA/MLS/MUL/SMAX/SMIN 与对应的浮点算术。 */
   simdThreeSame(instr, ctx) {
     const { u, elemBits, lanes, rn, rd, rm, opcode } = ctx;
@@ -1630,13 +1814,42 @@ export class Arm64Cpu {
       }
       return;
     }
+    if (opcode === 0x06 || opcode === 0x07 || opcode === 0x11) {
+      // CMGT/CMHI、CMGE/CMHS（整数，逐元素比较，结果为全 1/全 0）、CMEQ
+      const mask = (1n << BigInt(elemBits)) - 1n;
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const rawA = this.getSimdLane(rn, elemBits, lane);
+        const rawB = this.getSimdLane(rm, elemBits, lane);
+        const a = u === 0 ? BigInt.asIntN(elemBits, rawA) : rawA;
+        const b = u === 0 ? BigInt.asIntN(elemBits, rawB) : rawB;
+        let hit;
+        if (opcode === 0x11) hit = a === b;
+        else if (opcode === 0x06) hit = a > b;
+        else hit = a >= b;
+        this.setSimdLane(rd, elemBits, lane, hit ? mask : 0n);
+      }
+      return;
+    }
+    if (opcode === 0x0e || opcode === 0x0f) {
+      // SABD/UABD 与 SABA/UABA：绝对差，直接写回或累加到 Vd
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const rawA = this.getSimdLane(rn, elemBits, lane);
+        const rawB = this.getSimdLane(rm, elemBits, lane);
+        const a = u === 0 ? BigInt.asIntN(elemBits, rawA) : rawA;
+        const b = u === 0 ? BigInt.asIntN(elemBits, rawB) : rawB;
+        const diff = a > b ? a - b : b - a;
+        const value = opcode === 0x0f ? this.getSimdLane(rd, elemBits, lane) + diff : diff;
+        this.setSimdLane(rd, elemBits, lane, BigInt.asUintN(elemBits, value));
+      }
+      return;
+    }
     if (opcode === 0x0c || opcode === 0x0d) { // SMAX/UMAX、SMIN/UMIN
       for (let lane = 0; lane < lanes; lane += 1) {
-        const a = this.getSimdLane(rn, elemBits, lane);
-        const b = this.getSimdLane(rm, elemBits, lane);
-        let value;
-        if (opcode === 0x0c) value = u === 0 ? (a > b ? a : b) : (a > b ? a : b);
-        else value = u === 0 ? (a < b ? a : b) : (a < b ? a : b);
+        const rawA = this.getSimdLane(rn, elemBits, lane);
+        const rawB = this.getSimdLane(rm, elemBits, lane);
+        const a = u === 0 ? BigInt.asIntN(elemBits, rawA) : rawA;
+        const b = u === 0 ? BigInt.asIntN(elemBits, rawB) : rawB;
+        const value = opcode === 0x0c ? (a > b ? a : b) : (a < b ? a : b);
         this.setSimdLane(rd, elemBits, lane, BigInt.asUintN(elemBits, value));
       }
       return;
@@ -1671,10 +1884,25 @@ export class Arm64Cpu {
       this.zeroSimdUpper(rd, elemBits);
       return;
     }
+    if (opcode6 === 0x0d && elemBits < 64) {
+      // SADALP / UADALP：相邻两元素之和累加到宽一倍的目标 lane
+      const wideBits = elemBits * 2;
+      const wideLanes = lanes / 2;
+      for (let lane = 0; lane < wideLanes; lane += 1) {
+        const rawA = this.getSimdLane(rn, elemBits, lane * 2);
+        const rawB = this.getSimdLane(rn, elemBits, lane * 2 + 1);
+        const a = u === 0 ? BigInt.asIntN(elemBits, rawA) : rawA;
+        const b = u === 0 ? BigInt.asIntN(elemBits, rawB) : rawB;
+        const acc = this.getSimdLane(rd, wideBits, lane);
+        this.setSimdLane(rd, wideBits, lane, BigInt.asUintN(wideBits, acc + a + b));
+      }
+      return;
+    }
     if (opcode6 === 0x15 || opcode6 === 0x35) { // SMAXV/UMAXV、SMINV/UMINV
       let best = null;
       for (let lane = 0; lane < lanes; lane += 1) {
-        const value = this.getSimdLane(rn, elemBits, lane);
+        const raw = this.getSimdLane(rn, elemBits, lane);
+        const value = u === 0 ? BigInt.asIntN(elemBits, raw) : raw;
         if (best === null) { best = value; continue; }
         const wantMax = (opcode6 === 0x15) === (u === 0);
         best = wantMax ? (value > best ? value : best) : (value < best ? value : best);

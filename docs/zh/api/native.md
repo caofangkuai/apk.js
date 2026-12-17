@@ -73,6 +73,12 @@ ARM32 夹具覆盖 softfp 的返回值宽度规则（`double`、`long long`、`i
 npm run test:native-arm32
 ```
 
+`tests/native-arm64-simd.mjs` 覆盖真实 APK 会用到的 AArch64 Advanced SIMD 指令：`CMEQ` / `CMGT` / `CMHI`、`SABD` / `SABA`、`TBL` / `TBX`、`SDOT`、`SADALP`。每个夹具读两块 16 字节输入、写一块 16 字节结果，期望值由 unicorn 执行同一段机器码得到（`SDOT` 因为 unicorn 的 CPU 模型不支持点积，按 ISA 定义手算）。同一份夹具还锁住了 `sub sp, sp, #imm` / `add xN, sp, #imm` 的 `SP`/`XZR` 编码：A64 里编码 31 是 SP 而不是 XZR，早先按 XZR 处理导致栈帧根本不调整。运行：
+
+```bash
+npm run test:native-arm64-simd
+```
+
 ## 相关工具
 
 - `npm run render -- <apk>` / `node tools/render-apk.mjs <apk>` — 用 Node 引擎把 APK 渲染成 PNG。

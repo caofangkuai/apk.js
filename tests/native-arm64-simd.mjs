@@ -1,0 +1,203 @@
+/**
+ * AArch64 Advanced SIMD 回归：几个真实 APK 常用、解释器曾经缺的指令。
+ *
+ * 夹具用 clang 交叉编译（aarch64，`-march=armv8.2-a+dotprod`），每个函数
+ * 读入两块 16 字节输入、写出一块 16 字节结果，期望值是 unicorn（ARM64）
+ * 执行同一段机器码得到的字节序列：
+ *
+ *   cmp_eq/cmp_gt/cmp_hi   CMEQ / CMGT / CMHI（逐元素比较，全 1/全 0）
+ *   sub_abd/sub_aba        SABD / SABA（绝对差、绝对差累加）
+ *   tbl_lookup/tbx_lookup  TBL / TBX（按索引向量查表，越界分别为 0 / 保留原值）
+ *   sadalp                 SADALP（相邻两元素相加后累加到宽一倍的目标 lane）
+ *   dot_s                  SDOT（4 个 8 位元素点乘累加到 32 位 lane）
+ *
+ * 第二份夹具覆盖结构访存：LD1/ST1 的 1/2/4 寄存器与 Q=0 形式、立即数与寄存器
+ * 后变址、LD2 拆包 / ST2 打包、LD1R 广播。
+ *
+ * SDOT 的期望值是按下述定义手写的（unicorn 的 CPU 模型不支持 dotprod，跑不了
+ * 这条指令；其余用例的真值都来自 unicorn）。
+ *
+ * 注意 SABA 是「累加」语义：它读 Vd 的旧值再往上加，所以夹具直接从输出缓冲
+ * `ldr q2, [o]` 取累加初值（编译器会把 `memcpy` 出来的局部变量当死存储删掉）。
+ * 这也意味着必须有「非零初值」的用例，否则 SABA 与 SABD 的结果无法区分。
+ *
+ * 这套夹具还顺带锁住了 `sub sp, sp, #imm` / `add xN, sp, #imm` 的语义：A64 里
+ * Rn/Rd 编码 31 表示 SP 而不是 XZR，早先解释器把它当成 XZR，导致栈帧根本不调整、
+ * 后续 stp/ldr 全落在错误地址上（表现就是函数什么都不写）。
+ */
+import assert from 'node:assert/strict';
+import { NativeRuntime } from '../src/native/runtime.js';
+import { MACHINE } from '../src/native/elf.js';
+
+const CODE_ADDR = 0x20000000;
+const OUT_ADDR = 0x20010000;
+const IN_A = 0x20010020;
+const IN_B = 0x20010040;
+const TABLE = 0x20010060;
+const INDEX = 0x20010080;
+
+const SIMD_BLOB = ''
+  + 'ffc300d12000c03d4100c03de8030091e9830091ea430091e18300ad2001c03d4101c03d028c216e0201803de003c03d0000'
+  + '803dffc30091c0035fd6ffc300d12000c03d4100c03de8030091e9830091ea430091e18300ad2001c03d4101c03d0234214e'
+  + '0201803de003c03d0000803dffc30091c0035fd6ffc300d12000c03d4100c03de8030091e9830091ea430091e18300ad2001'
+  + 'c03d4101c03d0234216e0201803de003c03d0000803dffc30091c0035fd6ffc300d12000c03d4100c03de8030091e9830091'
+  + 'ea430091e18300ad2001c03d4101c03d0274214e0201803de003c03d0000803dffc30091c0035fd62000c03d4100c03de103'
+  + 'bfade8430091e90300910001c03d2101c03d0200c03d027c214e0200803dff830091c0035fd6ffc300d12000c03d4100c03d'
+  + 'e8030091e9830091ea430091e18300ad2001c03d4101c03d0200014e0201803de003c03d0000803dffc30091c0035fd6ffc3'
+  + '00d12000c03d4100c03de80300910200c03de9830091ea430091e18300ade203803d2001c03d4101c03d0201c03d0210014e'
+  + '0201803de003c03d0000803dffc30091c0035fd6ffc300d12000c03d4100c03de8030091e9830091ea430091e18300ad2001'
+  + 'c03d4101c03d0204004f0294814e0201803de003c03d0000803dffc30091c0035fd6ff8300d12000c03d0100c03de8030091'
+  + 'e9430091e10300ad2001c03d0101c03d0168204e0101803de003c03d0000803dff830091c0035fd6';
+
+/** 函数偏移：与夹具的符号表一致。 */
+const SYMS = {
+  cmp_eq: 0x000, cmp_gt: 0x03c, cmp_hi: 0x078, sub_abd: 0x0b4, sub_aba: 0x0f0,
+  tbl_lookup: 0x120, tbx_lookup: 0x15c, dot_s: 0x1a4, sadalp: 0x1e4,
+};
+
+const A_BYTES = [0x80, 0xff, 0x7f, 0x01, 0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x0f, 0xf0, 0x05, 0x99];
+const B_BYTES = [0x7f, 0xff, 0x80, 0x00, 0x01, 0x11, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x10, 0xef, 0x04, 0x9a];
+const TABLE_BYTES = Array.from({ length: 16 }, (_, i) => 0x10 + i);
+const INDEX_BYTES = [0, 15, 16, 255, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14];
+const OUT_BYTES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+
+/** 期望值（unicorn ARM64 真值；SDOT 见文件头说明）。 */
+const EXPECT = {
+  cmp_eq: '00ff0000000000000000000000000000',
+  cmp_gt: '0000ffff000000000000000000ffff00',
+  cmp_hi: 'ff0000ff000000000000000000ffff00',
+  sub_abd: 'ff00ff01010101010101010101010101',
+  sub_aba: '00020205060708090a0b0c0d0e0f1011',
+  tbl_lookup: '00000080ff0000000000000000000000',
+  tbx_lookup: '01020380ff060708090a0b0c0d0e0010',
+  dot_s: '0181ffff600e0000607f00001e2b0000',
+  // 下面这条是「累加初值 = 1..8」的 16 位累加器结果（见用例里的 sadalpInitial）。
+  sadalp: '80ff8200130054009500d6000600a6ff',
+};
+
+const TABLE_EXPECT = {
+  tbl_lookup: '101f00001112131415161718191a1b1e',
+  tbx_lookup: '101f03041112131415161718191a1b1e',
+};
+
+// ---- 结构访存（LD1/ST1、LD2/ST2、LD1R）----
+// 另一份夹具，输入是 64 字节递增序列，每个函数把结果写回独立的输出缓冲。
+const LDST_CODE = 0x20000000;
+const LDST_OUT = 0x20020000;
+const LDST_IN = 0x20020200;
+const LDST_STEP = 24;
+
+const LDST_BLOB = ''
+  + '2070404c0070004cc0035fd62070400c0070004cc0035fd62074404c0074004cc0035fd62078404c0078004cc0035fd6207c'
+  + '404c007c004cc0035fd620a0404c00a0004cc0035fd62020404c0020004cc0035fd6e80301aa0071df4c0070004c080101cb'
+  + '080800f9c0035fd6e80301aa0071c24c0070004c080101cb080800f9c0035fd620a0404c0080004cc0035fd62080404c0840'
+  + '00910070004c0171004cc0035fd620c0404d0070004cc0035fd6';
+
+const LDST_SYMS = {
+  ld1_16b: 0x000, ld1_8b: 0x00c, ld1_8h: 0x018, ld1_4s: 0x024, ld1_2d: 0x030,
+  ld1_pair: 0x03c, ld1_quad: 0x048, ld1_post: 0x054, ld1_post_reg: 0x06c,
+  st2_pack: 0x084, ld2_unpack: 0x090, ld1r_rep: 0x0a4,
+};
+
+/** 每个用例的输出字节数（后两个 8 字节是函数写回的「后变址增量」）。 */
+const LDST_LEN = {
+  ld1_16b: 16, ld1_8b: 16, ld1_8h: 16, ld1_4s: 16, ld1_2d: 16, ld1_pair: 32,
+  ld1_quad: 64, ld1_post: 24, ld1_post_reg: 24, st2_pack: 32, ld2_unpack: 32, ld1r_rep: 16,
+};
+
+/** 真值同样来自 unicorn（与上面 SIMD 用例一致）。 */
+const LDST_EXPECT = {
+  ld1_16b: '052a4f7499bee3082d52779cc1e60b30',
+  ld1_8b: '052a4f7499bee3080000000000000000',
+  ld1_8h: '052a4f7499bee3082d52779cc1e60b30',
+  ld1_4s: '052a4f7499bee3082d52779cc1e60b30',
+  ld1_2d: '052a4f7499bee3082d52779cc1e60b30',
+  ld1_pair: '052a4f7499bee3082d52779cc1e60b30557a9fc4e90e33587da2c7ec11365b80',
+  ld1_quad: '052a4f7499bee3082d52779cc1e60b30557a9fc4e90e33587da2c7ec11365b80'
+    + 'a5caef14395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20',
+  ld1_post: '052a4f7499bee3082d52779cc1e60b301000000000000000',
+  ld1_post_reg: '052a4f7499bee3082d52779cc1e60b301800000000000000',
+  st2_pack: '05552a7a4f9f74c499e9be0ee33308582d7d52a277c79cecc111e6360b5b3080',
+  ld2_unpack: '054f99e32d77c10b559fe9337dc7115b2a74be08529ce6307ac40e58a2ec3680',
+  ld1r_rep: '05050505050505050505050505050505',
+};
+
+
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function bytesToHex(bytes) {
+  return Array.from(bytes, (value) => (value >>> 0).toString(16).padStart(2, '0')).join('');
+}
+
+function createRuntime() {
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(SIMD_BLOB));
+  runtime.memory.writeBytes(IN_A, Uint8Array.from(A_BYTES));
+  runtime.memory.writeBytes(IN_B, Uint8Array.from(B_BYTES));
+  runtime.memory.writeBytes(TABLE, Uint8Array.from(TABLE_BYTES));
+  runtime.memory.writeBytes(INDEX, Uint8Array.from(INDEX_BYTES));
+  return runtime;
+}
+
+function readOut(runtime) {
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 16; i += 1) bytes[i] = runtime.memory.readU8(OUT_ADDR + i);
+  return bytes;
+}
+
+function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
+  runtime.memory.writeBytes(OUT_ADDR, Uint8Array.from(initial));
+  runtime.callNative(MACHINE.AARCH64, CODE_ADDR + SYMS[name], [
+    { size: 1, value: OUT_ADDR }, { size: 1, value: sourceA }, { size: 1, value: sourceB },
+  ], 'V');
+  return readOut(runtime);
+}
+
+{
+  const runtime = createRuntime();
+  for (const name of ['cmp_eq', 'cmp_gt', 'cmp_hi', 'sub_abd', 'sub_aba', 'dot_s']) {
+    const actual = bytesToHex(callFunc(runtime, name, IN_A, IN_B));
+    assert.equal(actual, EXPECT[name], `aarch64 ${name} 结果不符：实际 ${actual}`);
+  }
+  // SABA 是累加：换一组与 |a-b| 无关的初值，结果必须是「初值 + 绝对差」（按 8 位回绕）
+  const sabaInitial = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0, 0xff];
+  const sabaHex = bytesToHex(callFunc(runtime, 'sub_aba', IN_A, IN_B, sabaInitial));
+  assert.equal(sabaHex, '0f202f415161718191a1b1c1d1e1f100', `aarch64 sub_aba（带初值）结果不符：实际 ${sabaHex}`);
+
+  // TBL/TBX：索引向量换成自己的表与索引
+  for (const name of ['tbl_lookup', 'tbx_lookup']) {
+    const actual = bytesToHex(callFunc(runtime, name, TABLE, INDEX));
+    assert.equal(actual, TABLE_EXPECT[name], `aarch64 ${name}（查表）结果不符：实际 ${actual}`);
+  }
+
+  // SADALP：初值是 1..8 的 16 位累加器
+  const sadalpInitial = [1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0];
+  const sadalpHex = bytesToHex(callFunc(runtime, 'sadalp', IN_A, IN_B, sadalpInitial));
+  assert.equal(sadalpHex, EXPECT.sadalp, `aarch64 sadalp 结果不符：实际 ${sadalpHex}`);
+}
+
+{
+  // 结构访存：LD1 的 1/2/4 寄存器与 Q=0 形式、后变址（立即数/寄存器）、
+  // LD2 的拆包与 ST2 的打包、LD1R 的广播。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  runtime.memory.writeBytes(LDST_CODE, hexToBytes(LDST_BLOB));
+  const input = Array.from({ length: 64 }, (_, i) => (i * 37 + 5) & 0xff);
+  runtime.memory.writeBytes(LDST_IN, Uint8Array.from(input));
+  for (const [name, offset] of Object.entries(LDST_SYMS)) {
+    runtime.memory.writeBytes(LDST_OUT, new Uint8Array(LDST_LEN[name]).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, LDST_CODE + offset, [
+      { size: 1, value: LDST_OUT }, { size: 1, value: LDST_IN }, { size: 1, value: LDST_STEP },
+    ], 'V');
+    let actual = '';
+    for (let i = 0; i < LDST_LEN[name]; i += 1) {
+      actual += (runtime.memory.readU8(LDST_OUT + i) >>> 0).toString(16).padStart(2, '0');
+    }
+    assert.equal(actual, LDST_EXPECT[name], `aarch64 ${name} 结果不符：实际 ${actual}`);
+  }
+}
+
+console.log('native-arm64-simd: ok');

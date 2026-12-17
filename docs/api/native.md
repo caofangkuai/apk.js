@@ -94,6 +94,18 @@ stack, 8-byte aligned) and softfp `r1:r0` returns:
 npm run test:native-arm32
 ```
 
+`tests/native-arm64-simd.mjs` covers the AArch64 Advanced SIMD instructions real APKs hit:
+`CMEQ` / `CMGT` / `CMHI`, `SABD` / `SABA`, `TBL` / `TBX`, `SDOT`, and `SADALP`. Each fixture
+reads two 16-byte inputs, writes one 16-byte result, and is checked against unicorn's execution
+of the same machine code (`SDOT`'s expected value is derived from the ISA definition because
+unicorn's CPU model has no dot-product support). The same fixture also pins the `SP` vs `XZR`
+encoding of `sub sp, sp, #imm` / `add xN, sp, #imm`, which earlier read register 31 as XZR and
+left every stack frame unadjusted:
+
+```bash
+npm run test:native-arm64-simd
+```
+
 ## Related tools
 
 - `npm run render -- <apk>` / `node tools/render-apk.mjs <apk>` — render an APK to PNG with the
