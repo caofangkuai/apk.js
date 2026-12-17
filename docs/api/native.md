@@ -106,6 +106,16 @@ left every stack frame unadjusted:
 npm run test:native-arm64-simd
 ```
 
+`tests/native-x86-sse.mjs` covers the SSE/SSE2 subset compilers emit for packed integer work:
+`paddd`/`psubd`, `pcmpeqd`, `punpcklbw`/`punpckhdq`, `pshufd`, immediate and register shifts,
+`pmaxsw`/`pminsw`, `pmaddwd`/`pmullw`, `cvtdq2ps`/`cvttps2dq`, `movd`/`movdqu`, `shufps`,
+`movmskps`/`pmovmskb`, `packsswb`/`packuswb`, saturating `psubusb`, `pxor`, and `psrldq`.
+Fixtures are i386 machine code from clang (`-march=pentium4`) checked against unicorn:
+
+```bash
+npm run test:native-x86-sse
+```
+
 ## Related tools
 
 - `npm run render -- <apk>` / `node tools/render-apk.mjs <apk>` — render an APK to PNG with the

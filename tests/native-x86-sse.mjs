@@ -1,0 +1,105 @@
+/**
+ * x86（i386）SSE/SSE2 回归：整数打包运算、移位、洗牌、转换与搬运。
+ *
+ * 夹具用 clang 交叉编译（`--target=i386-none-elf -march=pentium4`），每个函数
+ * 从两块 16 字节输入算出一块 16 字节结果写回输出缓冲；期望值来自 unicorn
+ * （UC_ARCH_X86 / UC_MODE_32）执行同一段机器码。
+ *
+ * 覆盖：paddd/psubd、pcmpeqd、punpcklbw/punpckhdq、pshufd、psrld/pslld/psrad、
+ * pmaxsw/pminsw、pmaddwd/pmullw、cvtdq2ps+cvttps2dq、movd/movdqu、shufps、
+ * movmskps/pmovmskb、packsswb/packuswb、psubusb、pxor、psrldq。
+ *
+ * 这些指令在 64 位模式下编码相同（只是多一层 REX 前缀），所以同一份用例同时
+ * 锁住了 `execute0F` 里带 66/F3 前缀的分派。
+ */
+import assert from 'node:assert/strict';
+import { NativeRuntime } from '../src/native/runtime.js';
+import { MACHINE } from '../src/native/elf.js';
+
+const CODE_ADDR = 0x20000000;
+const OUT_ADDR = 0x20010000;
+const IN_A = 0x20010040;
+const IN_B = 0x20010080;
+
+const SSE_BLOB = ''
+  + '5589e58b45088b4d0c8b55100f10010f100a660ffec10f11005dc30f1f4400005589e58b45088b4d0c8b55100f10010f'
+  + '100a660ffac10f11005dc30f1f4400005589e58b45088b4d0c8b55100f10010f100a660f76c10f11005dc30f1f440000'
+  + '5589e58b45088b4d0c8b55100f10010f100a660f60c10f11005dc30f1f4400005589e58b45088b4d0c8b55100f10010f'
+  + '100a660f6ac10f11005dc30f1f4400005589e58b45088b4d0c8b55100f1001660f70c01b0f11005dc30f1f8000000000'
+  + '5589e58b45088b4d0c8b55100f1001660f72d0050f11005dc30f1f80000000005589e58b45088b4d0c8b55100f100166'
+  + '0f72f0030f11005dc30f1f80000000005589e58b45088b4d0c8b55100f10010f100a660fe2c10f11005dc30f1f440000'
+  + '5589e58b45088b4d0c8b55100f10010f100a660feec10f11005dc30f1f4400005589e58b45088b4d0c8b55100f10010f'
+  + '100a660feac10f11005dc30f1f4400005589e58b45088b4d0c8b55100f10010f100a660ff5c10f11005dc30f1f440000'
+  + '5589e58b45088b4d0c8b55100f10010f100a660fd5c10f11005dc30f1f4400005589e58b45088b4d0c8b55100f10010f'
+  + '5bc0f30f5bc00f11005dc30f1f4400005589e5568b4d088b550c8b7510660f6e02660f7ec089015e5dc3660f1f440000'
+  + '5589e58b45088b4d0c8b5510f30f6f01f30f7f005dc3662e0f1f8400000000005589e58b45088b4d0c8b55100f10010f'
+  + '100a0fc6c14e0f11005dc30f1f4400005589e5568b4d088b550c8b75100f10020f50c089015e5dc30f1f840000000000'
+  + '5589e58b45088b4d0c8b55100f10010f100a660f63c10f11005dc30f1f4400005589e58b45088b4d0c8b55100f10010f'
+  + '100a660f67c10f11005dc30f1f4400005589e58b45088b4d0c8b55100f10010f100a660fd8c10f11005dc30f1f440000'
+  + '5589e58b45088b4d0c8b55100f10010f100a660fefc10f11005dc30f1f4400005589e58b45088b4d0c8b55100f100166'
+  + '0f73d8040f11005dc30f1f80000000005589e5568b4d088b550c8b75100f1002660fd7c089015e5dc3';
+
+const SYMS = {
+  paddd: 0x000, psubd: 0x020, pcmpeqd: 0x040, punpcklbw: 0x060, punpckhdq: 0x080,
+  pshufd: 0x0a0, psrld_imm: 0x0c0, pslld_imm: 0x0e0, psrad_xmm: 0x100, pmaxsw: 0x120,
+  pminsw: 0x140, pmaddwd: 0x160, pmullw: 0x180, cvt_roundtrip: 0x1a0, movd_roundtrip: 0x1c0,
+  movdqu_copy: 0x1e0, shufps: 0x200, movmskps: 0x220, packsswb: 0x240, packuswb: 0x260,
+  psubusb: 0x280, pxor: 0x2a0, psrldq_imm: 0x2c0, pmovmskb: 0x2e0,
+};
+
+const A_BYTES = [0x80, 0x01, 0xff, 0x7f, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc];
+const B_BYTES = [0x7f, 0x02, 0x01, 0x80, 0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb];
+/** 输出缓冲初值：没被指令写到的字节应与它一致（同时锁住 movd 只写 4 字节等语义）。 */
+const INIT_BYTES = Array.from({ length: 16 }, (_, i) => 0xe0 + i);
+
+/** 期望值（unicorn x86 真值）。 */
+const EXPECT = {
+  paddd: 'ff03000021436587a9cbed0f31547698',
+  psubd: '01fffdff010101010101010101010101',
+  pcmpeqd: '00000000000000000000000000000000',
+  punpcklbw: '807f0102ff017f801110222133324443',
+  punpckhdq: '556677885465768799aabbcc98a9bacb',
+  pshufd: '99aabbcc55667788112233448001ff7f',
+  psrld_imm: '0cf8ff031099210232bb430454dd6506',
+  pslld_imm: '000cf8ff88109921a832bb43c854dd65',
+  psrad_xmm: '0000000000000000ffffffffffffffff',
+  pmaxsw: '7f02ff7f112233445566778899aabbcc',
+  pminsw: '80010180102132435465768798a9bacb',
+  pmaddwd: '7fbe04c006fd4c16bec4c960b6544b27',
+  pmullw: '80beffff1052f6aae41cdaa7d84bde08',
+  cvt_roundtrip: '8001ff7f002233448066778880aabbcc',
+  movd_roundtrip: '8001ff7fe4e5e6e7e8e9eaebecedeeef',
+  movdqu_copy: '8001ff7f112233445566778899aabbcc',
+  shufps: '5566778899aabbcc7f02018010213243',
+  movmskps: '0c000000e4e5e6e7e8e9eaebecedeeef',
+  packsswb: '7f7f7f7f7f8080807f807f7f7f808080',
+  packuswb: 'ffffffffff000000ff00ffffff000000',
+  psubusb: '0100fe00010101010101010101010101',
+  pxor: 'ff03feff010301070103010f01030107',
+  psrldq_imm: '112233445566778899aabbcc00000000',
+  pmovmskb: '05f80000e4e5e6e7e8e9eaebecedeeef',
+};
+
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(SSE_BLOB));
+  runtime.memory.writeBytes(IN_A, Uint8Array.from(A_BYTES));
+  runtime.memory.writeBytes(IN_B, Uint8Array.from(B_BYTES));
+  for (const [name, offset] of Object.entries(SYMS)) {
+    runtime.memory.writeBytes(OUT_ADDR, Uint8Array.from(INIT_BYTES));
+    runtime.callNative(MACHINE.I386, CODE_ADDR + offset, [
+      { size: 1, value: OUT_ADDR }, { size: 1, value: IN_A }, { size: 1, value: IN_B },
+    ], 'V');
+    let actual = '';
+    for (let i = 0; i < 16; i += 1) actual += (runtime.memory.readU8(OUT_ADDR + i) >>> 0).toString(16).padStart(2, '0');
+    assert.equal(actual, EXPECT[name], `x86 ${name} 结果不符：实际 ${actual}`);
+  }
+}
+
+console.log('native-x86-sse: ok');

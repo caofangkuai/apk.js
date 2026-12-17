@@ -79,6 +79,12 @@ npm run test:native-arm32
 npm run test:native-arm64-simd
 ```
 
+`tests/native-x86-sse.mjs` 覆盖编译器常用的 SSE/SSE2 打包整数指令：`paddd`/`psubd`、`pcmpeqd`、`punpcklbw`/`punpckhdq`、`pshufd`、立即数与寄存器移位、`pmaxsw`/`pminsw`、`pmaddwd`/`pmullw`、`cvtdq2ps`/`cvttps2dq`、`movd`/`movdqu`、`shufps`、`movmskps`/`pmovmskb`、`packsswb`/`packuswb`、饱和 `psubusb`、`pxor` 与 `psrldq`。夹具是 clang 生成的 i386 机器码（`-march=pentium4`），真值来自 unicorn。运行：
+
+```bash
+npm run test:native-x86-sse
+```
+
 ## 相关工具
 
 - `npm run render -- <apk>` / `node tools/render-apk.mjs <apk>` — 用 Node 引擎把 APK 渲染成 PNG。

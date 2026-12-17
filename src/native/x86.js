@@ -1262,28 +1262,350 @@ export class X86Cpu {
         else this.xmmF32[info.reg * 4] = this.xmmF64[info.reg * 2];
         return;
       }
+      case 0x6f: case 0x7f: { // movdqa / movdqu（加载与存储）
+        const info = this.modrm();
+        if (opcode === 0x6f) {
+          if (info.isReg) this.copyXmm(info.reg, info.rm, 16);
+          else this.loadXmm(info.reg, info.addr, 16);
+        } else if (info.isReg) {
+          this.copyXmm(info.rm, info.reg, 16);
+        } else {
+          this.storeXmm(info.rm, info.addr, 16);
+        }
+        return;
+      }
+      case 0x50: { // movmskps / movmskpd
+        const info = this.modrm();
+        const double = this.operandSizeOverride && this.repPrefix === 0;
+        let mask = 0;
+        for (let i = 0; i < (double ? 2 : 4); i += 1) {
+          if (this.xmmU32[info.rm * 4 + i * (double ? 2 : 1)] >>> 31) mask |= 1 << i;
+        }
+        this.writeReg(info.reg, this.rexW ? 64 : 32, BigInt(mask));
+        return;
+      }
+      case 0x5b: { // cvtdq2ps / cvtps2dq / cvttps2dq
+        const info = this.modrm();
+        const src = this.sseBytes(info);
+        const srcView = new DataView(src.buffer);
+        const out = new Uint8Array(16);
+        const outView = new DataView(out.buffer);
+        if (!this.operandSizeOverride && this.repPrefix === 0) {
+          for (let i = 0; i < 4; i += 1) outView.setFloat32(i * 4, srcView.getInt32(i * 4, true), true);
+        } else {
+          const truncate = this.repPrefix === 0xf3;
+          for (let i = 0; i < 4; i += 1) {
+            const f = srcView.getFloat32(i * 4, true);
+            let value;
+            if (Number.isNaN(f)) value = -0x80000000;
+            else if (!Number.isFinite(f)) value = f > 0 ? 0x7fffffff : -0x80000000;
+            else value = truncate ? Math.trunc(f) : Math.round(f);
+            outView.setInt32(i * 4, value, true);
+          }
+        }
+        this.sseWrite(info.reg, out);
+        return;
+      }
+      case 0x70: { // pshufd / pshuflw / pshufhw
+        const info = this.modrm();
+        const imm = Number(this.fetch8());
+        const dst = this.sseDstBytes(info.reg);
+        const out = dst.slice();
+        if (this.repPrefix === 0) {
+          for (let i = 0; i < 4; i += 1) {
+            const index = (imm >> (i * 2)) & 3;
+            out.set(dst.subarray(index * 4, index * 4 + 4), i * 4);
+          }
+        } else {
+          const base = this.repPrefix === 0xf2 ? 0 : 8;
+          for (let i = 0; i < 4; i += 1) {
+            const index = (imm >> (i * 2)) & 3;
+            out.set(dst.subarray(base + index * 2, base + index * 2 + 2), base + i * 2);
+          }
+        }
+        this.sseWrite(info.reg, out);
+        return;
+      }
+      case 0x14: case 0x15: { // unpcklps / unpckhps / unpcklpd / unpckhpd
+        const info = this.modrm();
+        this.sseUnpack(info, this.operandSizeOverride ? 8 : 4, opcode === 0x15);
+        return;
+      }
+      case 0xc6: { // shufps / shufpd
+        const info = this.modrm();
+        const imm = Number(this.fetch8());
+        const dst = this.sseDstBytes(info.reg);
+        const src = this.sseBytes(info);
+        const out = new Uint8Array(16);
+        if (this.operandSizeOverride) {
+          for (let i = 0; i < 2; i += 1) {
+            const pick = (imm >> i) & 1;
+            out.set((pick ? src : dst).subarray(i * 8, i * 8 + 8), i * 8);
+          }
+        } else {
+          const picks = [imm & 3, (imm >> 2) & 3, 4 + ((imm >> 4) & 3), 4 + ((imm >> 6) & 3)];
+          picks.forEach((index, i) => {
+            const from = index >= 4 ? src : dst;
+            const at = (index & 3) * 4;
+            out.set(from.subarray(at, at + 4), i * 4);
+          });
+        }
+        this.sseWrite(info.reg, out);
+        return;
+      }
+      case 0x71: case 0x72: case 0x73: { // psrl / psra / psll（立即数形式）
+        const info = this.modrm();
+        const count = Number(this.fetch8());
+        const sub = info.reg & 7;
+        if (opcode === 0x73 && (sub === 3 || sub === 7)) { // psrldq / pslldq
+          const dst = this.sseDstBytes(info.rm);
+          const out = new Uint8Array(16);
+          const shift = Math.min(count, 16);
+          if (sub === 7) out.set(dst.subarray(0, 16 - shift), shift);
+          else out.set(dst.subarray(shift), 0);
+          this.sseWrite(info.rm, out);
+          return;
+        }
+        const elemBytes = opcode === 0x71 ? 2 : opcode === 0x72 ? 4 : 8;
+        const kind = sub === 2 ? 'r' : sub === 4 ? 'a' : sub === 6 ? 'l' : null;
+        if (!kind) throw new Error(`未实现的 x86 打包移位 0x0f ${opcode.toString(16)} /${sub} @0x${(this.rip - 2).toString(16)}`);
+        this.sseShiftImm({ reg: info.rm }, elemBytes, kind, count);
+        return;
+      }
+      case 0xfc: case 0xfd: case 0xfe: { // paddb / paddw / paddd
+        const info = this.modrm();
+        const mask = (1n << BigInt(opcode === 0xfc ? 8 : opcode === 0xfd ? 16 : 32)) - 1n;
+        this.sseElem(info, opcode === 0xfc ? 1 : opcode === 0xfd ? 2 : 4, (a, b) => (a + b) & mask);
+        return;
+      }
+      case 0xf8: case 0xf9: case 0xfa: { // psubb / psubw / psubd
+        const info = this.modrm();
+        const mask = (1n << BigInt(opcode === 0xf8 ? 8 : opcode === 0xf9 ? 16 : 32)) - 1n;
+        this.sseElem(info, opcode === 0xf8 ? 1 : opcode === 0xf9 ? 2 : 4, (a, b) => (a - b) & mask);
+        return;
+      }
+      case 0xd4: { // paddq
+        const info = this.modrm();
+        this.sseElem(info, 8, (a, b) => a + b);
+        return;
+      }
+      case 0xfb: { // psubq
+        const info = this.modrm();
+        this.sseElem(info, 8, (a, b) => a - b);
+        return;
+      }
+      case 0xec: { // paddsb
+        const info = this.modrm();
+        this.sseSaturating(info, 1, true, true);
+        return;
+      }
+      case 0xed: { // paddsw
+        const info = this.modrm();
+        this.sseSaturating(info, 2, true, true);
+        return;
+      }
+      case 0xe8: { // psubsb
+        const info = this.modrm();
+        this.sseSaturating(info, 1, true, false);
+        return;
+      }
+      case 0xe9: { // psubsw
+        const info = this.modrm();
+        this.sseSaturating(info, 2, true, false);
+        return;
+      }
+      case 0xdc: { // paddusb
+        const info = this.modrm();
+        this.sseSaturating(info, 1, false, true);
+        return;
+      }
+      case 0xdd: { // paddusw
+        const info = this.modrm();
+        this.sseSaturating(info, 2, false, true);
+        return;
+      }
+      case 0xd8: { // psubusb
+        const info = this.modrm();
+        this.sseSaturating(info, 1, false, false);
+        return;
+      }
+      case 0xd9: { // psubusw
+        const info = this.modrm();
+        this.sseSaturating(info, 2, false, false);
+        return;
+      }
+      case 0x74: case 0x75: case 0x76: { // pcmpeqb / pcmpeqw / pcmpeqd
+        const info = this.modrm();
+        const bytes = opcode === 0x74 ? 1 : opcode === 0x75 ? 2 : 4;
+        const full = (1n << BigInt(bytes * 8)) - 1n;
+        this.sseElem(info, bytes, (a, b) => (a === b ? full : 0n));
+        return;
+      }
+      case 0x64: case 0x65: case 0x66: { // pcmpgtb / pcmpgtw / pcmpgtd
+        const info = this.modrm();
+        const bytes = opcode === 0x64 ? 1 : opcode === 0x65 ? 2 : 4;
+        const bits = bytes * 8;
+        const full = (1n << BigInt(bits)) - 1n;
+        this.sseElem(info, bytes, (a, b) => (BigInt.asIntN(bits, a) > BigInt.asIntN(bits, b) ? full : 0n));
+        return;
+      }
+      case 0xda: case 0xde: case 0xea: case 0xee: { // pminub / pmaxub / pminsw / pmaxsw
+        const info = this.modrm();
+        const bytes = opcode === 0xda || opcode === 0xde ? 1 : 2;
+        const signed = opcode === 0xea || opcode === 0xee;
+        const bits = bytes * 8;
+        this.sseElem(info, bytes, (a, b) => {
+          const av = signed ? BigInt.asIntN(bits, a) : a;
+          const bv = signed ? BigInt.asIntN(bits, b) : b;
+          const min = opcode === 0xda || opcode === 0xea;
+          const pick = min ? (av < bv ? a : b) : (av > bv ? a : b);
+          return pick;
+        });
+        return;
+      }
+      case 0x60: case 0x61: case 0x62: case 0x6c: // punpcklbw / lwd / ldq / lqdq
+      case 0x68: case 0x69: case 0x6a: case 0x6d: { // punpckhbw / hwd / hdq / hqdq
+        const info = this.modrm();
+        const bytes = opcode === 0x60 || opcode === 0x68 ? 1
+          : opcode === 0x61 || opcode === 0x69 ? 2
+            : opcode === 0x62 || opcode === 0x6a ? 4 : 8;
+        const high = opcode >= 0x68 && opcode <= 0x6d;
+        this.sseUnpack(info, bytes, high);
+        return;
+      }
+      case 0x63: case 0x67: case 0x6b: { // packsswb / packuswb / packssdw
+        const info = this.modrm();
+        const from = opcode === 0x6b ? 4 : 2;
+        this.ssePack(info, from, opcode !== 0x67);
+        return;
+      }
+      case 0xd5: case 0xe5: case 0xf5: case 0xe4: case 0xf4: { // pmullw / pmulhw / pmaddwd / pmulhuw / pmuludq
+        const info = this.modrm();
+        if (opcode === 0xf5) { // pmaddwd
+          const dst = this.sseDstBytes(info.reg);
+          const src = this.sseBytes(info);
+          const out = new Uint8Array(16);
+          const view = new DataView(out.buffer);
+          const dv = new DataView(dst.buffer);
+          const sv = new DataView(src.buffer);
+          for (let i = 0; i < 4; i += 1) {
+            const a0 = dv.getInt16(i * 4, true);
+            const a1 = dv.getInt16(i * 4 + 2, true);
+            const b0 = sv.getInt16(i * 4, true);
+            const b1 = sv.getInt16(i * 4 + 2, true);
+            view.setInt32(i * 4, a0 * b0 + a1 * b1, true);
+          }
+          this.sseWrite(info.reg, out);
+          return;
+        }
+        if (opcode === 0xf4) { // pmuludq：每 64 位取低 32 位做无符号乘法
+          const dst = this.sseDstBytes(info.reg);
+          const src = this.sseBytes(info);
+          const out = new Uint8Array(16);
+          const view = new DataView(out.buffer);
+          const dv = new DataView(dst.buffer);
+          const sv = new DataView(src.buffer);
+          for (let i = 0; i < 2; i += 1) {
+            const a = BigInt(dv.getUint32(i * 8, true));
+            const b = BigInt(sv.getUint32(i * 8, true));
+            const product = a * b;
+            view.setUint32(i * 8, Number(product & 0xffffffffn), true);
+            view.setUint32(i * 8 + 4, Number((product >> 32n) & 0xffffffffn), true);
+          }
+          this.sseWrite(info.reg, out);
+          return;
+        }
+        const high = opcode === 0xe5;
+        const unsigned = opcode === 0xe4;
+        this.sseElem(info, 2, (a, b) => {
+          if (unsigned) return (a * b) >> 16n;
+          const product = BigInt.asIntN(16, a) * BigInt.asIntN(16, b);
+          return BigInt.asUintN(16, high ? product >> 16n : product);
+        });
+        return;
+      }
+      case 0xd7: { // pmovmskb
+        const info = this.modrm();
+        let mask = 0;
+        for (let i = 0; i < 16; i += 1) {
+          if (this.xmm[info.rm * 16 + i] & 0x80) mask |= 1 << i;
+        }
+        this.writeReg(info.reg, this.rexW ? 64 : 32, BigInt(mask));
+        return;
+      }
+      case 0xdb: case 0xdf: case 0xeb: { // pand / pandn / por
+        const info = this.modrm();
+        const dst = this.sseDstBytes(info.reg);
+        const src = this.sseBytes(info);
+        const out = new Uint8Array(16);
+        for (let i = 0; i < 16; i += 1) {
+          if (opcode === 0xdb) out[i] = dst[i] & src[i];
+          else if (opcode === 0xdf) out[i] = (~dst[i] & 0xff) & src[i];
+          else out[i] = dst[i] | src[i];
+        }
+        this.sseWrite(info.reg, out);
+        return;
+      }
+      case 0xe0: case 0xe3: { // pavgb / pavgw
+        const info = this.modrm();
+        this.sseElem(info, opcode === 0xe0 ? 1 : 2, (a, b) => (a + b + 1n) >> 1n);
+        return;
+      }
+      case 0xd1: case 0xd2: case 0xd3: { // psrlw / psrld / psrlq
+        const info = this.modrm();
+        this.sseShift(info, opcode === 0xd1 ? 2 : opcode === 0xd2 ? 4 : 8, 'r');
+        return;
+      }
+      case 0xe1: case 0xe2: { // psraw / psrad
+        const info = this.modrm();
+        this.sseShift(info, opcode === 0xe1 ? 2 : 4, 'a');
+        return;
+      }
+      case 0xf1: case 0xf2: case 0xf3: { // psllw / pslld / psllq
+        const info = this.modrm();
+        this.sseShift(info, opcode === 0xf1 ? 2 : opcode === 0xf2 ? 4 : 8, 'l');
+        return;
+      }
       case 0x6e: { // movd / movq xmm, r/m
         const info = this.modrm();
-        if (this.rexW) this.xmmU64[info.reg * 2] = this.readU64(info.addr);
-        else this.xmmU32[info.reg * 4] = this.readU32(info.addr);
+        if (this.rexW) {
+          this.xmmU64[info.reg * 2] = info.isReg ? this.readReg(info.rm, 64) : this.readU64(info.addr);
+          this.xmmU64[info.reg * 2 + 1] = 0n;
+        } else {
+          this.xmmU32[info.reg * 4] = Number(info.isReg ? this.readReg(info.rm, 32) : this.readU32(info.addr));
+          this.xmmU32[info.reg * 4 + 1] = 0;
+          this.xmmU32[info.reg * 4 + 2] = 0;
+          this.xmmU32[info.reg * 4 + 3] = 0;
+        }
         return;
       }
       case 0x7e: { // movd / movq r/m, xmm
         const info = this.modrm();
-        if (this.rexW) this.writeU64(info.addr, this.xmmU64[info.reg * 2]);
-        else this.writeU32(info.addr, this.xmmU32[info.reg * 4]);
+        if (this.rexW) {
+          const value = this.xmmU64[info.reg * 2];
+          if (info.isReg) this.writeReg(info.rm, 64, value);
+          else this.writeU64(info.addr, value);
+        } else {
+          const value = this.xmmU32[info.reg * 4];
+          if (info.isReg) this.writeReg(info.rm, 32, BigInt(value));
+          else this.writeU32(info.addr, value);
+        }
         return;
       }
-      case 0xd6: { // movq xmm, xmm/m64
+      case 0xd6: { // movq xmm, xmm/m64（高 64 位清零）
         const info = this.modrm();
-        this.xmmU64[info.reg * 2] = this.readU64(info.addr);
+        const value = info.isReg ? this.xmmU64[info.rm * 2] : this.readU64(info.addr);
+        this.xmmU64[info.reg * 2] = value;
+        this.xmmU64[info.reg * 2 + 1] = 0n;
         return;
       }
       case 0xef: { // pxor
         const info = this.modrm();
-        for (let i = 0; i < 4; i += 1) {
-          this.xmmU32[info.reg * 4 + i] ^= this.readU32(info.addr + i * 4);
-        }
+        const dst = this.sseDstBytes(info.reg);
+        const src = this.sseBytes(info);
+        const out = new Uint8Array(16);
+        for (let i = 0; i < 16; i += 1) out[i] = dst[i] ^ src[i];
+        this.sseWrite(info.reg, out);
         return;
       }
       default:
@@ -1309,6 +1631,150 @@ export class X86Cpu {
     for (let i = 0; i < bytes; i += 4) {
       this.writeU32(addr + i, this.xmmU32[reg * 4 + i / 4]);
     }
+  }
+
+  /** 饱和加减（paddsb/psubusw 等）。signed 决定元素是否有符号，add 决定加还是减。 */
+  sseSaturating(info, elemBytes, signed, add) {
+    const bits = elemBytes * 8;
+    const mask = (1n << BigInt(bits)) - 1n;
+    const low = signed ? -(1n << BigInt(bits - 1)) : 0n;
+    const high = signed ? (1n << BigInt(bits - 1)) - 1n : mask;
+    this.sseElem(info, elemBytes, (a, b) => {
+      const av = signed ? BigInt.asIntN(bits, a) : a;
+      const bv = signed ? BigInt.asIntN(bits, b) : b;
+      let result = add ? av + bv : av - bv;
+      if (result < low) result = low;
+      if (result > high) result = high;
+      return BigInt.asUintN(bits, result);
+    });
+  }
+
+  /** PACKSSWB / PACKUSWB / PACKSSDW：把目标与源的元素截断/饱和成更窄的元素。 */
+  ssePack(info, fromBytes, signed) {
+    const toBytes = fromBytes / 2;
+    const fromBits = fromBytes * 8;
+    const toBits = toBytes * 8;
+    const low = signed ? -(1n << BigInt(toBits - 1)) : 0n;
+    const high = signed ? (1n << BigInt(toBits - 1)) - 1n : (1n << BigInt(toBits)) - 1n;
+    const dst = this.sseDstBytes(info.reg);
+    const src = this.sseBytes(info);
+    const out = new Uint8Array(16);
+    const readLane = (arr, lane) => {
+      let value = 0n;
+      for (let i = fromBytes - 1; i >= 0; i -= 1) value = (value << 8n) | BigInt(arr[lane * fromBytes + i]);
+      return BigInt.asIntN(fromBits, value);
+    };
+    const lanesPerReg = 16 / fromBytes;
+    let outLane = 0;
+    for (const arr of [dst, src]) {
+      for (let lane = 0; lane < lanesPerReg; lane += 1) {
+        let value = readLane(arr, lane);
+        if (value < low) value = low;
+        if (value > high) value = high;
+        const v = BigInt.asUintN(toBits, value);
+        for (let i = 0; i < toBytes; i += 1) {
+          out[outLane * toBytes + i] = Number((v >> BigInt(i * 8)) & 0xffn);
+        }
+        outLane += 1;
+      }
+    }
+    this.sseWrite(info.reg, out);
+  }
+
+  /** 取 SSE 源操作数（寄存器或内存）的 16 字节。 */
+  sseBytes(info) {
+    const out = new Uint8Array(16);
+    if (info.isReg) {
+      out.set(this.xmm.subarray(info.rm * 16, info.rm * 16 + 16));
+    } else {
+      for (let i = 0; i < 16; i += 1) out[i] = this.readU8(info.addr + i);
+    }
+    return out;
+  }
+
+  /** 取目标 XMM 的 16 字节。 */
+  sseDstBytes(reg) {
+    return this.xmm.slice(reg * 16, reg * 16 + 16);
+  }
+
+  /** 把 16 字节写回目标 XMM。 */
+  sseWrite(reg, bytes) {
+    this.xmm.set(bytes, reg * 16);
+  }
+
+  /** 逐元素整数运算（elemBytes = 1/2/4/8），回调拿到无符号 BigInt。 */
+  sseElem(info, elemBytes, fn) {
+    const dst = this.sseDstBytes(info.reg);
+    const src = this.sseBytes(info);
+    const out = new Uint8Array(16);
+    const lanes = 16 / elemBytes;
+    const mask = (1n << BigInt(elemBytes * 8)) - 1n;
+    for (let lane = 0; lane < lanes; lane += 1) {
+      let a = 0n;
+      let b = 0n;
+      for (let i = elemBytes - 1; i >= 0; i -= 1) {
+        a = (a << 8n) | BigInt(dst[lane * elemBytes + i]);
+        b = (b << 8n) | BigInt(src[lane * elemBytes + i]);
+      }
+      const value = fn(a, b, BigInt(elemBytes * 8)) & mask;
+      for (let i = 0; i < elemBytes; i += 1) {
+        out[lane * elemBytes + i] = Number((value >> BigInt(i * 8)) & 0xffn);
+      }
+    }
+    this.sseWrite(info.reg, out);
+  }
+
+  /** PUNPCK 系列：按元素交错目标与源的低半/高半。 */
+  sseUnpack(info, elemBytes, high) {
+    const dst = this.sseDstBytes(info.reg);
+    const src = this.sseBytes(info);
+    const lanes = 8 / elemBytes;
+    const start = high ? 8 : 0;
+    const out = new Uint8Array(16);
+    for (let lane = 0; lane < lanes; lane += 1) {
+      for (let i = 0; i < elemBytes; i += 1) {
+        out[(lane * 2) * elemBytes + i] = dst[start + lane * elemBytes + i];
+        out[(lane * 2 + 1) * elemBytes + i] = src[start + lane * elemBytes + i];
+      }
+    }
+    this.sseWrite(info.reg, out);
+  }
+
+  /**
+   * PSRL / PSRA / PSLL：按元素逻辑右移、算术右移、左移。
+   *
+   * count 取自源操作数低 64 位；超过元素位宽时逻辑移位得 0、算术右移得符号位。
+   */
+  sseShift(info, elemBytes, kind) {
+    const src = this.sseBytes(info);
+    let count = 0;
+    for (let i = 7; i >= 0; i -= 1) count = count * 256 + src[i];
+    this.sseShiftImm(info, elemBytes, kind, count);
+  }
+
+  /** 立即数形式的打包移位（0F 71/72/73 的 reg 字段选子操作）。 */
+  sseShiftImm(info, elemBytes, kind, count) {
+    const dst = this.sseDstBytes(info.reg);
+    const bits = elemBytes * 8;
+    const mask = (1n << BigInt(bits)) - 1n;
+    const out = new Uint8Array(16);
+    for (let lane = 0; lane < 16 / elemBytes; lane += 1) {
+      let value = 0n;
+      for (let i = elemBytes - 1; i >= 0; i -= 1) value = (value << 8n) | BigInt(dst[lane * elemBytes + i]);
+      let result;
+      if (count === 0) result = value;
+      else if (kind === 'l') result = count >= bits ? 0n : (value << BigInt(count)) & mask;
+      else if (kind === 'r') result = count >= bits ? 0n : value >> BigInt(count);
+      else {
+        const signed = BigInt.asIntN(bits, value);
+        if (count >= bits) result = BigInt.asUintN(bits, signed < 0n ? -1n : 0n);
+        else result = BigInt.asUintN(bits, signed >> BigInt(count));
+      }
+      for (let i = 0; i < elemBytes; i += 1) {
+        out[lane * elemBytes + i] = Number((result >> BigInt(i * 8)) & 0xffn);
+      }
+    }
+    this.sseWrite(info.reg, out);
   }
 
   /**
