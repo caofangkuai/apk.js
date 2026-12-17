@@ -85,7 +85,7 @@ const ARM32_RET_I32_EXPECT = 0x12345678;
  * ARM32 VFP 三元运算探针（clang --target=armv7a-linux-gnueabihf -mfloat-abi=softfp
  * -mthumb -mfpu=vfpv3 编译，含内联汇编）。三个函数依次是：
  *   cross3(a, b, out)         —— vmul + vmls 的叉积（out[0]=a2*b1-a1*b2 ...）
- *   probe_vnmls(p)            —— vnmls.f32 s0, s2, s4，即 Vd = Vd - Vn*Vm
+ *   probe_vnmls(p)            —— vnmls.f32 s0, s2, s4，即 Vd = Vn*Vm - Vd
  *   probe_vnmla(p)            —— vnmla.f32 s0, s2, s4，即 Vd = -(Vd + Vn*Vm)
  * 这两个指令曾经被解释器写反，导致 360 跑分王 3D 场景的相机 lookAt 矩阵退化。
  */
@@ -178,8 +178,10 @@ function runArm32Return() {
 /**
  * ARM32 VFP 的 VNMLS / VNMLA 语义，以及用它们算出来的叉积。
  *
- * VNMLS: Vd = Vd - Vn*Vm；VNMLA: Vd = -(Vd + Vn*Vm)。两者曾被写反，
- * 交叉相乘整体变号，lookAt 矩阵退化成不可逆矩阵。
+ * VNMLS: Vd = Vn*Vm - Vd；VNMLA: Vd = -(Vd + Vn*Vm)。
+ * 这两个指令的语义用 qemu（unicorn, cortex-a15）对拍确认：vnmls d0<3>,d1<5>,d2<7> → 32，
+ * vnmla → -38。早前把 VNMLS 当成 Vd - Vn*Vm，360 跑分王的 setRotationRadians 用它拼
+ * 欧拉角旋转矩阵，结果骨骼矩阵行列式不为 1（列长 0.3~1.5、点积非 0），恐龙模型被拉成针状。
  */
 function runArm32Vfp() {
   const runtime = createRuntime();
@@ -204,7 +206,7 @@ function runArm32Vfp() {
   writeFloats(p, [7, 2, 3]);
   const readFloatReturn = (result) => new Float32Array(Uint32Array.of(result.cpu.readReturnF32Bits() >>> 0).buffer)[0];
   const mls = runtime.callNative(MACHINE.ARM, (CODE_ADDR + ARM32_VFP_OFFSETS[1]) | 1, [{ size: 1, value: p }], 'F');
-  assert.equal(readFloatReturn(mls), 1, 'VNMLS 应为 Vd - Vn*Vm');
+  assert.equal(readFloatReturn(mls), -1, 'VNMLS 应为 Vn*Vm - Vd');
   const mla = runtime.callNative(MACHINE.ARM, (CODE_ADDR + ARM32_VFP_OFFSETS[2]) | 1, [{ size: 1, value: p }], 'F');
   assert.equal(readFloatReturn(mla), -13, 'VNMLA 应为 -(Vd + Vn*Vm)');
 }
