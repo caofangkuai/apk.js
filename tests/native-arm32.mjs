@@ -292,4 +292,29 @@ function runHalfwordProgram(halfwords) {
   assert.equal(r3, 0, `CBNZ（0xbb，大偏移）分支不符：实际 ${r3}，期望 0`);
 }
 
+{
+  // 死循环必须被 maxInstructions 拦住。run() 现在每 1024 条指令才查一次上限
+  // （省掉每条指令两次属性访问），这里钉住「放宽检查频率后仍然会抛」。
+  const base = CODE_ADDR + 0x6000;
+  const runtime = new NativeRuntime(null, { maxInstructions: 5000 });
+  runtime.memory.writeBytes(base, new Uint8Array([0xfe, 0xe7])); // b .（原地跳）
+  const cpu = runtime.createCpu(MACHINE.ARM, runtime.memory, {
+    thumb: true,
+    sp: 0x7ff00000,
+    returnAddress: 0xfffffff0,
+    maxInstructions: 5000,
+  });
+  cpu.r[14] = 0xfffffff0;
+  cpu.pc = base;
+  let threw = null;
+  try {
+    cpu.run();
+  } catch (error) {
+    threw = error;
+  }
+  assert.ok(threw, '死循环应被 maxInstructions 拦截');
+  assert.match(String(threw?.message ?? threw), /指令数超限/);
+  assert.ok(cpu.instructionCount > 5000, '超限后 instructionCount 应大于上限');
+}
+
 console.log('native-arm32: ok');

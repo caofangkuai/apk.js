@@ -57,6 +57,28 @@ function vfpRegDouble(field, extra) {
   return ((field & 0xf) | ((extra & 1) << 4)) & 31;
 }
 
+/**
+ * VFP 二元运算：op 1=mla 2=mls 3=vnmls 4=vnmla 5=mul 6=nmul 7=add 8=sub 9=div。
+ *
+ * 原来是先拼一个操作名字符串再走 if/else 字符串比较链，VFP 密集的顶点变换里
+ * 每条浮点指令都要比较好几次字符串。改成数字码 + switch（V8 编成跳转表）。
+ * 语义：VMLA `d+a*b`、VMLS `d-a*b`、VNMLS `a*b-d`、VNMLA `-(d+a*b)`（qemu/unicorn 对拍）。
+ */
+function vfpBinary(op, a, b, d) {
+  switch (op) {
+    case 1: return d + a * b;
+    case 2: return d - a * b;
+    case 3: return a * b - d;
+    case 4: return -(d + a * b);
+    case 5: return a * b;
+    case 6: return -(a * b);
+    case 7: return a + b;
+    case 8: return a - b;
+    case 9: return a / b;
+    default: return -(d + a * b);
+  }
+}
+
 export class ArmCpu {
   constructor(memory, runtime, options = {}) {
     this.memory = memory;
@@ -591,7 +613,9 @@ export class ArmCpu {
       }
       this.step();
       steps++;
-      if (this.instructionCount > this.maxInstructions) {
+      // 每条指令都读一次 instructionCount/maxInstructions 意义不大，
+      // 每 1024 条查一次足够拦住死循环，也让热循环少两次属性访问。
+      if ((steps & 0x3ff) === 0 && this.instructionCount > this.maxInstructions) {
         throw new Error(`原生代码执行指令数超限(${this.maxInstructions})，pc=0x${this.instrPc.toString(16)}`);
       }
     }
@@ -631,7 +655,8 @@ export class ArmCpu {
       } else {
         this.stepThumb16(hw, pc, nextPc);
       }
-      this.advanceIt();
+      // IT 块之外（绝大多数指令）不需要每次调 advanceIt。
+      if (this.itstate !== 0 || this._skipItAdvance) this.advanceIt();
     } else {
       if (pc & 3) {
         // ARM 指令要求 4 字节对齐，容错向下对齐
@@ -2374,54 +2399,23 @@ export class ArmCpu {
 
     // 二元算术运算: vmla/vmls/vnmul/vnmla/vnmls/vmul/vadd/vsub/vdiv
     if (opc1 === 0 || opc1 === 1 || opc1 === 2 || opc1 === 3 || opc1 === 8) {
-      let op;
-      if (opc1 === 0) op = opBit6 ? 'mls' : 'mla';
-      else if (opc1 === 1) op = opBit6 ? 'vnmla' : 'vnmls';
-      else if (opc1 === 2) op = opBit6 ? 'nmul' : 'mul';
-      else if (opc1 === 3) op = opBit6 ? 'sub' : 'add';
-      else op = opBit6 ? 'nmla' : 'div';
+      const op = opc1 === 0 ? (opBit6 ? 2 : 1)
+        : opc1 === 1 ? (opBit6 ? 4 : 3)
+          : opc1 === 2 ? (opBit6 ? 6 : 5)
+            : opc1 === 3 ? (opBit6 ? 8 : 7)
+              : (opBit6 ? 4 : 9);
       if (sz) {
         const vd = double(vdField, dBit);
-        const vn = double(vnField, nBit);
-        const vm = double(vmField, mBit);
-        const a = this.dToDouble(vn);
-        const b = this.dToDouble(vm);
+        const a = this.dToDouble(double(vnField, nBit));
+        const b = this.dToDouble(double(vmField, mBit));
         const d = this.dToDouble(vd);
-        let result;
-        if (op === 'add') result = a + b;
-        else if (op === 'sub') result = a - b;
-        else if (op === 'mul') result = a * b;
-        else if (op === 'nmul') result = -(a * b);
-        else if (op === 'div') result = a / b;
-        else if (op === 'mla') result = d + a * b;
-        else if (op === 'mls') result = d - a * b;
-        // VNMLA: Vd = -(Vd + Vn*Vm)；VNMLS: Vd = Vn*Vm - Vd
-        // （用 qemu/unicorn 对拍确认：vnmls d0<3>,d1<5>,d2<7> → 32，vnmla → -38）
-        else if (op === 'vnmla') result = -(d + a * b);
-        else if (op === 'vnmls') result = a * b - d;
-        else result = -(d + a * b);
-        this.setDFromDouble(vd, result);
+        this.setDFromDouble(vd, vfpBinary(op, a, b, d));
       } else {
         const vd = single(vdField, dBit);
-        const vn = single(vnField, nBit);
-        const vm = single(vmField, mBit);
-        const a = this.sToFloat(vn);
-        const b = this.sToFloat(vm);
+        const a = this.sToFloat(single(vnField, nBit));
+        const b = this.sToFloat(single(vmField, mBit));
         const d = this.sToFloat(vd);
-        let result;
-        if (op === 'add') result = a + b;
-        else if (op === 'sub') result = a - b;
-        else if (op === 'mul') result = a * b;
-        else if (op === 'nmul') result = -(a * b);
-        else if (op === 'div') result = a / b;
-        else if (op === 'mla') result = d + a * b;
-        else if (op === 'mls') result = d - a * b;
-        // VNMLA: Vd = -(Vd + Vn*Vm)；VNMLS: Vd = Vn*Vm - Vd
-        // （用 qemu/unicorn 对拍确认：vnmls d0<3>,d1<5>,d2<7> → 32，vnmla → -38）
-        else if (op === 'vnmla') result = -(d + a * b);
-        else if (op === 'vnmls') result = a * b - d;
-        else result = -(d + a * b);
-        this.setSFromFloat(vd, result);
+        this.setSFromFloat(vd, vfpBinary(op, a, b, d));
       }
       return;
     }

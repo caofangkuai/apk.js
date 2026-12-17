@@ -95,10 +95,12 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 - **AArch64 Advanced SIMD（`tests/native-arm64-simd.mjs`）**：补上 CMEQ/CMGT/CMHI（比较）、SABD/SABA（绝对差/绝对差累加）、TBL/TBX（按索引查表，越界分别为 0/保留原值）、SDOT/UDOT（dotprod）、SADALP/UADALP（成对相加后累加到宽一倍 lane），以及结构访存 LD1/ST1（1~4 个寄存器、Q=0 的 8 字节形式、立即数/寄存器后变址）、LD2/ST2（按元素交错）、LD1R（元素广播）。夹具用 clang `-march=armv8.2-a+dotprod` 生成真实机器码，真值来自 unicorn 单步执行（`emu_start` 的 `until` 会执行到 UDF，要用 `count=1` 单步到 PC==until；unicorn 没有 dotprod，SDOT 期望值按 ISA 定义手算）。同一份夹具还锁住了两个真实缺陷的修复：`sub sp, sp, #imm` / `add xN, sp, #imm` 里 Rn/Rd=31 是 SP 不是 XZR（原来当 XZR 处理，栈帧不调整，函数什么都不写）；SMAX/SMIN/SMAXV/SMINV 原来按无符号比较，负元素取错。分派顺序上结构访存的 `0Q0011000L`/`0Q0011010L` 两组 bit24=1，**必须在 `immediateForm`（MOVI）之前判**，否则 LD1R 会被当成 MOVI 把寄存器清零。
 - **x86 SSE/SSE2（`tests/native-x86-sse.mjs`）**：`execute0F` 补上打包整数运算 `padd/psub`（b/w/d/q 与饱和变体）、`pcmpeq/pcmpgt`、`punpck*`、`packsswb/packuswb/packssdw`、`pshufd/pshuflw/pshufhw`、立即数与寄存器形式的 `psrl/psra/psll`（含 `psrldq/pslldq`）、`pmax/min`（ub/sw）、`pmaddwd/pmullw/pmulhw/pmulhuw/pmuludq`、`pavgb/pavgw`、`pand/pandn/por`、`pmovmskb/movmskps`、`shufps/shufpd`、`unpcklps/hps/lpd/hpd`、`cvtdq2ps/cvtps2dq/cvttps2dq`、`movdqa/movdqu` 加载存储。顺手修掉 `movd/movq`（0F 6E/7E）与 `pxor`/`movq`（0F D6）在**寄存器形态**下误用 `info.addr`（mod=11 时 addr 是 0，会读写 0 号地址）；`movd` 还要按 x86 语义把 XMM 高位清零。夹具用 clang `--target=i386-none-elf -march=pentium4` 生成，真值取自 unicorn i386（注意压栈顺序要按 cdecl 反着来：先 b、a、o、返回地址，`[esp]` 才是返回地址）。
 - **文本测量缓存（页面级最大热点，`tests/text-measure.mjs`）**：`measureTextWidth` 原来只把「字符宽度估算」这条兜底结果写进缓存，真正从 Canvas 量到的宽度直接 `return`，等于缓存从来没生效。Canvas 的 `measureText` 在 Node 侧走 Pango 整形，单次 40~75µs，而 `TextView.onMeasure` / `wrapText` 每帧都要重复量同一批文案——跑分王 3D 页 12 秒里量了 19.4 万次、光这一项占 13.8s。现在测量结果回填缓存，满了按插入顺序淘汰最旧 1024 条（`TEXT_MEASURE_CACHE_EVICT`）而不是整体 `clear()`，否则静态文案也会被周期性清掉重测。修复后同一页面只有 24 次 measureText。
-- **ARM32 解释器热路径（地板 33.7→25ns/指令，顶点变换夹具 78→65ns/指令）**：
+- **ARM32 解释器热路径（地板 33.7→25ns/指令，顶点变换夹具 4.58→3.98ms）**：
   - Thumb-16 分派由 if 链改成分组 `switch (hw >> 12)`（V8 编译成跳转表），`thumb16Misc` 同样按 `bit15:8` 分派并把 IT/NOP 与 PUSH/POP 放最前；`thumb16Alu` 之外的常用格式（MOV/CMP 立即数、LDR/STR 立即数、条件分支、LDM/STM）都内联在 switch 里。
   - Thumb-32 取指改成一次 `readU32`（一次查页拿两个半字），且 `step()` 里直接把 VFP/协处理器（`0xec00~0xefff`）分派给 `execVfpWord`，省掉 `stepThumb32` 调用与它前面的位测试；两者编码区间不重叠（分支要求 `hw1 & 0xf800 == 0xf000`）。
   - VFP 寄存器数组上再挂 `Float32Array`/`Float64Array` 视图（小端下 `d(n)` 就是 `sf64[n]`），浮点读写不再走 DataView；`execVfpDataProc` 里的 `single/double` 寄存器号映射提到模块级（原来每条浮点指令新建两个箭头函数）；`NativeMemory.readF32/readF64` 不再每次 `new ArrayBuffer`；`NativeRuntime.isStub` 先判 `[0x70000000, nextStub)` 区间再查 Map（分支指令每条都要问一次）。
+  - `run()` 不再每条指令都读 `instructionCount`/`maxInstructions`，改成每 1024 条查一次（死循环仍会抛，`tests/native-arm32.mjs` 用一个原地跳的死循环夹具钉住）；`step()` 里 IT 状态为 0（绝大多数指令）时跳过 `advanceIt` 调用。
+  - VFP 二元运算（vmla/vmls/vnmul/vnmla/vnmls/vmul/vadd/vsub/vdiv）原来先拼操作名字符串再走 if/else 比较链，现在按 `opc1`+bit6 映射成数字 op 码交给模块级 `vfpBinary()` 的 switch；单/双精度只差取寄存器视图，代码合成一份。
   - **踩过的坑**：CBZ/CBNZ 的编码是 `1011 n i 01 imm5 Rn`，bit11 是「非零」标志、bit9 是偏移高位，因此有 `0xb1/0xb3`（bit9=0）与 `0xb9/0xbb`（bit9=1）两组前缀，`0xbb` 只在跳过 ≥64 字节时出现，编译器夹具碰不到。改 switch 时只写了 `0xb1/0xb3`，跑分王 3D 页立刻抛「未知 Thumb-16 杂项指令 0xbb58」。`tests/native-arm32.mjs` 现在用手工半字钉住四种前缀 + 条件不成立时不跳。
 - **视觉回归门禁（`npm run smoke:gate` / `npm run shots:check`）**：`tools/image-diff.mjs` 导出 `diffImages(baseline, candidate, diffPath, threshold)`（单像素 RGB+A 差值和 > 12 记为变化，默认超过 1% 判失败，缺基线也算失败；差分图写 `image-debug/diff/`）。两条门禁共用这套口径：
   - `tools/apk-smoke.mjs` 的 `--baseline=<目录>` / `--threshold=<占比>`：devinfo 的 18 页基线在 `screenshots/smoke/devinfo/`，同一台机器两次冒烟字节级一致（已核对 md5）。
@@ -110,7 +112,7 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 
 ## 下一步（按优先级）
 
-1. **原生解释器继续提速**：分派地板已经压到 25ns/指令（见「当前状态」），3D 页每帧 1.25s 里解释器仍占约 86%，GL 只有约 0.2s——**不要再优化 `fillTriangle`**。下一步要靠按 pc 缓存译码结果（threaded dispatch）或对热点基本块做轻量 JIT，才能再有倍数级收益；顺手可查 `addWithCarry`/`thumbExpandImmCarry` 返回的对象在 V8 里是否被标量替换。
+1. **原生解释器继续提速**：分派地板已经压到 25ns/指令（见「当前状态」），3D 页每帧 1.25s 里解释器仍占约 86%，GL 只有约 0.2s——**不要再优化 `fillTriangle`**。`addWithCarry` 返回的对象已确认被 V8 标量替换（`nop` 与 `adds r0,#1` 的地板同为 25ns），继续抠单条指令收益有限；下一步要靠按 pc 缓存译码结果（threaded dispatch）或对热点基本块做轻量 JIT，才能再有倍数级收益。
 2. **x86 AVX / 其余 SSE**：SSE/SSE2 的打包整数与常用搬运已补（见「当前状态」），还缺 VEX 编码的 AVX（`vmovups/vaddps/vpaddd` 等）与 SSSE3/SSE4 的 `pshufb/pblendw/pmulld` 一类指令。
 3. **x87 精度**：当前用 JS double 模拟 80 位扩展精度，累加型基准有舍入差异。
 4. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`；Markor 日志里 `android.database.DataSetObservable.notifyChanged()`、`ThreadPoolExecutor.<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V` 仍未绑定。
