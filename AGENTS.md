@@ -46,6 +46,7 @@ npm run test:native-arch      # 多架构解释器夹具回归
 npm run test:native-arm32     # ARM32 Thumb/ARM 双编码系统化回归
 npm run test:native-arm64-simd # AArch64 Advanced SIMD（CMEQ/SABD/SABA/TBL/TBX/SDOT/SADALP）
 npm run test:native-x86-sse   # x86 SSE/SSE2 打包整数（paddd/pcmpeqd/pshufd/pack* 等）
+npm run test:native-x86-avx   # x86 AVX（VEX 编码：ymm 搬运/三操作数算术/广播）
 npm run test:text-measure     # 文本测量缓存（Canvas measureText 不得重复调用）
 npm run check:playground      # playground.html DOM id 与内联脚本语法
 npm run site                  # 构建完整站点（会检查文档死链/资源路径）
@@ -124,13 +125,17 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
   - `writeFpExtended` 的尾数缩放因子写错（`16382 - (e-16383)`），`fstpt` 存出的 10 字节是垃圾。现在从 double 的位模式精确展开：规格化数尾数 = `整数位 | (52 位小数 << 11)`、指数 `exp2-1023+16383`；double 次正规数左移到整数位；`Inf/NaN` 分别是 `0x8000000000000000`/`0xc000…`。
   - 顺带修的：缺 `FLDZ`（D9 EE）与 32 位 `INC/DEC r32`（0x40~0x4F）导致 `gcc -m32` 的循环直接抛「未实现的 x87 转义指令」/「未知指令」；`DC C0+i` 寄存器形式应写回 **ST(i)** 而不是 st(0)（`fadd st,st(1)` 累加循环的结果留在 st(0)）。注意 `0F 40..4F` 是 `CMOVcc`，不要和单字节 `INC/DEC` 混在一起。
   - **精度结论（保持 double 承载）**：能被 double 精确表示的值（`0.5L*4`、`-0.75L*3`）`fstpt` 的 10 字节与 unicorn 逐字节一致；`0.1L` 存回时低 11 位尾数是 0（`…d000` vs 真机 `…cccc`，即 double 的 53 位有效位）；1e6 次累加真机 `100000.00000000087`、模拟器 `100000.00000133288`（等价于 double 累加），相对误差约 `1.3e-11`。要再准需 double-double 模拟 64 位尾数，目前收益不值得。
+- **x86 AVX（VEX 编码，`tests/native-x86-avx.mjs`）**：`decode()` 解析两字节 `C5` / 三字节 `C4` 前缀（R/X/B 取反、vvvv 取反、L 选 128/256 位、pp 映射原来的 66/F3/F2），`executeVex` 走 0F 表、`executeVexMap` 走 0F 38/0F 3A 表。已实现 `vmovups/vmovdqu/vmovss/vmovsd`、`vaddps/vsubps/vmulps/vdivps/vminps/vmaxps/vsqrtps`（ps/pd/ss/sd）、`vandps/vandnps/vorps/vxorps`、`vpaddd/vpsubd/vpaddq`、`vpcmpeqb/w/d`、`vcmpps`+`vblendvps/vblendvpd/vpblendvb`、`vpermilps`、`vpshufd`、`vbroadcastss/sd/f128`/`vpbroadcastd`、`vinsertf128/vextractf128`、`vzeroupper/vzeroall`。
+  - YMM 高 128 位单独存 `ymmHi`（xmm 仍是 16 字节一行的老布局，SSE 路径不用改）：VEX.128 写目标时清零高半，老 SSE 不动它，`copyStateFrom` 一起复制。
+  - **踩过的坑**：两字节 VEX 的第二个字节 bit7 是 **R 不是 W**，照 C4 的布局读 W 会把 `vaddps` 当 `vaddpd`（结果全是垃圾，且不报错）；`0F 3A` 的 imm8 在 **ModRM 之后**，提前 fetch 会把 ModRM 当 imm（`vpermilps` 静默读错寄存器）；`vpermilps` 的立即数形式是 `0F 3A 04`，`0F 38 0C` 是变量形式。
+  - 真值来源：夹具（clang `-mavx2` 的 i386 机器码）同一份 C 在宿主原生编译执行取输出；unicorn 2.1.4 的 i386 不支持 AVX（`UC_ERR_INSN_INVALID`），不能像 SSE 那样对拍。
 - **覆盖率基线**：587 个类 / 14765 个方法键（`npm run docs:coverage`）。
-- **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、text-measure、image-diff、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32、native-arm64-simd、native-x86-sse。
+- **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、text-measure、image-diff、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32、native-arm64-simd、native-x86-sse、native-x86-avx。
 
 ## 下一步（按优先级）
 
 1. **原生解释器继续提速**：分派地板已经压到 25ns/指令（见「当前状态」），3D 页每帧 1.25s 里解释器仍占约 86%，GL 只有约 0.2s——**不要再优化 `fillTriangle`**。`addWithCarry` 返回的对象已确认被 V8 标量替换（`nop` 与 `adds r0,#1` 的地板同为 25ns），继续抠单条指令收益有限；下一步要靠按 pc 缓存译码结果（threaded dispatch）或对热点基本块做轻量 JIT，才能再有倍数级收益。
-2. **x86 AVX**：SSE/SSE2 打包整数、SSSE3/SSE4.1 的 `pshufb/pblendw/pmulld/palignr` 与 0F 38/0F 3A 三字节 opcode 已补（见「当前状态」），还缺 VEX 编码的 AVX（`vmovups/vaddps/vpaddd` 等，2/3 字节 VEX 前缀 + `L` 位）。
+2. **x86 其余 SIMD**：AVX（VEX）常用子集已补（见「当前状态」），还缺 AVX2 的 `vpermd/vpgatherdd/vperm2i128`、AVX512 与 `vcvtdq2ps/vcvtps2dq` 一类转换指令；遇到真实 `.so` 用到再按夹具补。
 3. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`（APK 未入库，可从 GitHub Releases 下载）；Markor 的 5 参 `ThreadPoolExecutor` 构造已补，但点「跳过」后主界面视图树为空（多 Activity 切换后 decor 根没内容），需要继续查。
 4. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步，并确认 `npm run shots:check` 仍通过。当前 13 张；再扩时优先 devinfo 的其他标签页、Fossify Calculator 的历史记录/换算结果，避开需要 ViewPager 平滑滚动的页面（见「Tested apps 截图」里的说明）。
 5. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。已知待补：`EditText.getText()` 返回可变 Editable（现在返回 JS 字符串，应用调 `clear()/append()` 会记录未绑定）；ViewPager 的 `smoothScrollTo` 在冻结 `performance.now` 时动画不推进（截图工具因此放弃 Clock 标签页）。

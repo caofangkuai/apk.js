@@ -110,6 +110,15 @@ export class X86Cpu {
     this.xmmF64 = new Float64Array(this.xmm.buffer);
     this.xmmU32 = new Uint32Array(this.xmm.buffer);
     this.xmmU64 = new BigUint64Array(this.xmm.buffer);
+    // AVX 的 YMM 高 128 位：与 xmm 分开存（xmm 仍是每寄存器 16 字节的连续数组，
+    // 老 SSE 路径不用改）。VEX.128 指令会把它清零，老 SSE 指令保持原值。
+    this.ymmHi = new Uint8Array(16 * 16);
+    this.ymmHiF32 = new Float32Array(this.ymmHi.buffer);
+    this.ymmHiF64 = new Float64Array(this.ymmHi.buffer);
+    this.ymmHiU32 = new Uint32Array(this.ymmHi.buffer);
+    this.ymmHiU64 = new BigUint64Array(this.ymmHi.buffer);
+    /** 当前指令的 VEX 前缀（null 表示不是 VEX 编码）。 */
+    this.vex = null;
     // x87 浮点栈：8 层，数组末尾即 st(0)。
     this.fpStack = [];
     // 控制字（低 10 位有效，默认舍入到最近偶数）与状态字（C0=bit8、C2=bit10、C3=bit14）。
@@ -277,6 +286,7 @@ export class X86Cpu {
   copyStateFrom(other) {
     this.r.set(other.r);
     this.xmm.set(other.xmm);
+    this.ymmHi.set(other.ymmHi);
     this.zf = other.zf;
     this.cf = other.cf;
     this.sf = other.sf;
@@ -490,6 +500,7 @@ export class X86Cpu {
     this.rexR = 0;
     this.rexX = 0;
     this.rexB = 0;
+    this.vex = null;
     for (;;) {
       const byte = this.readU8(this.rip);
       if (byte === 0x66) { this.rip = (this.rip + 1) >>> 0; this.operandSizeOverride = true; this.operandSize = 16; continue; }
@@ -498,6 +509,12 @@ export class X86Cpu {
         this.rip = (this.rip + 1) >>> 0; continue;
       }
       if (byte === 0xf2 || byte === 0xf3) { this.repPrefix = byte; this.rip = (this.rip + 1) >>> 0; continue; }
+      if (byte === 0xc4 || byte === 0xc5) {
+        // VEX 前缀：后面紧跟 opcode（没有 0F 字节），由 vex.mm 决定映射表。
+        this.rip = (this.rip + 1) >>> 0;
+        this.readVex(byte);
+        continue;
+      }
       if (this.bits === 64 && byte >= 0x40 && byte <= 0x4f) {
         this.rex = byte;
         this.rexW = (byte & 0x08) !== 0;
@@ -511,12 +528,56 @@ export class X86Cpu {
       break;
     }
     const opcode = this.fetch8();
+    if (this.vex) {
+      const vex = this.vex;
+      this.vex = null;
+      if (vex.mm === 1) this.executeVex(opcode, vex);
+      else this.executeVexMap(opcode, vex);
+      return;
+    }
     if (opcode === 0x0f) {
       const opcode2 = this.fetch8();
       this.execute0F(opcode2);
       return;
     }
     this.executeOneByte(opcode);
+  }
+
+  /**
+   * 解析 VEX 前缀（C5 两字节 / C4 三字节）。
+   *
+   * 位域：R/X/B 是**取反**的扩展位（和 REX 一样映射到 rexR/rexX/rexB），
+   * vvvv 是取反的第二个源寄存器，L 选 128/256 位，pp 编码原来的 66/F3/F2 前缀。
+   */
+  readVex(first) {
+    const b1 = this.fetch8();
+    let mm;
+    let w = 0;
+    if (first === 0xc5) {
+      mm = 1;
+      this.rexR = (b1 & 0x80) ? 0 : 8;
+      this.rexX = 0;
+      this.rexB = 0;
+    } else {
+      mm = b1 & 0x1f;
+      this.rexR = (b1 & 0x80) ? 0 : 8;
+      this.rexX = (b1 & 0x40) ? 0 : 8;
+      this.rexB = (b1 & 0x20) ? 0 : 8;
+    }
+    const b2 = first === 0xc5 ? b1 : this.fetch8();
+    // 两字节 VEX 没有 W 位（byte1 的 bit7 是 R），W 只存在于三字节形式。
+    w = first === 0xc5 ? 0 : (b2 >> 7) & 1;
+    this.vex = {
+      mm,
+      r: this.rexR,
+      x: this.rexX,
+      b: this.rexB,
+      w,
+      vvvv: (~b2 >> 3) & 0xf,
+      l: (b2 >> 2) & 1,
+      pp: b2 & 3,
+    };
+    if (w) this.operandSize = 64;
   }
 
   /** 解析 ModRM，返回 { reg, rm, isReg, addr }。 */
@@ -1787,6 +1848,366 @@ export class X86Cpu {
     for (let i = 0; i < bytes; i += 4) {
       this.writeU32(addr + i, this.xmmU32[reg * 4 + i / 4]);
     }
+  }
+
+  // ---- AVX（VEX 编码） ----
+
+  /** 取寄存器 total 字节向量（16 或 32）。 */
+  vecBytes(reg, total) {
+    const out = new Uint8Array(total);
+    const base = (reg & 0xf) * 16;
+    out.set(this.xmm.subarray(base, base + 16));
+    if (total === 32) out.set(this.ymmHi.subarray(base, base + 16), 16);
+    return out;
+  }
+
+  /** 读 r/m 的 total 字节向量（寄存器形式取 YMM，内存形式按 32 位读）。 */
+  readVecBytes(info, total) {
+    if (info.isReg) return this.vecBytes(info.rm, total);
+    const out = new Uint8Array(total);
+    for (let i = 0; i < total; i += 4) {
+      const v = this.readU32(info.addr + i);
+      out[i] = v & 0xff;
+      out[i + 1] = (v >>> 8) & 0xff;
+      out[i + 2] = (v >>> 16) & 0xff;
+      out[i + 3] = (v >>> 24) & 0xff;
+    }
+    return out;
+  }
+
+  /**
+   * 写寄存器 total 字节向量。
+   *
+   * total === 16 表示 VEX.128：按 AVX 语义把高 128 位**清零**（老 SSE 指令不清零，
+   * 这也是 VEX 与 SSE 编码的区别之一）。
+   */
+  writeVecBytes(reg, bytes, total) {
+    const base = (reg & 0xf) * 16;
+    this.xmm.set(bytes.subarray(0, 16), base);
+    if (total === 32) this.ymmHi.set(bytes.subarray(16, 32), base);
+    else this.ymmHi.fill(0, base, base + 16);
+  }
+
+  /** 只在内存/寄存器之间搬运向量（存储形态不碰寄存器，也不清零高半）。 */
+  storeVecBytes(reg, info, total) {
+    if (info.isReg) {
+      const base = (reg & 0xf) * 16;
+      this.xmm.set(this.xmm.subarray(base, base + 16), info.rm * 16);
+      if (total === 32) this.ymmHi.set(this.ymmHi.subarray(base, base + 16), info.rm * 16);
+      // VEX.128 的寄存器形态存储同样清零目标的 YMM 高半。
+      else this.ymmHi.fill(0, info.rm * 16, info.rm * 16 + 16);
+      return;
+    }
+    for (let i = 0; i < total; i += 4) {
+      const b = i < 16 ? this.xmmU32[(reg & 0xf) * 4 + i / 4] : this.ymmHiU32[(reg & 0xf) * 4 + (i - 16) / 4];
+      this.writeU32(info.addr + i, b);
+    }
+  }
+
+  /**
+   * VEX 的 0F 映射表。
+   *
+   * 三操作数语义：目标永远是 `vex.reg`，第一个源是 `vex.vvvv`，第二个源是 r/m。
+   * 老 SSE 是「目标兼第一个源」，所以这里不能直接复用 `execute0F`。
+   */
+  executeVex(opcode, vex) {
+    const total = vex.l ? 32 : 16;
+    switch (opcode) {
+      case 0x10: case 0x28: case 0x6f: { // vmovups / vmovaps / vmovdqa(u) 载入（pp=2/3 是 vmovss/vmovsd）
+        const info = this.modrm();
+        const scalarBytes = opcode === 0x6f ? 0 : (vex.pp === 2 ? 4 : vex.pp === 3 ? 8 : 0);
+        if (scalarBytes) {
+          const out = new Uint8Array(total);
+          if (info.isReg) {
+            out.set(this.vecBytes(vex.vvvv, total));
+            out.set(this.vecBytes(info.rm, 16).subarray(0, scalarBytes), 0);
+          } else {
+            out.set(this.readVecBytes(info, scalarBytes), 0);
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        this.writeVecBytes(info.reg, this.readVecBytes(info, total), total);
+        return;
+      }
+      case 0x11: case 0x29: case 0x7f: { // 存储形态（存储不写寄存器，也不清零高半）
+        const info = this.modrm();
+        const scalarBytes = opcode === 0x7f ? 0 : (vex.pp === 2 ? 4 : vex.pp === 3 ? 8 : 0);
+        if (scalarBytes) {
+          if (info.isReg) {
+            const out = new Uint8Array(total);
+            out.set(this.vecBytes(vex.vvvv, total));
+            out.set(this.vecBytes(info.reg, 16).subarray(0, scalarBytes), 0);
+            this.writeVecBytes(info.rm, out, total);
+            return;
+          }
+          const src = this.vecBytes(info.reg, 16);
+          for (let i = 0; i < scalarBytes; i += 4) {
+            this.writeU32(info.addr + i, (src[i] | (src[i + 1] << 8) | (src[i + 2] << 16) | (src[i + 3] << 24)) >>> 0);
+          }
+          return;
+        }
+        this.storeVecBytes(info.reg, info, total);
+        return;
+      }
+      case 0x58: case 0x59: case 0x5c: case 0x5e:
+      case 0x51: case 0x5d: case 0x5f: { // vaddps/pd、vmulps/pd、vsubps/pd、vdivps/pd、vsqrtps/pd、vminps/pd、vmaxps/pd（以及 ss/sd）
+        const info = this.modrm();
+        const elem = vex.w ? 8 : 4;
+        const scalar = vex.pp !== 0;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        const view = elem === 8 ? new Float64Array(out.buffer) : new Float32Array(out.buffer);
+        const a = elem === 8 ? new Float64Array(src1.buffer) : new Float32Array(src1.buffer);
+        const b = elem === 8 ? new Float64Array(src2.buffer) : new Float32Array(src2.buffer);
+        const compute = (x, y) => {
+          switch (opcode) {
+            case 0x58: return x + y;
+            case 0x59: return x * y;
+            case 0x5c: return x - y;
+            case 0x5e: return x / y;
+            case 0x51: return Math.sqrt(x);
+            case 0x5d: return y < x ? y : x;
+            default: return y > x ? y : x;
+          }
+        };
+        if (scalar) {
+          // VEX 标量：只算最低元素，其余位保持 src1（st(0) 之外的元素是「通道」）。
+          out.set(src1);
+          view[0] = compute(a[0], b[0]);
+        } else {
+          for (let i = 0; i < total / elem; i += 1) view[i] = compute(a[i], b[i]);
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0xc2: { // vcmpps/pd（imm8 谓词）：结果 lane 全 1 或全 0
+        const info = this.modrm();
+        const imm = this.fetch8();
+        const elem = vex.w ? 8 : 4;
+        const scalar = vex.pp !== 0;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        const a = elem === 8 ? new Float64Array(src1.buffer) : new Float32Array(src1.buffer);
+        const b = elem === 8 ? new Float64Array(src2.buffer) : new Float32Array(src2.buffer);
+        const unordered = (x, y) => Number.isNaN(x) || Number.isNaN(y);
+        // 低 3 位是谓词（高 5 位是 signaling/quiet 语义，模拟器不区分浮点异常）。
+        const test = (x, y) => {
+          switch (imm & 7) {
+            case 0: return x === y;
+            case 1: return x < y;
+            case 2: return x <= y;
+            case 3: return unordered(x, y);
+            case 4: return !(x === y) || unordered(x, y);
+            case 5: return !(x < y);
+            case 6: return !(x <= y);
+            default: return !unordered(x, y);
+          }
+        };
+        const lanes = scalar ? 1 : total / elem;
+        const u32 = new Uint32Array(out.buffer);
+        const u64 = new BigUint64Array(out.buffer);
+        for (let i = 0; i < lanes; i += 1) {
+          if (test(a[i], b[i])) {
+            if (elem === 8) u64[i] = 0xffffffffffffffffn;
+            else u32[i] = 0xffffffff;
+          }
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0x54: case 0x55: case 0x56: case 0x57:
+      case 0xdb: case 0xdf: case 0xeb: case 0xef: { // vandps/vandnps/vorps/vxorps 与 vpand/vpandn/vpor/vpxor
+        const info = this.modrm();
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        const and = opcode === 0x54 || opcode === 0xdb;
+        const andn = opcode === 0x55 || opcode === 0xdf;
+        const or = opcode === 0x56 || opcode === 0xeb;
+        for (let i = 0; i < total; i += 1) {
+          if (and) out[i] = src1[i] & src2[i];
+          else if (andn) out[i] = ~src1[i] & src2[i] & 0xff;
+          else if (or) out[i] = src1[i] | src2[i];
+          else out[i] = src1[i] ^ src2[i];
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0xfe: case 0xfa: case 0xd4: { // vpaddd / vpsubd / vpaddq
+        const info = this.modrm();
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        const sub = opcode === 0xfa;
+        if (opcode === 0xd4) {
+          const a = new BigUint64Array(src1.buffer);
+          const b = new BigUint64Array(src2.buffer);
+          const o = new BigUint64Array(out.buffer);
+          for (let i = 0; i < total / 8; i += 1) o[i] = sub ? a[i] - b[i] : a[i] + b[i];
+        } else {
+          const a = new Uint32Array(src1.buffer);
+          const b = new Uint32Array(src2.buffer);
+          const o = new Uint32Array(out.buffer);
+          for (let i = 0; i < total / 4; i += 1) o[i] = sub ? (a[i] - b[i]) >>> 0 : (a[i] + b[i]) >>> 0;
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0x74: case 0x75: case 0x76: { // vpcmpeqb/w/d
+        const info = this.modrm();
+        const elem = opcode === 0x74 ? 1 : opcode === 0x75 ? 2 : 4;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        for (let lane = 0; lane < total / elem; lane += 1) {
+          let equal = 1;
+          for (let i = 0; i < elem; i += 1) {
+            if (src1[lane * elem + i] !== src2[lane * elem + i]) { equal = 0; break; }
+          }
+          if (equal) out.fill(0xff, lane * elem, lane * elem + elem);
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0x70: { // vpshufd（pp=1）；vpshufhw/vpshuflw 不走这条
+        const info = this.modrm();
+        const imm = this.fetch8();
+        const src = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        for (let half = 0; half < total / 16; half += 1) {
+          for (let i = 0; i < 4; i += 1) {
+            const sel = ((imm >> (i * 2)) & 3) * 4;
+            out.set(src.subarray(half * 16 + sel, half * 16 + sel + 4), half * 16 + i * 4);
+          }
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0x77: { // vzeroupper / vzeroall
+        this.ymmHi.fill(0);
+        if (vex.l) this.xmm.fill(0);
+        return;
+      }
+      default:
+        throw new Error(`未实现的 AVX 指令 0F ${opcode.toString(16)} @0x${(this.rip - 1).toString(16)}`);
+    }
+  }
+
+  /** VEX 的 0F 38 / 0F 3A 映射表（只覆盖编译器常生成的几条）。 */
+  executeVexMap(opcode, vex) {
+    const total = vex.l ? 32 : 16;
+    if (vex.mm === 2) {
+      switch (opcode) {
+        case 0x18: { // vbroadcastss
+          const info = this.modrm();
+          const value = this.readU32(info.addr);
+          const out = new Uint8Array(total);
+          const view = new Uint32Array(out.buffer);
+          view.fill(value);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x19: { // vbroadcastsd
+          const info = this.modrm();
+          const value = this.readU64(info.addr);
+          const out = new Uint8Array(total);
+          const view = new BigUint64Array(out.buffer);
+          view.fill(value);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x1a: { // vbroadcastf128：16 字节同时写低/高半
+          const info = this.modrm();
+          const low = this.readVecBytes(info, 16);
+          const out = new Uint8Array(total);
+          out.set(low, 0);
+          if (total === 32) out.set(low, 16);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x58: { // vpbroadcastd
+          const info = this.modrm();
+          const value = this.readU32(info.addr);
+          const out = new Uint8Array(total);
+          const view = new Uint32Array(out.buffer);
+          view.fill(value);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        default:
+          break;
+      }
+    }
+    if (vex.mm === 3) {
+      switch (opcode) {
+        case 0x04: { // vpermilps：每 128 位通道内按 imm8 选 lane（编译器用它替代 vpshufd）
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          for (let half = 0; half < total / 16; half += 1) {
+            for (let i = 0; i < 4; i += 1) {
+              const sel = ((imm >> (i * 2)) & 3) * 4;
+              out.set(src.subarray(half * 16 + sel, half * 16 + sel + 4), half * 16 + i * 4);
+            }
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x4a: case 0x4b: case 0x4c: { // vblendvps / vblendvpd / vpblendvb（mask 寄存器在 imm[7:4]）
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const mask = this.vecBytes((imm >> 4) & 0xf, total);
+          const src1 = this.vecBytes(vex.vvvv, total);
+          const src2 = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          if (opcode === 0x4c) {
+            // vpblendvb：按字节最高位选择。
+            for (let i = 0; i < total; i += 1) out[i] = (mask[i] & 0x80) ? src2[i] : src1[i];
+          } else {
+            const elem = opcode === 0x4b ? 8 : 4;
+            for (let i = 0; i < total / elem; i += 1) {
+              const pick = mask[(i + 1) * elem - 1] & 0x80 ? src2 : src1;
+              out.set(pick.subarray(i * elem, (i + 1) * elem), i * elem);
+            }
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x18: { // vinsertf128：把 128 位插入 dst 的某一半
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src1 = this.vecBytes(vex.vvvv, total);
+          const low = this.readVecBytes(info, 16);
+          const out = new Uint8Array(total);
+          out.set(src1);
+          out.set(low, (imm & 1) ? 16 : 0);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x19: { // vextractf128：把某一半存到 r/m128
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src = this.vecBytes(vex.vvvv, total);
+          const half = src.subarray((imm & 1) ? 16 : 0, (imm & 1) ? 32 : 16);
+          if (info.isReg) {
+            this.xmm.set(half, info.rm * 16);
+            this.ymmHi.fill(0, info.rm * 16, info.rm * 16 + 16);
+          } else {
+            for (let i = 0; i < 16; i += 4) {
+              this.writeU32(info.addr + i, (half[i] | (half[i + 1] << 8) | (half[i + 2] << 16) | (half[i + 3] << 24)) >>> 0);
+            }
+          }
+          return;
+        }
+        default:
+          break;
+      }
+    }
+    throw new Error(`未实现的 AVX 指令 ${vex.mm === 2 ? '0F 38' : '0F 3A'} ${opcode.toString(16)} @0x${(this.rip - 1).toString(16)}`);
   }
 
   /** 饱和加减（paddsb/psubusw 等）。signed 决定元素是否有符号，add 决定加还是减。 */

@@ -124,6 +124,31 @@ from C that pins `fldt` / `fstpt` semantics: exact values round-trip byte-for-by
 unicorn, and a 1e6-step `long double` accumulation differs from real hardware by ~1.3e-11
 because the x87 stack is carried as doubles.
 
+## AVX (VEX encoding)
+
+`src/native/x86.js` also decodes VEX prefixes (2-byte `C5`, 3-byte `C4`) and implements the
+subset compilers emit for 256-bit code: `vmovups`/`vmovdqu`/`vmovss`/`vmovsd`,
+`vaddps`/`vsubps`/`vmulps`/`vdivps`/`vminps`/`vmaxps`/`vsqrtps` (ps/pd/ss/sd), `vandps`/
+`vandnps`/`vorps`/`vxorps`, `vpaddd`/`vpsubd`/`vpaddq`, `vpcmpeqb/w/d`, `vcmpps` + `vblendvps`/
+`vblendvpd`/`vpblendvb`, `vpermilps`, `vpshufd`, `vbroadcastss`/`vbroadcastsd`/`vbroadcastf128`/
+`vpbroadcastd`, `vinsertf128`/`vextractf128` and `vzeroupper`/`vzeroall`.
+
+Two details are easy to get wrong and are pinned by `tests/native-x86-avx.mjs`:
+
+- The 2-byte VEX form has **no W bit** (bit 7 of the second byte is `R`); reading it as W turns
+  `vaddps` into `vaddpd` and yields garbage.
+- A VEX.128 instruction **zeroes the upper 128 bits** of its destination register, while legacy
+  SSE preserves them. The interpreter stores the upper halves separately (`ymmHi`), so both
+  behaviours coexist.
+
+```bash
+npm run test:native-x86-avx
+```
+
+Fixtures are i386 machine code from clang (`-mavx2`) with expected values produced by building
+and running the same C source natively on the host (AVX element semantics do not depend on the
+mode); unicorn 2.1.4 has no AVX support on i386, so it cannot be used as the reference here.
+
 ## Related tools
 
 - `npm run render -- <apk>` / `node tools/render-apk.mjs <apk>` — render an APK to PNG with the

@@ -87,6 +87,22 @@ npm run test:native-x86-sse
 
 同一个文件还覆盖 `andps`/`andnps`/`orps`/`xorps` 与三字节 `0F 38` / `0F 3A` 编码（`pshufb`、`phaddw/d`、`pmaddubsw`、`pabsb`、`pmulld`、`pblendw`、`palignr`）。`tests/native-arch.mjs` 里还有一段 C 编译出来的 x87 夹具（`ext_to_double`、`acc_ext`、`acc_dbl`）钉住 `fldt` / `fstpt` 语义：能被 double 精确表示的值与 unicorn 逐字节一致；1e6 次 `long double` 累加与真机相差约 1.3e-11，因为 x87 栈是用 double 承载的。
 
+## AVX（VEX 编码）
+
+`src/native/x86.js` 还解析 VEX 前缀（两字节 `C5`、三字节 `C4`），实现了编译器在 256 位代码里常用的子集：`vmovups`/`vmovdqu`/`vmovss`/`vmovsd`、`vaddps`/`vsubps`/`vmulps`/`vdivps`/`vminps`/`vmaxps`/`vsqrtps`（ps/pd/ss/sd）、`vandps`/`vandnps`/`vorps`/`vxorps`、`vpaddd`/`vpsubd`/`vpaddq`、`vpcmpeqb/w/d`、`vcmpps` + `vblendvps`/`vblendvpd`/`vpblendvb`、`vpermilps`、`vpshufd`、`vbroadcastss`/`vbroadcastsd`/`vbroadcastf128`/`vpbroadcastd`、`vinsertf128`/`vextractf128` 与 `vzeroupper`/`vzeroall`。
+
+有两个容易写错的点，`tests/native-x86-avx.mjs` 都钉住了：
+
+- 两字节 VEX **没有 W 位**（第二个字节的 bit7 是 `R`）；把它当 W 读会让 `vaddps` 变成 `vaddpd`，结果全是垃圾。
+- VEX.128 指令会把目标寄存器的高 128 位**清零**，而老 SSE 指令保持原值。解释器把高半单独存在 `ymmHi` 里，两种语义互不干扰。
+
+```bash
+npm run test:native-x86-avx
+```
+
+夹具是 clang（`-mavx2`）生成的 i386 机器码，真值来自把同一份 C 在宿主上原生编译执行（AVX 的元素语义与 32/64 位模式无关）；unicorn 2.1.4 的 i386 不支持 AVX，没法直接对拍。
+
+
 ## 相关工具
 
 - `npm run render -- <apk>` / `node tools/render-apk.mjs <apk>` — 用 Node 引擎把 APK 渲染成 PNG。
