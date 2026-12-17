@@ -12,9 +12,15 @@ function toAddr(value) {
   return typeof value === 'bigint' ? Number(value & 0xffffffffffffn) : Number(value) >>> 0;
 }
 
+const FLOAT_SCRATCH = new DataView(new ArrayBuffer(8));
+
 export class NativeMemory {
   constructor() {
     this.pages = new Map();
+    // 单页缓存：原生代码的访存几乎都落在同一页内，命中时省掉 Map.get。
+    // 页只会新增、从不替换或删除，所以按页号缓存一个引用永远有效。
+    this._cachedIndex = -1;
+    this._cachedPage = null;
     this.heapBase = 0x50000000;
     this.heapTop = 0x50000000;
     this.heapEnd = 0x70000000;
@@ -28,6 +34,21 @@ export class NativeMemory {
     if (!page) {
       page = new Uint8Array(PAGE_SIZE);
       this.pages.set(pageIndex, page);
+    }
+    if (pageIndex !== this._cachedIndex) {
+      this._cachedIndex = pageIndex;
+      this._cachedPage = page;
+    }
+    return page;
+  }
+
+  /** 读路径专用：命中单页缓存时不再查 Map。 */
+  cachedPage(pageIndex) {
+    if (pageIndex === this._cachedIndex) return this._cachedPage;
+    const page = this.pages.get(pageIndex);
+    if (page) {
+      this._cachedIndex = pageIndex;
+      this._cachedPage = page;
     }
     return page;
   }
@@ -44,12 +65,12 @@ export class NativeMemory {
 
   hasAddress(addr) {
     const a = toAddr(addr);
-    return this.pages.has(a >>> PAGE_SHIFT);
+    return this.cachedPage(a >>> PAGE_SHIFT) !== undefined;
   }
 
   readU8(addr) {
     const a = toAddr(addr);
-    const page = this.pages.get(a >>> PAGE_SHIFT);
+    const page = this.cachedPage(a >>> PAGE_SHIFT);
     if (!page) return 0;
     return page[a & PAGE_MASK];
   }
@@ -72,7 +93,7 @@ export class NativeMemory {
   readU16(addr) {
     const a = toAddr(addr);
     if ((a & 0xffff) <= PAGE_SIZE - 2) {
-      const page = this.pages.get(a >>> PAGE_SHIFT);
+      const page = this.cachedPage(a >>> PAGE_SHIFT);
       if (!page) return 0;
       const o = a & PAGE_MASK;
       return page[o] | (page[o + 1] << 8);
@@ -107,7 +128,7 @@ export class NativeMemory {
     const a = toAddr(addr);
     const offset = a & PAGE_MASK;
     if (offset <= PAGE_SIZE - 4) {
-      const page = this.pages.get(a >>> PAGE_SHIFT);
+      const page = this.cachedPage(a >>> PAGE_SHIFT);
       if (!page) return 0;
       return (page[offset] | (page[offset + 1] << 8) | (page[offset + 2] << 16) | (page[offset + 3] << 24)) >>> 0;
     }
@@ -161,27 +182,25 @@ export class NativeMemory {
   }
 
   readF32(addr) {
-    const buf = new ArrayBuffer(4);
-    new DataView(buf).setUint32(0, this.readU32(addr), true);
-    return new DataView(buf).getFloat32(0, true);
+    FLOAT_SCRATCH.setUint32(0, this.readU32(addr), true);
+    return FLOAT_SCRATCH.getFloat32(0, true);
   }
 
   writeF32(addr, value) {
-    const buf = new ArrayBuffer(4);
-    new DataView(buf).setFloat32(0, Number(value), true);
-    this.writeU32(addr, new DataView(buf).getUint32(0, true));
+    FLOAT_SCRATCH.setFloat32(0, Number(value), true);
+    this.writeU32(addr, FLOAT_SCRATCH.getUint32(0, true));
   }
 
   readF64(addr) {
-    const buf = new ArrayBuffer(8);
-    new DataView(buf).setBigUint64(0, this.readU64(addr), true);
-    return new DataView(buf).getFloat64(0, true);
+    FLOAT_SCRATCH.setUint32(0, this.readU32(addr), true);
+    FLOAT_SCRATCH.setUint32(4, this.readU32(addr + 4), true);
+    return FLOAT_SCRATCH.getFloat64(0, true);
   }
 
   writeF64(addr, value) {
-    const buf = new ArrayBuffer(8);
-    new DataView(buf).setFloat64(0, Number(value), true);
-    this.writeU64(addr, new DataView(buf).getBigUint64(0, true));
+    FLOAT_SCRATCH.setFloat64(0, Number(value), true);
+    this.writeU32(addr, FLOAT_SCRATCH.getUint32(0, true));
+    this.writeU32(addr + 4, FLOAT_SCRATCH.getUint32(4, true));
   }
 
   readBytes(addr, length) {

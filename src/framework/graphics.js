@@ -586,6 +586,7 @@ let textMeasureContext;
 let textMeasureProbed = false;
 const textMeasureCache = new Map();
 const TEXT_MEASURE_CACHE_LIMIT = 4096;
+const TEXT_MEASURE_CACHE_EVICT = 1024;
 
 function measureContext() {
   if (textMeasureProbed) return textMeasureContext;
@@ -638,7 +639,12 @@ export function measureTextWidth(text, textSize, typeface = 'sans-serif') {
       // 避免用上一次绘制遗留的字号量出错误宽度（会把宽度缓存成错值）。
       ctx.font = fontSpec;
       const measured = ctx.measureText(String(text)).width;
-      if (Number.isFinite(measured) && measured > 0) return measured;
+      if (Number.isFinite(measured) && measured > 0) {
+        // Canvas 的 measureText 走 Pango 文本整形，单次几十微秒；布局每帧都会
+        // 反复量同一批文案，所以测量结果必须回填缓存（只缓存估算值等于没缓存）。
+        rememberTextWidth(cacheable, cacheKey, measured);
+        return measured;
+      }
     } catch (_error) {
       void _error;
     }
@@ -654,11 +660,21 @@ export function measureTextWidth(text, textSize, typeface = 'sans-serif') {
     else if (/[0-9]/.test(char)) width += textSize * 0.56;
     else width += textSize * 0.55;
   }
-  if (cacheable) {
-    if (textMeasureCache.size > TEXT_MEASURE_CACHE_LIMIT) textMeasureCache.clear();
-    textMeasureCache.set(cacheKey, width);
-  }
+  rememberTextWidth(cacheable, cacheKey, width);
   return width;
+}
+
+/** 回填测量缓存：满了按插入顺序淘汰最旧的一批，而不是整体清空。 */
+function rememberTextWidth(cacheable, cacheKey, width) {
+  if (!cacheable) return;
+  if (textMeasureCache.size >= TEXT_MEASURE_CACHE_LIMIT) {
+    let drop = TEXT_MEASURE_CACHE_EVICT;
+    for (const key of textMeasureCache.keys()) {
+      textMeasureCache.delete(key);
+      if (--drop <= 0) break;
+    }
+  }
+  textMeasureCache.set(cacheKey, width);
 }
 
 export function wrapText(text, textSize, maxWidth, typeface = 'sans-serif') {

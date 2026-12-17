@@ -216,4 +216,80 @@ const ASM_CASES = [
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* 杂项格式（0xb1xx / 0xb3xx / 0xb9xx / 0xbbxx 的 CBZ·CBNZ）夹具          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * CBZ/CBNZ 的编码是 1011 n i 01 imm5 Rn：bit11 是「非零」标志，bit9 是偏移高位。
+ * 所以同一个指令有 0xb1/0xb3（bit9=0）与 0xb9/0xbb（bit9=1）两组前缀，
+ * 而 0xbb 这组只有在跳过 ≥64 字节时才会出现——编译器夹具碰不到，
+ * 曾经在把 Thumb-16 杂项改成分组 switch 时漏掉，跑分王 3D 页直接抛
+ * 「未知 Thumb-16 杂项指令 0xbb58」。这里用手工半字把四种前缀都钉住。
+ */
+function runHalfwordProgram(halfwords) {
+  const base = CODE_ADDR + 0x4000;
+  const bytes = new Uint8Array(halfwords.length * 2);
+  halfwords.forEach((hw, i) => {
+    bytes[i * 2] = hw & 0xff;
+    bytes[i * 2 + 1] = (hw >>> 8) & 0xff;
+  });
+  const runtime = new NativeRuntime(null, { maxInstructions: 10000 });
+  runtime.memory.writeBytes(base, bytes);
+  return runtime.callNative(MACHINE.ARM, (base | 1) >>> 0, [], 'I');
+}
+
+{
+  // CBZ（0xb1）：r0 == 0 时跳过紧随的那条；期望 r1 = 2 + 4 = 6。
+  const r0 = runHalfwordProgram([
+    0x2100, // movs r1, #0
+    0x2000, // movs r0, #0
+    0xb100, // cbz r0, +0（跳过下一条）
+    0x3101, // adds r1, #1（应被跳过）
+    0x3102, // adds r1, #2
+    0x3104, // adds r1, #4
+    0x1c08, // adds r0, r1, #0
+    0x4770, // bx lr
+  ]).r0 >>> 0;
+  assert.equal(r0, 6, `CBZ（0xb1）分支不符：实际 ${r0}，期望 6`);
+
+  // CBNZ（0xb9，bit9=1）：r0 != 0 时跳过紧随的那条；期望 r1 = 6。
+  const r1 = runHalfwordProgram([
+    0x2100, // movs r1, #0
+    0x2001, // movs r0, #1
+    0xb900, // cbnz r0, +0
+    0x3101, // adds r1, #1（应被跳过）
+    0x3102, // adds r1, #2
+    0x3104, // adds r1, #4
+    0x1c08, // adds r0, r1, #0
+    0x4770, // bx lr
+  ]).r0 >>> 0;
+  assert.equal(r1, 6, `CBNZ（0xb9）分支不符：实际 ${r1}，期望 6`);
+
+  // CBZ 条件不成立时要顺序执行：r0 = 1 时三条 adds 全做，期望 7。
+  const r2 = runHalfwordProgram([
+    0x2100, // movs r1, #0
+    0x2001, // movs r0, #1
+    0xb100, // cbz r0, +0（不应跳）
+    0x3101, // adds r1, #1
+    0x3102, // adds r1, #2
+    0x3104, // adds r1, #4
+    0x1c08, // adds r0, r1, #0
+    0x4770, // bx lr
+  ]).r0 >>> 0;
+  assert.equal(r2, 7, `CBZ 条件不成立时不应跳转：实际 ${r2}，期望 7`);
+
+  // CBNZ（0xbb，bit9=1 且偏移 66 字节）：跳过 34 条 adds；期望 r1 = 0。
+  const fill = new Array(34).fill(0x3101);
+  const r3 = runHalfwordProgram([
+    0x2100, // movs r1, #0
+    0x2001, // movs r0, #1
+    0xbb08, // cbnz r0, +66
+    ...fill, // 34 × adds r1, #1（全部应被跳过）
+    0x1c08, // adds r0, r1, #0
+    0x4770, // bx lr
+  ]).r0 >>> 0;
+  assert.equal(r3, 0, `CBNZ（0xbb，大偏移）分支不符：实际 ${r3}，期望 0`);
+}
+
 console.log('native-arm32: ok');

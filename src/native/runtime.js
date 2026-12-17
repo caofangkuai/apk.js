@@ -19,6 +19,8 @@ const SUPPORTED_ABIS = ['armeabi-v7a', 'armeabi', 'arm64-v8a', 'x86', 'x86_64'];
 const SUPPORTED_MACHINES = new Set([MACHINE.ARM, MACHINE.AARCH64, MACHINE.I386, MACHINE.X86_64]);
 const STACK_TOP = 0x7ff00000;
 const STACK_STRIDE = 0x20000;
+/** 宿主桩地址区的起点（与 nextStub 的初值保持一致）。 */
+const STUB_BASE = 0x70000000;
 
 export class NativeRuntime {
   constructor(vm, options = {}) {
@@ -334,7 +336,12 @@ export class NativeRuntime {
   }
 
   isStub(addr) {
-    return this.stubs.has(addr >>> 0);
+    // 分支指令每次都要问一次「目标是不是宿主桩」。桩地址集中在
+    // [0x70000000, nextStub) 这段连续区间里，先做范围判断，
+    // 真实代码的跳转目标全部落在区间外，可以省掉 Map 查找。
+    const a = addr >>> 0;
+    if (a < STUB_BASE || a >= this.nextStub) return false;
+    return this.stubs.has(a);
   }
 
   advanceClock(cpu) {

@@ -8,9 +8,6 @@ import { MACHINE } from './elf.js';
 
 export const ARM_RETURN_SENTINEL = 0xfffffff0;
 
-const tmpBuf = new ArrayBuffer(8);
-const tmpView = new DataView(tmpBuf);
-
 function u32(v) {
   return Number(v) >>> 0;
 }
@@ -50,6 +47,16 @@ function thumbExpandImmCarry(imm12, carryIn) {
   return { value, carry: (value >>> 31) & 1 };
 }
 
+/** VFP 单精度寄存器号：Vd 的 4 位字段 + D 位拼成 s0..s31。 */
+function vfpRegSingle(field, extra) {
+  return (((field & 0xf) << 1) | (extra & 1)) & 31;
+}
+
+/** VFP 双精度寄存器号：Vd 的 4 位字段 + D 位拼成 d0..d31。 */
+function vfpRegDouble(field, extra) {
+  return ((field & 0xf) | ((extra & 1) << 4)) & 31;
+}
+
 export class ArmCpu {
   constructor(memory, runtime, options = {}) {
     this.memory = memory;
@@ -57,7 +64,11 @@ export class ArmCpu {
     this.machine = MACHINE.ARM;
     this.r = new Uint32Array(16);
     // VFP 寄存器：以 64 个 32 位字存储 s0..s63，d(n) 对应 s[2n], s[2n+1]。
+    // 同一块缓冲再挂 Float32/Float64 视图：小端下 d(n) 正好是 sf64[n]，
+    // 浮点运算直接读写视图，省掉每次 DataView 的 setUint32/getFloat64 往返。
     this.s = new Uint32Array(64);
+    this.sf32 = new Float32Array(this.s.buffer);
+    this.sf64 = new Float64Array(this.s.buffer);
     this.fpscr = 0;
     this.n = 0;
     this.z = 0;
@@ -496,29 +507,19 @@ export class ArmCpu {
   }
 
   sToFloat(index) {
-    tmpView.setUint32(0, this.getSReg(index), true);
-    return tmpView.getFloat32(0, true);
+    return this.sf32[index & 63];
   }
 
   setSFromFloat(index, value) {
-    tmpView.setFloat32(0, Number(value), true);
-    this.setSReg(index, tmpView.getUint32(0, true));
+    this.sf32[index & 63] = value;
   }
 
   dToDouble(index) {
-    const lo = this.getSReg((index & 31) * 2);
-    const hi = this.getSReg((index & 31) * 2 + 1);
-    tmpView.setUint32(0, lo, true);
-    tmpView.setUint32(4, hi, true);
-    return tmpView.getFloat64(0, true);
+    return this.sf64[index & 31];
   }
 
   setDFromDouble(index, value) {
-    tmpView.setFloat64(0, Number(value), true);
-    const lo = tmpView.getUint32(0, true);
-    const hi = tmpView.getUint32(4, true);
-    this.setSReg((index & 31) * 2, lo);
-    this.setSReg((index & 31) * 2 + 1, hi);
+    this.sf64[index & 31] = value;
   }
 
   updateVfpFlags(value) {
@@ -606,25 +607,27 @@ export class ArmCpu {
       if (this.trace.length > (this.traceLimit || 200)) this.trace.shift();
     }
     if (this.thumb) {
-      const hw = this.readU16(pc);
+      // 一次 32 位读同时拿到 hw1（低半字）与 hw2（高半字）：16 位指令只用低半字，
+      // 32 位指令直接用高半字，省掉原来「先 readU16 再 readU32」的重复查页。
+      const raw = this.readU32(pc);
+      const hw = raw & 0xffff;
       const is32 = (hw & 0xf800) >= 0xe800;
       const size = is32 ? 4 : 2;
       const nextPc = (pc + size) >>> 0;
-      let execute = true;
-      if (this.itstate) {
-        const cond = this.itstate >> 4;
-        if (!this.condTrue(cond)) execute = false;
-      }
-      if (!execute) {
+      if (this.itstate && !this.condTrue(this.itstate >> 4)) {
         this.pc = nextPc;
         this.advanceIt();
         return;
       }
       this.pc = nextPc;
       if (is32) {
-        const hw2 = this.readU16(pc + 2);
-        const word = (((hw << 16) | hw2) >>> 0);
-        this.stepThumb32(hw, hw2, word, pc, nextPc);
+        // word 按 ARM 侧习惯把 hw1 放在高半字。
+        const hw2 = raw >>> 16;
+        const word = ((hw << 16) | hw2) >>> 0;
+        // VFP/协处理器（0xec00~0xefff）在浮点密集代码里占比最高，
+        // 直接在 step 里分派，省掉一次 stepThumb32 调用与它前面的位测试。
+        if ((hw & 0xec00) === 0xec00) this.execVfpWord(word, pc);
+        else this.stepThumb32(hw, hw2, word, pc, nextPc);
       } else {
         this.stepThumb16(hw, pc, nextPc);
       }
@@ -643,240 +646,241 @@ export class ArmCpu {
   }
 
   // Thumb-16 指令译码执行
+  // 按 bit15:12 分组的 switch 分派：原来的 if 链最坏要走 14 次位测试才命中
+  // （条件分支、LDM 这些常用格式都在末尾），switch 在 V8 里是跳转表，一次索引
+  // 就能落到对应格式；组内再按编码细节二分。
   stepThumb16(hw, pc, nextPc) {
-    // Format 1/2: 位[15:13]=000
-    if ((hw & 0xe000) === 0) {
-      if ((hw & 0x1800) !== 0x1800) {
-        // LSL/LSR/ASR immediate
-        const type = (hw >> 11) & 3;
-        const imm5 = (hw >> 6) & 0x1f;
-        const rm = (hw >> 3) & 7;
+    switch (hw >> 12) {
+      case 0x0:
+      case 0x1:
+        // Format 1/2: 移位立即数 / ADD·SUB 寄存器或 imm3
+        if ((hw & 0x1800) !== 0x1800) {
+          // LSL/LSR/ASR immediate
+          const type = (hw >> 11) & 3;
+          const imm5 = (hw >> 6) & 0x1f;
+          const rm = (hw >> 3) & 7;
+          const rd = hw & 7;
+          const value = this.readReg(rm);
+          const result = this.immShiftCarry(value, type, imm5, this.c);
+          this.writeReg(rd, result);
+          this.setFlags(result, this._cflag, this.v);
+          return;
+        }
+        // ADD/SUB register or imm3
+        const isImm = ((hw >> 10) & 1) !== 0;
+        const isSub = ((hw >> 9) & 1) !== 0;
+        const rmOrImm = (hw >> 6) & 7;
+        const rn = (hw >> 3) & 7;
         const rd = hw & 7;
-        const value = this.readReg(rm);
-        const result = this.immShiftCarry(value, type, imm5, this.c);
-        this.writeReg(rd, result);
-        this.setFlags(result, this._cflag, this.v);
+        const a = this.readReg(rn);
+        const b = isImm ? rmOrImm : this.readReg(rmOrImm);
+        const r = isSub ? this.addWithCarry(a, ~b >>> 0, 1) : this.addWithCarry(a, b, 0);
+        this.writeReg(rd, r.result);
+        this.setFlags(r.result, r.carry, r.overflow);
+        return;
+
+      case 0x2:
+      case 0x3: {
+        // Format 3: 001 op rd imm8（MOV/CMP/ADD/SUB 立即数）
+        const op = (hw >> 11) & 3;
+        const rd = (hw >> 8) & 7;
+        const imm8 = hw & 0xff;
+        if (op === 0) {
+          this.r[rd] = imm8;
+          this.setFlags(imm8, this.c, this.v);
+        } else if (op === 1) {
+          const r = this.addWithCarry(this.r[rd], ~imm8 >>> 0, 1);
+          this.setFlags(r.result, r.carry, r.overflow);
+        } else if (op === 2) {
+          const r = this.addWithCarry(this.r[rd], imm8, 0);
+          this.r[rd] = r.result;
+          this.setFlags(r.result, r.carry, r.overflow);
+        } else {
+          const r = this.addWithCarry(this.r[rd], ~imm8 >>> 0, 1);
+          this.r[rd] = r.result;
+          this.setFlags(r.result, r.carry, r.overflow);
+        }
         return;
       }
-      // ADD/SUB register or imm3
-      const isImm = ((hw >> 10) & 1) !== 0;
-      const isSub = ((hw >> 9) & 1) !== 0;
-      const rmOrImm = (hw >> 6) & 7;
-      const rn = (hw >> 3) & 7;
-      const rd = hw & 7;
-      const a = this.readReg(rn);
-      const b = isImm ? rmOrImm : this.readReg(rmOrImm);
-      const r = isSub ? this.addWithCarry(a, ~b >>> 0, 1) : this.addWithCarry(a, b, 0);
-      this.writeReg(rd, r.result);
+
+      case 0x4:
+        // bit11:10 区分 0100 00(ALU) / 0100 01(高寄存器) / 0100 1x(LDR 字面量)
+        switch ((hw >> 10) & 3) {
+          case 0:
+            // Format 4: 010000 data processing
+            this.thumb16Alu((hw >> 6) & 0xf, hw & 7, (hw >> 3) & 7);
+            return;
+          case 1:
+            // Format 5: 010001 high register ops / BX / BLX
+            this.thumb16HighReg(hw, nextPc);
+            return;
+          default:
+            // Format 6: 01001 LDR literal
+            this.writeReg((hw >> 8) & 7, this.readU32(((((pc + 4) & ~3) + (hw & 0xff) * 4)) >>> 0));
+            return;
+        }
+
+      case 0x5:
+        this.thumb16LoadStoreReg(hw);
+        return;
+
+      case 0x6:
+      case 0x7: {
+        // Format 9: 011 load/store word/byte immediate offset
+        const byte = ((hw >> 12) & 1) !== 0;
+        const load = ((hw >> 11) & 1) !== 0;
+        const imm5 = (hw >> 6) & 0x1f;
+        const baseReg = (hw >> 3) & 7;
+        const rt = hw & 7;
+        const offset = byte ? imm5 : imm5 * 4;
+        const addr = (this.readReg(baseReg) + offset) >>> 0;
+        if (load) {
+          this.writeReg(rt, byte ? this.readU8(addr) : this.readU32(addr));
+        } else if (byte) {
+          this.writeU8(addr, this.readReg(rt));
+        } else {
+          this.writeU32(addr, this.readReg(rt));
+        }
+        return;
+      }
+
+      case 0x8: {
+        // Format 10: 1000 load/store halfword imm
+        const load = ((hw >> 11) & 1) !== 0;
+        const imm5 = (hw >> 6) & 0x1f;
+        const baseReg = (hw >> 3) & 7;
+        const rt = hw & 7;
+        const addr = (this.readReg(baseReg) + imm5 * 2) >>> 0;
+        if (load) this.writeReg(rt, this.readU16(addr));
+        else this.writeU16(addr, this.readReg(rt));
+        return;
+      }
+
+      case 0x9: {
+        // Format 11: 1001 SP-relative
+        const load = ((hw >> 11) & 1) !== 0;
+        const rt = (hw >> 8) & 7;
+        const addr = (this.readReg(13) + (hw & 0xff) * 4) >>> 0;
+        if (load) this.writeReg(rt, this.readU32(addr));
+        else this.writeU32(addr, this.readReg(rt));
+        return;
+      }
+
+      case 0xa: {
+        // Format 12: 1010 load address
+        const useSp = ((hw >> 11) & 1) !== 0;
+        const rd = (hw >> 8) & 7;
+        const base = useSp ? this.readReg(13) : ((pc + 4) & ~3) >>> 0;
+        this.writeReg(rd, (base + (hw & 0xff) * 4) >>> 0);
+        return;
+      }
+
+      case 0xb:
+        // Format 13: 1011 misc
+        this.thumb16Misc(hw, pc, nextPc);
+        return;
+
+      case 0xc: {
+        // Format 14: 1100 LDM/STM
+        const load = ((hw >> 11) & 1) !== 0;
+        const baseReg = (hw >> 8) & 7;
+        const reglist = hw & 0xff;
+        let addr = this.readReg(baseReg) >>> 0;
+        let count = 0;
+        for (let i = 0; i < 8; i += 1) {
+          if (!(reglist & (1 << i))) continue;
+          count++;
+          if (load) this.writeReg(i, this.readU32(addr));
+          else this.writeU32(addr, this.readReg(i));
+          addr = (addr + 4) >>> 0;
+        }
+        if (!load || !(reglist & (1 << baseReg))) this.writeReg(baseReg, (this.readReg(baseReg) + count * 4) >>> 0);
+        return;
+      }
+
+      case 0xd: {
+        // Format 15: 1101 conditional branch / SVC
+        const cond = (hw >> 8) & 0xf;
+        if (cond === 0xf) {
+          this.doSvc(hw & 0xff);
+          return;
+        }
+        if (cond === 0xe) {
+          this.throwFault(`未定义 Thumb 指令 0x${hw.toString(16)}`, pc);
+        }
+        if (!this.itstate && !this.condTrue(cond)) return;
+        const offset = signExtend((hw & 0xff) << 1, 9);
+        this.branchDirect((pc + 4 + offset) >>> 0);
+        return;
+      }
+
+      case 0xe:
+        // Format 16: 11100 unconditional branch
+        if ((hw & 0xf800) === 0xe000) {
+          const offset = signExtend((hw & 0x7ff) << 1, 12);
+          this.branchDirect((pc + 4 + offset) >>> 0);
+          return;
+        }
+        // Format 17/undefined（0xe800 起是 Thumb-32，不会走到这里）
+        this.throwFault(`未知 Thumb-16 指令 0x${hw.toString(16)} @0x${pc.toString(16)}`, pc);
+        return;
+
+      default:
+        this.throwFault(`未知 Thumb-16 指令 0x${hw.toString(16)} @0x${pc.toString(16)}`, pc);
+    }
+  }
+
+  /** Format 5：高寄存器运算 / BX / BLX（0x44xx~0x47xx）。 */
+  thumb16HighReg(hw, nextPc) {
+    const op = (hw >> 8) & 3;
+    const h1 = (hw >> 7) & 1;
+    const h2 = (hw >> 6) & 1;
+    const rm = ((hw >> 3) & 7) | (h2 << 3);
+    const rd = (hw & 7) | (h1 << 3);
+    if (op === 0) {
+      const result = (this.readReg(rd) + this.readReg(rm)) >>> 0;
+      if (rd === 15) this.branchDirect(result);
+      else this.writeReg(rd, result);
+      return;
+    }
+    if (op === 1) {
+      const r = this.addWithCarry(this.readReg(rd), ~this.readReg(rm) >>> 0, 1);
       this.setFlags(r.result, r.carry, r.overflow);
       return;
     }
-
-    // Format 3: 001 op rd imm8
-    if ((hw & 0xe000) === 0x2000) {
-      const op = (hw >> 11) & 3;
-      const rd = (hw >> 8) & 7;
-      const imm8 = hw & 0xff;
-      if (op === 0) {
-        const r = this.readReg(rd);
-        this.writeReg(rd, imm8);
-        this.setFlags(imm8, this.c, this.v);
-      } else if (op === 1) {
-        const a = this.readReg(rd);
-        const r = this.addWithCarry(a, ~imm8 >>> 0, 1);
-        this.setFlags(r.result, r.carry, r.overflow);
-      } else if (op === 2) {
-        const a = this.readReg(rd);
-        const r = this.addWithCarry(a, imm8, 0);
-        this.writeReg(rd, r.result);
-        this.setFlags(r.result, r.carry, r.overflow);
-      } else {
-        const a = this.readReg(rd);
-        const r = this.addWithCarry(a, ~imm8 >>> 0, 1);
-        this.writeReg(rd, r.result);
-        this.setFlags(r.result, r.carry, r.overflow);
-      }
+    if (op === 2) {
+      const value = this.readReg(rm);
+      if (rd === 15) this.branchDirect(value);
+      else this.writeReg(rd, value);
       return;
     }
-
-    // Format 4: 010000 data processing
-    if ((hw & 0xfc00) === 0x4000) {
-      const op = (hw >> 6) & 0xf;
-      const rm = (hw >> 3) & 7;
-      const rd = hw & 7;
-      this.thumb16Alu(op, rd, rm);
-      return;
-    }
-
-    // Format 5: 010001 high register ops / BX / BLX
-    if ((hw & 0xfc00) === 0x4400) {
-      const op = (hw >> 8) & 3;
-      const h1 = (hw >> 7) & 1;
-      const h2 = (hw >> 6) & 1;
-      const rm = ((hw >> 3) & 7) | (h2 << 3);
-      const rd = (hw & 7) | (h1 << 3);
-      if (op === 0) {
-        const result = (this.readReg(rd) + this.readReg(rm)) >>> 0;
-        if (rd === 15) this.branchDirect(result);
-        else this.writeReg(rd, result);
-      } else if (op === 1) {
-        const a = this.readReg(rd);
-        const b = this.readReg(rm);
-        const r = this.addWithCarry(a, ~b >>> 0, 1);
-        this.setFlags(r.result, r.carry, r.overflow);
-      } else if (op === 2) {
-        const value = this.readReg(rm);
-        if (rd === 15) this.branchDirect(value);
-        else this.writeReg(rd, value);
-      } else {
-        const target = this.readReg(rm);
-        if (h1) {
-          // BLX Rm
-          this.r[14] = (nextPc | 1) >>> 0;
-        }
-        this.branchTo(target, true);
-      }
-      return;
-    }
-
-    // Format 6: 01001 LDR literal
-    if ((hw & 0xf800) === 0x4800) {
-      const rt = (hw >> 8) & 7;
-      const imm8 = hw & 0xff;
-      const base = ((pc + 4) & ~3) >>> 0;
-      this.writeReg(rt, this.readU32((base + imm8 * 4) >>> 0));
-      return;
-    }
-
-    // Format 7/8: 0101 load/store register offset
-    if ((hw & 0xf000) === 0x5000) {
-      const op = (hw >> 9) & 7;
-      const rm = (hw >> 6) & 7;
-      const rn = (hw >> 3) & 7;
-      const rt = hw & 7;
-      const addr = (this.readReg(rn) + this.readReg(rm)) >>> 0;
-      switch (op) {
-        case 0: this.writeU32(addr, this.readReg(rt)); break;
-        case 1: this.writeU16(addr, this.readReg(rt)); break;
-        case 2: this.writeU8(addr, this.readReg(rt)); break;
-        case 3: this.writeReg(rt, this.readSignedSized(addr, 1, true)); break;
-        case 4: this.writeReg(rt, this.readU32(addr)); break;
-        case 5: this.writeReg(rt, this.readU16(addr)); break;
-        case 6: this.writeReg(rt, this.readU8(addr)); break;
-        case 7: this.writeReg(rt, this.readSignedSized(addr, 2, true)); break;
-        default: break;
-      }
-      return;
-    }
-
-    // Format 9: 011 load/store word/byte immediate offset
-    if ((hw & 0xe000) === 0x6000) {
-      const byte = ((hw >> 12) & 1) !== 0;
-      const load = ((hw >> 11) & 1) !== 0;
-      const imm5 = (hw >> 6) & 0x1f;
-      const rn = (hw >> 3) & 7;
-      const rt = hw & 7;
-      const offset = byte ? imm5 : imm5 * 4;
-      const addr = (this.readReg(rn) + offset) >>> 0;
-      if (load) {
-        this.writeReg(rt, byte ? this.readU8(addr) : this.readU32(addr));
-      } else if (byte) {
-        this.writeU8(addr, this.readReg(rt));
-      } else {
-        this.writeU32(addr, this.readReg(rt));
-      }
-      return;
-    }
-
-    // Format 10: 1000 load/store halfword imm
-    if ((hw & 0xf000) === 0x8000) {
-      const load = ((hw >> 11) & 1) !== 0;
-      const imm5 = (hw >> 6) & 0x1f;
-      const rn = (hw >> 3) & 7;
-      const rt = hw & 7;
-      const addr = (this.readReg(rn) + imm5 * 2) >>> 0;
-      if (load) this.writeReg(rt, this.readU16(addr));
-      else this.writeU16(addr, this.readReg(rt));
-      return;
-    }
-
-    // Format 11: 1001 SP-relative
-    if ((hw & 0xf000) === 0x9000) {
-      const load = ((hw >> 11) & 1) !== 0;
-      const rt = (hw >> 8) & 7;
-      const imm8 = (hw & 0xff) * 4;
-      const addr = (this.readReg(13) + imm8) >>> 0;
-      if (load) this.writeReg(rt, this.readU32(addr));
-      else this.writeU32(addr, this.readReg(rt));
-      return;
-    }
-
-    // Format 12: 1010 load address
-    if ((hw & 0xf000) === 0xa000) {
-      const useSp = ((hw >> 11) & 1) !== 0;
-      const rd = (hw >> 8) & 7;
-      const imm8 = (hw & 0xff) * 4;
-      const base = useSp ? this.readReg(13) : ((pc + 4) & ~3) >>> 0;
-      this.writeReg(rd, (base + imm8) >>> 0);
-      return;
-    }
-
-    // Format 13: 1011 misc
-    if ((hw & 0xf000) === 0xb000) {
-      this.thumb16Misc(hw, pc, nextPc);
-      return;
-    }
-
-    // Format 14: 1100 LDM/STM
-    if ((hw & 0xf000) === 0xc000) {
-      const load = ((hw >> 11) & 1) !== 0;
-      const rn = (hw >> 8) & 7;
-      const reglist = hw & 0xff;
-      let addr = this.readReg(rn) >>> 0;
-      let count = 0;
-      for (let i = 0; i < 8; i += 1) {
-        if (!(reglist & (1 << i))) continue;
-        count++;
-        if (load) this.writeReg(i, this.readU32(addr));
-        else this.writeU32(addr, this.readReg(i));
-        addr = (addr + 4) >>> 0;
-      }
-      if (!load || !(reglist & (1 << rn))) this.writeReg(rn, (this.readReg(rn) + count * 4) >>> 0);
-      return;
-    }
-
-    // Format 15: 1101 conditional branch / SVC
-    if ((hw & 0xf000) === 0xd000) {
-      const cond = (hw >> 8) & 0xf;
-      if (cond === 0xf) {
-        this.doSvc(hw & 0xff);
-        return;
-      }
-      if (cond === 0xe) {
-        this.throwFault(`未定义 Thumb 指令 0x${hw.toString(16)}`, pc);
-      }
-      if (!this.itstate && !this.condTrue(cond)) return;
-      const offset = signExtend((hw & 0xff) << 1, 9);
-      this.branchDirect((pc + 4 + offset) >>> 0);
-      return;
-    }
-
-    // Format 16: 11100 unconditional branch
-    if ((hw & 0xf800) === 0xe000) {
-      const offset = signExtend((hw & 0x7ff) << 1, 12);
-      this.branchDirect((pc + 4 + offset) >>> 0);
-      return;
-    }
-
-    // Format 17/undefined
-    if ((hw & 0xff00) === 0xbe00) {
-      // BKPT
-      if (this.runtime && this.runtime.log) this.runtime.log(`原生 BKPT 0x${(hw & 0xff).toString(16)} @0x${pc.toString(16)}`);
-      this.throwFault(`BKPT #${hw & 0xff}`, pc);
-      return;
-    }
-    this.throwFault(`未知 Thumb-16 指令 0x${hw.toString(16)} @0x${pc.toString(16)}`, pc);
+    const target = this.readReg(rm);
+    if (h1) this.r[14] = (nextPc | 1) >>> 0; // BLX Rm
+    this.branchTo(target, true);
   }
+
+  /** Format 7/8：寄存器偏移的 load/store（0x5xxx）。 */
+  thumb16LoadStoreReg(hw) {
+    const op = (hw >> 9) & 7;
+    const rm = (hw >> 6) & 7;
+    const rn = (hw >> 3) & 7;
+    const rt = hw & 7;
+    const addr = (this.readReg(rn) + this.readReg(rm)) >>> 0;
+    switch (op) {
+      case 0: this.writeU32(addr, this.readReg(rt)); break;
+      case 1: this.writeU16(addr, this.readReg(rt)); break;
+      case 2: this.writeU8(addr, this.readReg(rt)); break;
+      case 3: this.writeReg(rt, this.readSignedSized(addr, 1, true)); break;
+      case 4: this.writeReg(rt, this.readU32(addr)); break;
+      case 5: this.writeReg(rt, this.readU16(addr)); break;
+      case 6: this.writeReg(rt, this.readU8(addr)); break;
+      case 7: this.writeReg(rt, this.readSignedSized(addr, 2, true)); break;
+      default: break;
+    }
+  }
+
+  // Format 1/2/3/5/7/8 之外的旧实现已并入 switch，保留此注释避免误解。
+
 
   thumb16Alu(op, rd, rm) {
     const a = this.readReg(rd);
@@ -989,108 +993,121 @@ export class ArmCpu {
   }
 
   thumb16Misc(hw, pc, nextPc) {
-    // SP adjust: 1011 0000 / 1011 0000 1
-    if ((hw & 0xff00) === 0xb000) {
-      const sub = ((hw >> 7) & 1) !== 0;
-      const imm = (hw & 0x7f) * 4;
-      const sp = this.readReg(13);
-      this.writeReg(13, (sub ? sp - imm : sp + imm) >>> 0);
-      return;
-    }
-    // Sign/zero extend: 1011 0010 op Rm Rd
-    if ((hw & 0xff00) === 0xb200) {
-      const op = (hw >> 6) & 3;
-      const rm = (hw >> 3) & 7;
-      const rd = hw & 7;
-      const v = this.readReg(rm);
-      let result;
-      if (op === 0) result = (v << 16) >> 16;
-      else if (op === 1) result = (v << 24) >> 24;
-      else if (op === 2) result = v & 0xffff;
-      else result = v & 0xff;
-      this.writeReg(rd, result >>> 0);
-      return;
-    }
-    // PUSH / POP
-    if ((hw & 0xfe00) === 0xb400 || (hw & 0xfe00) === 0xbc00) {
-      const isPop = ((hw >> 11) & 1) !== 0;
-      const pcLr = ((hw >> 8) & 1) !== 0;
-      const reglist = hw & 0xff;
-      const regs = [];
-      for (let i = 0; i < 8; i += 1) if (reglist & (1 << i)) regs.push(i);
-      if (isPop) {
-        let sp = this.readReg(13) >>> 0;
-        for (const reg of regs) {
-          this.writeReg(reg, this.readU32(sp));
-          sp = (sp + 4) >>> 0;
+    // 按 bit15:8 分派：IT/NOP 与 PUSH/POP 是编译产物里最常见的杂项，
+    // 放在 switch 前两个 case，其余按编码值直接命中。
+    switch (hw >> 8) {
+      case 0xbf: {
+        // IT / hints
+        const mask = hw & 0xf;
+        if (mask) {
+          this.itstate = hw & 0xff;
+          this._skipItAdvance = true;
         }
-        if (pcLr) {
-          const value = this.readU32(sp);
-          sp = (sp + 4) >>> 0;
-          this.writeReg(13, sp);
-          this.branchTo(value, true);
+        // mask=0 是 NOP/YIELD/WFE/WFI/SEV，无需动作
+        return;
+      }
+
+      case 0xb4:
+      case 0xb5:
+      case 0xbc:
+      case 0xbd: {
+        // PUSH / POP
+        const isPop = ((hw >> 11) & 1) !== 0;
+        const pcLr = ((hw >> 8) & 1) !== 0;
+        const reglist = hw & 0xff;
+        if (isPop) {
+          let sp = this.readReg(13) >>> 0;
+          for (let i = 0; i < 8; i += 1) {
+            if (!(reglist & (1 << i))) continue;
+            this.writeReg(i, this.readU32(sp));
+            sp = (sp + 4) >>> 0;
+          }
+          if (pcLr) {
+            const value = this.readU32(sp);
+            sp = (sp + 4) >>> 0;
+            this.writeReg(13, sp);
+            this.branchTo(value, true);
+          } else {
+            this.writeReg(13, sp);
+          }
         } else {
+          let count = 0;
+          for (let i = 0; i < 8; i += 1) if (reglist & (1 << i)) count += 1;
+          let sp = (this.readReg(13) - (count + (pcLr ? 1 : 0)) * 4) >>> 0;
           this.writeReg(13, sp);
+          for (let i = 0; i < 8; i += 1) {
+            if (!(reglist & (1 << i))) continue;
+            this.writeU32(sp, this.readReg(i));
+            sp = (sp + 4) >>> 0;
+          }
+          if (pcLr) this.writeU32(sp, this.readReg(14));
         }
-      } else {
-        let sp = (this.readReg(13) - (regs.length + (pcLr ? 1 : 0)) * 4) >>> 0;
-        this.writeReg(13, sp);
-        for (const reg of regs) {
-          this.writeU32(sp, this.readReg(reg));
-          sp = (sp + 4) >>> 0;
-        }
-        if (pcLr) {
-          this.writeU32(sp, this.readReg(14));
-        }
+        return;
       }
-      return;
-    }
-    // CPS / SETEND
-    if ((hw & 0xffe0) === 0xb660) {
-      return;
-    }
-    // REV / REV16 / REVSH
-    if ((hw & 0xff00) === 0xba00) {
-      const op = (hw >> 6) & 3;
-      const rm = (hw >> 3) & 7;
-      const rd = hw & 7;
-      const v = this.readReg(rm) >>> 0;
-      let result;
-      if (op === 0) {
-        result = ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | ((v >>> 24) & 0xff);
-      } else if (op === 1) {
-        result = (((v & 0xff) << 8) | ((v >>> 8) & 0xff) | ((v & 0xff0000) << 8) | ((v >>> 8) & 0xff0000)) >>> 0;
-      } else {
-        const low = (((v & 0xff) << 8) | ((v >>> 8) & 0xff));
-        result = signExtend(low, 16) >>> 0;
+
+      case 0xb1:
+      case 0xb3:
+      case 0xb9:
+      case 0xbb: {
+        // CBZ / CBNZ
+        const nonzero = ((hw >> 11) & 1) !== 0;
+        const rn = hw & 7;
+        const imm = (((hw >> 9) & 1) << 6) | (((hw >> 3) & 0x1f) << 1);
+        const value = this.readReg(rn);
+        if (nonzero ? value !== 0 : value === 0) this.branchDirect((pc + 4 + imm) >>> 0);
+        return;
       }
-      this.writeReg(rd, result >>> 0);
-      return;
-    }
-    // CBZ / CBNZ
-    if ((hw & 0xf500) === 0xb100) {
-      const nonzero = ((hw >> 11) & 1) !== 0;
-      const rn = hw & 7;
-      const imm = (((hw >> 9) & 1) << 6) | (((hw >> 3) & 0x1f) << 1);
-      const value = this.readReg(rn);
-      const taken = nonzero ? value !== 0 : value === 0;
-      if (taken) this.branchDirect((pc + 4 + imm) >>> 0);
-      return;
-    }
-    // IT / hints
-    if ((hw & 0xff00) === 0xbf00) {
-      const mask = hw & 0xf;
-      if (mask) {
-        this.itstate = hw & 0xff;
-        this._skipItAdvance = true;
-      } else {
-        // NOP / YIELD / WFE / WFI / SEV
-        const hint = (hw >> 4) & 0xf;
-        if (hint === 0) {
-          // NOP
+
+      case 0xb2: {
+        // Sign/zero extend: 1011 0010 op Rm Rd
+        const op = (hw >> 6) & 3;
+        const rm = (hw >> 3) & 7;
+        const rd = hw & 7;
+        const v = this.readReg(rm);
+        let result;
+        if (op === 0) result = (v << 16) >> 16;
+        else if (op === 1) result = (v << 24) >> 24;
+        else if (op === 2) result = v & 0xffff;
+        else result = v & 0xff;
+        this.writeReg(rd, result >>> 0);
+        return;
+      }
+
+      case 0xba: {
+        // REV / REV16 / REVSH
+        const op = (hw >> 6) & 3;
+        const rm = (hw >> 3) & 7;
+        const rd = hw & 7;
+        const v = this.readReg(rm) >>> 0;
+        let result;
+        if (op === 0) {
+          result = ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | ((v >>> 24) & 0xff);
+        } else if (op === 1) {
+          result = (((v & 0xff) << 8) | ((v >>> 8) & 0xff) | ((v & 0xff0000) << 8) | ((v >>> 8) & 0xff0000)) >>> 0;
+        } else {
+          const low = (((v & 0xff) << 8) | ((v >>> 8) & 0xff));
+          result = signExtend(low, 16) >>> 0;
         }
+        this.writeReg(rd, result >>> 0);
+        return;
       }
-      return;
+
+      case 0xb0: {
+        // SP adjust: 1011 0000
+        const sub = ((hw >> 7) & 1) !== 0;
+        const imm = (hw & 0x7f) * 4;
+        const sp = this.readReg(13);
+        this.writeReg(13, (sub ? sp - imm : sp + imm) >>> 0);
+        return;
+      }
+
+      case 0xb6:
+        // CPS / SETEND（不改可见状态）
+        if ((hw & 0xffe0) === 0xb660) return;
+        break;
+
+      default:
+        break;
     }
     this.throwFault(`未知 Thumb-16 杂项指令 0x${hw.toString(16)} @0x${pc.toString(16)}`, pc);
   }
@@ -2332,8 +2349,10 @@ export class ArmCpu {
     const vmField = word & 0xf;
     const bit4 = (word >>> 4) & 1;
 
-    const single = (field, extra) => (((field & 0xf) << 1) | (extra & 1)) & 31;
-    const double = (field, extra) => ((field & 0xf) | ((extra & 1) << 4)) & 31;
+    // 单/双精度寄存器编号映射放到模块级：原来这里每次执行都新建两个箭头函数，
+    // VFP 密集的代码（顶点变换）每条浮点指令都要付一次闭包分配。
+    const single = vfpRegSingle;
+    const double = vfpRegDouble;
 
     // VMOV immediate: opc1=B, low nibble fields all 0 in bits7:4
     if (opc1 === 0xb && (word & 0xf0) === 0) {
