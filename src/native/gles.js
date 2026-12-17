@@ -358,6 +358,8 @@ export class SoftwareGles {
     this.height = 1;
     this.colorBuffer = new Uint8ClampedArray(4);
     this.depthBuffer = new Float32Array(1);
+    // 贴图采样复用的输出缓冲：逐像素采样不再分配新数组（光栅化最热路径）。
+    this._texel = new Float64Array(4);
     this.stats = { frames: 0, drawCalls: 0, triangles: 0, pixels: 0, textures: 0 };
     this.lastError = GL_NO_ERROR;
     this.presenters = [];
@@ -1005,7 +1007,7 @@ export class SoftwareGles {
         pixels[target + 3] = a * 255;
         continue;
       }
-      if (format === 0x1903 /* RGB */) {
+      if (format === 0x1907 /* RGB */) {
         pixels[target] = raw[offset];
         pixels[target + 1] = raw[offset + 1];
         pixels[target + 2] = raw[offset + 2];
@@ -1619,8 +1621,19 @@ export class SoftwareGles {
     const fog = this.capEnabled(GL_FOG);
     const useFlat = this.shadeModel === GL_FLAT;
     this.stats.triangles += 1;
+    // 内层循环是整条渲染管线最热的路径：把能提前取到的字段全部提到循环外，
+    // 逐像素不再取 this.xxx、不再分配对象（贴图采样写进复用的 4 元素数组）。
+    const buf = this.colorBuffer;
+    const depth = this.depthBuffer;
+    const bufferWidth = this.width;
+    const fogR = this.fog.color[0];
+    const fogG = this.fog.color[1];
+    const fogB = this.fog.color[2];
+    const texel = this._texel;
+    let painted = 0;
     for (let y = minY; y <= maxY; y++) {
       const py = y + 0.5;
+      const rowOffset = y * bufferWidth;
       for (let x = minX; x <= maxX; x++) {
         const px = x + 0.5;
         const w0 = ((v1.x - px) * (v2.y - py) - (v2.x - px) * (v1.y - py)) / area;
@@ -1628,9 +1641,9 @@ export class SoftwareGles {
         const w2 = 1 - w0 - w1;
         if (w0 < -1e-7 || w1 < -1e-7 || w2 < -1e-7) continue;
         const z = w0 * v0.z + w1 * v1.z + w2 * v2.z;
-        const index = y * this.width + x;
+        const index = rowOffset + x;
         if (depthTest) {
-          const existing = this.depthBuffer[index];
+          const existing = depth[index];
           if (!compareDepth(this.depthFunc, z, existing)) continue;
         }
         const invW = w0 * v0.invW + w1 * v1.invW + w2 * v2.invW;
@@ -1648,7 +1661,7 @@ export class SoftwareGles {
         if (textured) {
           const u = (w0 * v0.u + w1 * v1.u + w2 * v2.u) * perspective;
           const v = (w0 * v0.v + w1 * v1.v + w2 * v2.v) * perspective;
-          const texel = this.sampleTexture(texture, u, v);
+          this.sampleTexture(texture, u, v);
           const mode = this.texEnvMode;
           if (mode === GL_REPLACE) {
             r = texel[0]; g = texel[1]; b = texel[2]; alpha = texel[3];
@@ -1665,26 +1678,27 @@ export class SoftwareGles {
         if (alphaTest && !compareAlpha(this.alphaFunc, alpha, this.alphaRef)) continue;
         if (fog) {
           const factor = (w0 * v0.fog + w1 * v1.fog + w2 * v2.fog) * perspective;
-          r = r * factor + this.fog.color[0] * (1 - factor);
-          g = g * factor + this.fog.color[1] * (1 - factor);
-          b = b * factor + this.fog.color[2] * (1 - factor);
+          r = r * factor + fogR * (1 - factor);
+          g = g * factor + fogG * (1 - factor);
+          b = b * factor + fogB * (1 - factor);
         }
-        if (this.depthMask && depthTest) this.depthBuffer[index] = z;
+        if (this.depthMask && depthTest) depth[index] = z;
         const offset = index * 4;
-        const cr = clamp01(r) * 255;
-        const cg = clamp01(g) * 255;
-        const cb = clamp01(b) * 255;
-        const ca = clamp01(alpha) * 255;
+        const cr = (r < 0 ? 0 : r > 1 ? 1 : r) * 255;
+        const cg = (g < 0 ? 0 : g > 1 ? 1 : g) * 255;
+        const cb = (b < 0 ? 0 : b > 1 ? 1 : b) * 255;
+        const ca = (alpha < 0 ? 0 : alpha > 1 ? 1 : alpha) * 255;
         if (blend) this.blendPixel(offset, cr, cg, cb, ca);
         else {
-          this.colorBuffer[offset] = cr;
-          this.colorBuffer[offset + 1] = cg;
-          this.colorBuffer[offset + 2] = cb;
-          this.colorBuffer[offset + 3] = ca;
+          buf[offset] = cr;
+          buf[offset + 1] = cg;
+          buf[offset + 2] = cb;
+          buf[offset + 3] = ca;
         }
-        this.stats.pixels += 1;
+        painted += 1;
       }
     }
+    this.stats.pixels += painted;
   }
 
   rasterizeLine(a, b) {
@@ -1748,9 +1762,17 @@ export class SoftwareGles {
     this.colorBuffer[offset + 3] = (sa * fa + da * ba) * 255;
   }
 
+  /**
+   * 采样贴图，结果写进复用的 this._texel（0..1 浮点 RGBA），返回该数组。
+   * 光栅化内层循环每像素都会调用，因此不做任何分配。
+   */
   sampleTexture(texture, u, v) {
+    const out = this._texel;
     const { width, height, pixels } = texture;
-    if (!pixels || !width || !height) return [1, 1, 1, 1];
+    if (!pixels || !width || !height) {
+      out[0] = 1; out[1] = 1; out[2] = 1; out[3] = 1;
+      return out;
+    }
     let x;
     let y;
     if (texture.magFilter === GL_NEAREST) {
@@ -1759,7 +1781,11 @@ export class SoftwareGles {
       x = Math.min(width - 1, Math.max(0, x));
       y = Math.min(height - 1, Math.max(0, y));
       const offset = (y * width + x) * 4;
-      return [pixels[offset] / 255, pixels[offset + 1] / 255, pixels[offset + 2] / 255, pixels[offset + 3] / 255];
+      out[0] = pixels[offset] / 255;
+      out[1] = pixels[offset + 1] / 255;
+      out[2] = pixels[offset + 2] / 255;
+      out[3] = pixels[offset + 3] / 255;
+      return out;
     }
     const fx = this.wrapCoord(texture.wrapS, u) * width - 0.5;
     const fy = this.wrapCoord(texture.wrapT, v) * height - 0.5;
@@ -1767,21 +1793,20 @@ export class SoftwareGles {
     const y0 = Math.floor(fy);
     const tx = fx - x0;
     const ty = fy - y0;
-    const sample = (sx, sy) => {
-      const cx = Math.min(width - 1, Math.max(0, sx));
-      const cy = Math.min(height - 1, Math.max(0, sy));
-      const offset = (cy * width + cx) * 4;
-      return [pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3]];
-    };
-    const c00 = sample(x0, y0);
-    const c10 = sample(x0 + 1, y0);
-    const c01 = sample(x0, y0 + 1);
-    const c11 = sample(x0 + 1, y0 + 1);
-    const out = [0, 0, 0, 0];
+    const ix0 = Math.min(width - 1, Math.max(0, x0));
+    const ix1 = Math.min(width - 1, Math.max(0, x0 + 1));
+    const iy0 = Math.min(height - 1, Math.max(0, y0));
+    const iy1 = Math.min(height - 1, Math.max(0, y0 + 1));
+    const o00 = (iy0 * width + ix0) * 4;
+    const o10 = (iy0 * width + ix1) * 4;
+    const o01 = (iy1 * width + ix0) * 4;
+    const o11 = (iy1 * width + ix1) * 4;
+    const wx = 1 - tx;
+    const wy = 1 - ty;
     for (let i = 0; i < 4; i++) {
-      const top = c00[i] * (1 - tx) + c10[i] * tx;
-      const bottom = c01[i] * (1 - tx) + c11[i] * tx;
-      out[i] = (top * (1 - ty) + bottom * ty) / 255;
+      const top = pixels[o00 + i] * wx + pixels[o10 + i] * tx;
+      const bottom = pixels[o01 + i] * wx + pixels[o11 + i] * tx;
+      out[i] = (top * wy + bottom * ty) / 255;
     }
     return out;
   }
@@ -1864,7 +1889,7 @@ function typeBytes(type) {
 
 function textureChannels(format) {
   switch (format) {
-    case 0x1903: return 3; // RGB
+    case 0x1907: return 3; // RGB
     case 0x1909: return 1; // LUMINANCE
     case 0x190a: return 2; // LUMINANCE_ALPHA
     case 0x1906: return 1; // ALPHA

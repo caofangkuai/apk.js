@@ -227,7 +227,37 @@ function setup2D(rig) {
   expectPixel(48, 32, [0, 0, 255, 255], 4);
 }
 
-/* 6. glDrawTexiOES：按像素矩形直接铺纹理 */
+/* 5b. RGB（无 alpha）上传：GL_RGB=0x1907，每像素 3 字节，采样后 alpha 必须是 1 */
+{
+  const rig = createRig();
+  const { gl, rt, expectPixel } = rig;
+  gl('glViewport', 0, 0, 64, 64);
+  gl('glClearColor', f(0), f(0), f(0), f(1));
+  gl('glClear', GL_COLOR_BUFFER_BIT);
+  setup2D(rig);
+  const idPtr = rt.memory.alloc(4, 4);
+  gl('glGenTextures', 1, idPtr);
+  gl('glBindTexture', GL_TEXTURE_2D, rt.memory.readU32(idPtr));
+  const pixels = rt.memory.alloc(12, 4);
+  // 2×2 RGB：左列纯红、右列纯蓝
+  [255, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255].forEach((value, index) => rt.memory.writeU8(pixels + index, value));
+  gl('glTexImage2D', GL_TEXTURE_2D, 0, 0x1907, 2, 2, 0, 0x1907, GL_UNSIGNED_BYTE, pixels);
+  gl('glTexParameteri', GL_TEXTURE_2D, 0x2800, 0x2600);
+  gl('glTexParameteri', GL_TEXTURE_2D, 0x2801, 0x2600);
+  const vertices = allocFloats(rt, [0, 0, 64, 0, 0, 64, 64, 64]);
+  const texcoords = allocFloats(rt, [0, 0, 1, 0, 0, 1, 1, 1]);
+  gl('glEnable', GL_TEXTURE_2D);
+  gl('glEnableClientState', GL_VERTEX_ARRAY);
+  gl('glEnableClientState', GL_TEXTURE_COORD_ARRAY);
+  gl('glVertexPointer', 2, GL_FLOAT, 0, vertices);
+  gl('glTexCoordPointer', 2, GL_FLOAT, 0, texcoords);
+  gl('glColor4f', f(1), f(1), f(1), f(1));
+  gl('glDrawArrays', GL_TRIANGLE_STRIP, 0, 4);
+  expectPixel(16, 32, [255, 0, 0, 255], 4);
+  expectPixel(48, 32, [0, 0, 255, 255], 4);
+}
+
+
 {
   const rig = createRig();
   const { gl, rt, expectPixel } = rig;
