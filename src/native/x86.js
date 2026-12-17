@@ -1005,7 +1005,139 @@ export class X86Cpu {
     }
   }
 
+  /**
+   * 0F 38 映射：SSSE3 的 pshufb/phadd/pmaddubsw/pabs/psign/pmulhrsw 与 SSE4.1 pmulld。
+   *
+   * 这里用 DataView 按元素读写，避免每条指令自己拼字节；寄存器窗口只有 16 字节，
+   * `dst`/`src` 都是拷贝，写完统一由 sseWrite 落回。
+   */
+  execute0F38(opcode) {
+    const info = this.modrm();
+    const dst = this.sseDstBytes(info.reg);
+    const src = this.sseBytes(info);
+    const out = new Uint8Array(16);
+    const dv = new DataView(dst.buffer, dst.byteOffset, 16);
+    const sv = new DataView(src.buffer, src.byteOffset, 16);
+    const ov = new DataView(out.buffer);
+    const clamp16 = (value) => Math.max(-32768, Math.min(32767, value));
+    switch (opcode) {
+      case 0x00: { // pshufb：控制字节最高位为 1 时写 0
+        for (let i = 0; i < 16; i += 1) {
+          const control = src[i];
+          out[i] = control & 0x80 ? 0 : dst[control & 0x0f];
+        }
+        break;
+      }
+      case 0x01: { // phaddw：相邻 16 位相加（目标 4 个 + 源 4 个，溢出按 16 位回绕）
+        for (let i = 0; i < 4; i += 1) ov.setInt16(i * 2, dv.getInt16(i * 4, true) + dv.getInt16(i * 4 + 2, true), true);
+        for (let i = 0; i < 4; i += 1) ov.setInt16(8 + i * 2, sv.getInt16(i * 4, true) + sv.getInt16(i * 4 + 2, true), true);
+        break;
+      }
+      case 0x02: { // phaddd
+        for (let i = 0; i < 2; i += 1) ov.setInt32(i * 4, (dv.getInt32(i * 8, true) + dv.getInt32(i * 8 + 4, true)) | 0, true);
+        for (let i = 0; i < 2; i += 1) ov.setInt32(8 + i * 4, (sv.getInt32(i * 8, true) + sv.getInt32(i * 8 + 4, true)) | 0, true);
+        break;
+      }
+      case 0x04: { // pmaddubsw：目标无符号字节 × 源有符号字节，成对相加并饱和到 int16
+        for (let i = 0; i < 8; i += 1) {
+          const sum = dst[i * 2] * sv.getInt8(i * 2) + dst[i * 2 + 1] * sv.getInt8(i * 2 + 1);
+          ov.setInt16(i * 2, clamp16(sum), true);
+        }
+        break;
+      }
+      case 0x05: { // phsubw（同样按 16 位回绕）
+        for (let i = 0; i < 4; i += 1) ov.setInt16(i * 2, dv.getInt16(i * 4, true) - dv.getInt16(i * 4 + 2, true), true);
+        for (let i = 0; i < 4; i += 1) ov.setInt16(8 + i * 2, sv.getInt16(i * 4, true) - sv.getInt16(i * 4 + 2, true), true);
+        break;
+      }
+      case 0x06: { // phsubd
+        for (let i = 0; i < 2; i += 1) ov.setInt32(i * 4, (dv.getInt32(i * 8, true) - dv.getInt32(i * 8 + 4, true)) | 0, true);
+        for (let i = 0; i < 2; i += 1) ov.setInt32(8 + i * 4, (sv.getInt32(i * 8, true) - sv.getInt32(i * 8 + 4, true)) | 0, true);
+        break;
+      }
+      case 0x08: case 0x09: case 0x0a: { // psignb / psignw / psignd
+        const bytes = opcode === 0x08 ? 1 : opcode === 0x09 ? 2 : 4;
+        const get = bytes === 1 ? (view, i) => view.getInt8(i)
+          : bytes === 2 ? (view, i) => view.getInt16(i, true) : (view, i) => view.getInt32(i, true);
+        const set = bytes === 1 ? (view, i, v) => view.setInt8(i, v)
+          : bytes === 2 ? (view, i, v) => view.setInt16(i, v, true) : (view, i, v) => view.setInt32(i, v, true);
+        for (let i = 0; i < 16; i += bytes) {
+          const sign = get(sv, i);
+          set(ov, i, sign < 0 ? -get(dv, i) : sign === 0 ? 0 : get(dv, i));
+        }
+        break;
+      }
+      case 0x0b: { // pmulhrsw：((a*b >> 14) + 1) >> 1，结果饱和
+        for (let i = 0; i < 8; i += 1) {
+          const product = dv.getInt16(i * 2, true) * sv.getInt16(i * 2, true);
+          ov.setInt16(i * 2, clamp16((product >> 14) + 1 >> 1), true);
+        }
+        break;
+      }
+      case 0x1c: case 0x1d: case 0x1e: { // pabsb / pabsw / pabsd
+        const bytes = opcode === 0x1c ? 1 : opcode === 0x1d ? 2 : 4;
+        for (let i = 0; i < 16; i += bytes) {
+          const value = bytes === 1 ? dv.getInt8(i) : bytes === 2 ? dv.getInt16(i, true) : dv.getInt32(i, true);
+          const absolute = Math.abs(value);
+          if (bytes === 1) ov.setInt8(i, absolute);
+          else if (bytes === 2) ov.setInt16(i, absolute, true);
+          else ov.setInt32(i, absolute | 0, true);
+        }
+        break;
+      }
+      case 0x40: { // pmulld：32 位乘法的低 32 位
+        for (let i = 0; i < 4; i += 1) {
+          ov.setInt32(i * 4, Math.imul(dv.getInt32(i * 4, true), sv.getInt32(i * 4, true)), true);
+        }
+        break;
+      }
+      default:
+        throw new Error(`未知的 x86 0F 38 指令 0x${opcode.toString(16)}`);
+    }
+    this.sseWrite(info.reg, out);
+  }
+
+  /** 0F 3A 映射：pblendw（SSE4.1）与 palignr（SSSE3）。 */
+  execute0F3A(opcode) {
+    const info = this.modrm();
+    const dst = this.sseDstBytes(info.reg);
+    const src = this.sseBytes(info);
+    const imm = this.fetch8();
+    const out = new Uint8Array(16);
+    switch (opcode) {
+      case 0x0e: { // pblendw：按 imm8 的位选源的 16 位元素
+        for (let i = 0; i < 8; i += 1) {
+          const fromSrc = (imm >> i) & 1;
+          const offset = i * 2;
+          out[offset] = fromSrc ? src[offset] : dst[offset];
+          out[offset + 1] = fromSrc ? src[offset + 1] : dst[offset + 1];
+        }
+        break;
+      }
+      case 0x0f: { // palignr：dst 是高 16 字节、src 是低 16 字节，右移 imm8 字节后取低 16
+        for (let i = 0; i < 16; i += 1) {
+          const index = i + imm;
+          out[i] = index < 16 ? src[index] : dst[index - 16];
+        }
+        break;
+      }
+      default:
+        throw new Error(`未知的 x86 0F 3A 指令 0x${opcode.toString(16)}`);
+    }
+    this.sseWrite(info.reg, out);
+  }
+
   execute0F(opcode) {
+    if (opcode === 0x38) {
+      // 三字节 opcode（0F 38 /0）：SSSE3 与部分 SSE4.1 打包指令。
+      this.execute0F38(this.fetch8());
+      return;
+    }
+    if (opcode === 0x3a) {
+      // 三字节 opcode（0F 3A /0）：带 imm8 的 SSE4.1 指令。
+      this.execute0F3A(this.fetch8());
+      return;
+    }
     if (opcode === 0x1e) {
       // ENDBR64 / ENDBR32（CET 间接跳转目标标记）以及 NOP 变体：整体当空操作。
       const info = this.modrm();
@@ -1145,7 +1277,7 @@ export class X86Cpu {
           }
         } else if (width === 16) {
           if (info.isReg) this.copyXmm(info.rm, info.reg, 16);
-          else this.storeXmm(info.rm, info.addr, 16);
+          else this.storeXmm(info.reg, info.addr, 16);
         } else if (width === 8) {
           if (info.isReg) this.xmmU64[info.rm * 2] = this.xmmU64[info.reg * 2];
           else this.writeU64(info.addr, this.xmmU64[info.reg * 2]);
@@ -1163,7 +1295,7 @@ export class X86Cpu {
         } else if (info.isReg) {
           this.copyXmm(info.rm, info.reg, 16);
         } else {
-          this.storeXmm(info.rm, info.addr, 16);
+          this.storeXmm(info.reg, info.addr, 16);
         }
         return;
       }
@@ -1267,7 +1399,7 @@ export class X86Cpu {
         } else if (info.isReg) {
           this.copyXmm(info.rm, info.reg, 16);
         } else {
-          this.storeXmm(info.rm, info.addr, 16);
+          this.storeXmm(info.reg, info.addr, 16);
         }
         return;
       }

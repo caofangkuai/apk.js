@@ -140,4 +140,50 @@ const BIT_EXPECT = {
   }
 }
 
+/**
+ * SSSE3 / SSE4.1 三字节 opcode（0F 38 / 0F 3A）：pshufb、phaddw/d、pmaddubsw、
+ * pabsb、pmulld、pblendw、palignr。机器码由 clang `-msse4.1` 生成，真值来自
+ * unicorn i386 执行同一段代码。
+ */
+const SSE3_BLOB = ''
+  + '5589e58b45088b4d108b550cf30f6f02f30f6f09660f3800c1f30f7f005dc390'
+  + '5589e58b45088b4d108b550cf30f6f02f30f6f09660f3801c1f30f7f005dc390'
+  + '5589e58b45088b4d108b550cf30f6f02f30f6f09660f3802c1f30f7f005dc390'
+  + '5589e58b45088b4d108b550cf30f6f02f30f6f09660f3804c1f30f7f005dc390'
+  + '5589e58b45088b4d0cf30f6f01660f381cc0f30f7f005dc30f1f840000000000'
+  + '5589e58b45088b4d108b550cf30f6f02f30f6f09660f3840c8f30f7f085dc390'
+  + '5589e58b45088b4d108b550cf30f6f02f30f6f09660f3a0ec85af30f7f085dc3'
+  + '5589e58b45088b4d108b550cf30f6f02f30f6f09660f3a0fc103f30f7f005dc3';
+
+const SSE3_SYMS = {
+  pshufb: 0x00, phaddw: 0x20, phaddd: 0x40, pmaddubsw: 0x60,
+  pabsb: 0x80, pmulld: 0xa0, pblendw: 0xc0, palignr: 0xe0,
+};
+const SSE3_EXPECT = {
+  pshufb: 'ccff01008001ff7f1122330000000000',
+  phaddw: '7f814466ccee547780824264caec5275',
+  phaddd: '912332c4ee1033558f2333c3ec0e3153',
+  pmaddubsw: '823f7fc17205c21b224492f61288a2a2',
+  pabsb: '8001017f112233445566777867564534',
+  pmulld: '80be047f1052e8f4e41cbbe0d84b36b9',
+  pblendw: '7f02ff7f102133445566768799aabacb',
+  palignr: '80102132435465768798a9bacb8001ff',
+};
+
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(SSE3_BLOB));
+  runtime.memory.writeBytes(IN_A, Uint8Array.from(A_BYTES));
+  runtime.memory.writeBytes(IN_B, Uint8Array.from(B_BYTES));
+  for (const [name, offset] of Object.entries(SSE3_SYMS)) {
+    runtime.memory.writeBytes(OUT_ADDR, Uint8Array.from(INIT_BYTES));
+    runtime.callNative(MACHINE.I386, CODE_ADDR + offset, [
+      { size: 1, value: OUT_ADDR }, { size: 1, value: IN_A }, { size: 1, value: IN_B },
+    ], 'V');
+    let actual = '';
+    for (let i = 0; i < 16; i += 1) actual += (runtime.memory.readU8(OUT_ADDR + i) >>> 0).toString(16).padStart(2, '0');
+    assert.equal(actual, SSE3_EXPECT[name], `x86 ${name} 结果不符：实际 ${actual}`);
+  }
+}
+
 console.log('native-x86-sse: ok');
