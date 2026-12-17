@@ -1327,7 +1327,10 @@ export class SoftwareGles {
         color = this.shadeColor(normal, [eye[0], eye[1], eye[2]], color);
       }
       let fogFactor = 1;
-      if (fog) fogFactor = this.fogFactor(Math.abs(eye[2]));
+      // 雾坐标取视点到顶点的距离：地平面这类大面积几何在固定深度上横跨整个
+      // 屏幕，若只按 |z_eye| 算，同一屏行上左右两侧的雾浓度完全相同，镜头横向
+      // 移动时雾也不变；按到视点的实际距离算，雾才会随离镜头的远近单调增加。
+      if (fog) fogFactor = this.fogFactor(Math.hypot(eye[0], eye[1], eye[2]));
       const clip = transform4(projection, eye[0], eye[1], eye[2], eye[3]);
       vertices[slot] = {
         x: clip[0],
@@ -1519,6 +1522,9 @@ export class SoftwareGles {
    * 近/远/左右/上下裁剪面裁剪（Sutherland-Hodgman），裁剪后再做透视除法。
    */
   clipTriangle(a, b, c) {
+    // 绝大多数三角形整个落在裁剪体内，直接原样返回：Sutherland-Hodgman 每裁一个
+    // 平面都要重建一遍多边形数组，完全是白花的分配与遍历。
+    if (insideFrustum(a) && insideFrustum(b) && insideFrustum(c)) return [a, b, c];
     let polygon = [a, b, c];
     // 近平面必须最先裁：它保证剩下的顶点 w >= near，之后各平面裁出来的
     // 插值顶点都不会落在 w≈0 上。若先按 w>0 裁，交点 w 只有 1e-6，
@@ -1604,16 +1610,17 @@ export class SoftwareGles {
       v2 = b;
       area = -area;
     }
-    const minX = Math.max(0, this.capEnabled(GL_SCISSOR_TEST) ? this.scissor[0] : 0, Math.floor(Math.min(v0.x, v1.x, v2.x)));
+    const scissor = this.capEnabled(GL_SCISSOR_TEST) ? this.scissor : null;
+    const minX = Math.max(0, scissor ? scissor[0] : 0, Math.floor(Math.min(v0.x, v1.x, v2.x)));
     const maxX = Math.min(
       this.width - 1,
-      this.capEnabled(GL_SCISSOR_TEST) ? this.scissor[0] + this.scissor[2] - 1 : this.width - 1,
+      scissor ? scissor[0] + scissor[2] - 1 : this.width - 1,
       Math.ceil(Math.max(v0.x, v1.x, v2.x)),
     );
-    const minY = Math.max(0, this.capEnabled(GL_SCISSOR_TEST) ? this.scissor[1] : 0, Math.floor(Math.min(v0.y, v1.y, v2.y)));
+    const minY = Math.max(0, scissor ? scissor[1] : 0, Math.floor(Math.min(v0.y, v1.y, v2.y)));
     const maxY = Math.min(
       this.height - 1,
-      this.capEnabled(GL_SCISSOR_TEST) ? this.scissor[1] + this.scissor[3] - 1 : this.height - 1,
+      scissor ? scissor[1] + scissor[3] - 1 : this.height - 1,
       Math.ceil(Math.max(v0.y, v1.y, v2.y)),
     );
     if (minX > maxX || minY > maxY) return;
@@ -1625,79 +1632,205 @@ export class SoftwareGles {
     const fog = this.capEnabled(GL_FOG);
     const useFlat = this.shadeModel === GL_FLAT;
     this.stats.triangles += 1;
-    // 内层循环是整条渲染管线最热的路径：把能提前取到的字段全部提到循环外，
-    // 逐像素不再取 this.xxx、不再分配对象（贴图采样写进复用的 4 元素数组）。
+    // 内层循环是整条渲染管线最热的路径：所有属性在屏幕空间里都是 x 的线性函数，
+    // 因此逐行先算出左端点，再按常量步进累加，省掉每像素三次除法与十余次乘法。
+    const invArea = 1 / area;
+    // 边函数 e_i(px, py) = A_i*px + B_i*py + C_i，w_i = e_i / area（area 已取正）。
+    const A0 = v1.y - v2.y;
+    const B0 = v2.x - v1.x;
+    const C0 = v1.x * v2.y - v2.x * v1.y;
+    const A1 = v2.y - v0.y;
+    const B1 = v0.x - v2.x;
+    const C1 = v2.x * v0.y - v0.x * v2.y;
+    const A2 = v0.y - v1.y;
+    const B2 = v1.x - v0.x;
+    const C2 = v0.x * v1.y - v1.x * v0.y;
+    // 内层判定用的是 w >= -1e-7，这里换成同样尺度的边函数阈值。
+    const eps = 1e-7 * area;
+    const dw0 = A0 * invArea;
+    const dw1 = A1 * invArea;
+    const stepZ = dw0 * (v0.z - v2.z) + dw1 * (v1.z - v2.z);
+    const stepInvW = dw0 * (v0.invW - v2.invW) + dw1 * (v1.invW - v2.invW);
+    const stepR = dw0 * (v0.r - v2.r) + dw1 * (v1.r - v2.r);
+    const stepG = dw0 * (v0.g - v2.g) + dw1 * (v1.g - v2.g);
+    const stepB = dw0 * (v0.b - v2.b) + dw1 * (v1.b - v2.b);
+    const stepA = dw0 * (v0.a - v2.a) + dw1 * (v1.a - v2.a);
+    const stepU = dw0 * (v0.u - v2.u) + dw1 * (v1.u - v2.u);
+    const stepV = dw0 * (v0.v - v2.v) + dw1 * (v1.v - v2.v);
+    const stepFog = dw0 * (v0.fog - v2.fog) + dw1 * (v1.fog - v2.fog);
+    const deltaZ0 = v0.z - v2.z;
+    const deltaZ1 = v1.z - v2.z;
+    const deltaW0 = v0.invW - v2.invW;
+    const deltaW1 = v1.invW - v2.invW;
+    const deltaR0 = v0.r - v2.r;
+    const deltaR1 = v1.r - v2.r;
+    const deltaG0 = v0.g - v2.g;
+    const deltaG1 = v1.g - v2.g;
+    const deltaB0 = v0.b - v2.b;
+    const deltaB1 = v1.b - v2.b;
+    const deltaA0 = v0.a - v2.a;
+    const deltaA1 = v1.a - v2.a;
+    const deltaU0 = v0.u - v2.u;
+    const deltaU1 = v1.u - v2.u;
+    const deltaV0 = v0.v - v2.v;
+    const deltaV1 = v1.v - v2.v;
+    const deltaFog0 = v0.fog - v2.fog;
+    const deltaFog1 = v1.fog - v2.fog;
     const buf = this.colorBuffer;
     const depth = this.depthBuffer;
+    const depthFunc = this.depthFunc;
+    const depthMask = this.depthMask;
     const bufferWidth = this.width;
     const fogR = this.fog.color[0];
     const fogG = this.fog.color[1];
     const fogB = this.fog.color[2];
-    const texel = this._texel;
+    const texEnv = this.texEnvMode;
+    const alphaFunc = this.alphaFunc;
+    const alphaRef = this.alphaRef;
+    const flatR = useFlat ? flatSource.r : 0;
+    const flatG = useFlat ? flatSource.g : 0;
+    const flatB = useFlat ? flatSource.b : 0;
+    const flatA = useFlat ? flatSource.a : 0;
+    // 贴图参数在循环外取好、采样算式直接内联：每像素少一次方法调用和多次
+    // this.xxx 读取，避免 V8 在热循环里反复去优化（实测每像素几十纳秒）。
+    const texWidth = textured ? texture.width : 0;
+    const texHeight = textured ? texture.height : 0;
+    const texPixels = textured ? texture.pixels : null;
+    const texLinear = textured && texture.magFilter !== GL_NEAREST;
+    const texClampS = textured && texture.wrapS === GL_CLAMP_TO_EDGE;
+    const texClampT = textured && texture.wrapT === GL_CLAMP_TO_EDGE;
+    const inv255 = 1 / 255;
     let painted = 0;
     for (let y = minY; y <= maxY; y++) {
       const py = y + 0.5;
       const rowOffset = y * bufferWidth;
-      for (let x = minX; x <= maxX; x++) {
-        const px = x + 0.5;
-        const w0 = ((v1.x - px) * (v2.y - py) - (v2.x - px) * (v1.y - py)) / area;
-        const w1 = ((v2.x - px) * (v0.y - py) - (v0.x - px) * (v2.y - py)) / area;
-        const w2 = 1 - w0 - w1;
-        if (w0 < -1e-7 || w1 < -1e-7 || w2 < -1e-7) continue;
-        const z = w0 * v0.z + w1 * v1.z + w2 * v2.z;
-        const index = rowOffset + x;
-        if (depthTest) {
-          const existing = depth[index];
-          if (!compareDepth(this.depthFunc, z, existing)) continue;
+      // 每个 w_i >= 0 都是对 px 的单侧约束：先解出行内区间，避免在包围盒里空转。
+      let lo = -Infinity;
+      let hi = Infinity;
+      let rowEmpty = false;
+      const limit = (A, bEdge) => {
+        if (A > 0) {
+          const bound = (-eps - bEdge) / A;
+          if (bound > lo) lo = bound;
+        } else if (A < 0) {
+          const bound = (-eps - bEdge) / A;
+          if (bound < hi) hi = bound;
+        } else if (bEdge < -eps) {
+          rowEmpty = true;
         }
-        const invW = w0 * v0.invW + w1 * v1.invW + w2 * v2.invW;
+      };
+      limit(A0, B0 * py + C0);
+      limit(A1, B1 * py + C1);
+      limit(A2, B2 * py + C2);
+      if (rowEmpty) continue;
+      const xStart = Math.max(minX, Math.floor(lo - 0.5));
+      const xEnd = Math.min(maxX, Math.ceil(hi - 0.5) + 1);
+      if (xStart > xEnd) continue;
+      const px0 = xStart + 0.5;
+      let w0 = (A0 * px0 + B0 * py + C0) * invArea;
+      let w1 = (A1 * px0 + B1 * py + C1) * invArea;
+      let z = v2.z + w0 * deltaZ0 + w1 * deltaZ1;
+      let invW = v2.invW + w0 * deltaW0 + w1 * deltaW1;
+      let red = v2.r + w0 * deltaR0 + w1 * deltaR1;
+      let green = v2.g + w0 * deltaG0 + w1 * deltaG1;
+      let blue = v2.b + w0 * deltaB0 + w1 * deltaB1;
+      let alpha = v2.a + w0 * deltaA0 + w1 * deltaA1;
+      let tu = v2.u + w0 * deltaU0 + w1 * deltaU1;
+      let tv = v2.v + w0 * deltaV0 + w1 * deltaV1;
+      let fogAcc = v2.fog + w0 * deltaFog0 + w1 * deltaFog1;
+      for (
+        let x = xStart;
+        x <= xEnd;
+        x++, w0 += dw0, w1 += dw1, z += stepZ, invW += stepInvW,
+        red += stepR, green += stepG, blue += stepB, alpha += stepA,
+        tu += stepU, tv += stepV, fogAcc += stepFog
+      ) {
+        if (w0 < -1e-7 || w1 < -1e-7 || 1 - w0 - w1 < -1e-7) continue;
+        const index = rowOffset + x;
+        if (depthTest && !compareDepth(depthFunc, z, depth[index])) continue;
         const perspective = invW ? 1 / invW : 0;
-        let r = (w0 * v0.r + w1 * v1.r + w2 * v2.r) * perspective;
-        let g = (w0 * v0.g + w1 * v1.g + w2 * v2.g) * perspective;
-        let b = (w0 * v0.b + w1 * v1.b + w2 * v2.b) * perspective;
-        let alpha = (w0 * v0.a + w1 * v1.a + w2 * v2.a) * perspective;
+        let cr = red * perspective;
+        let cg = green * perspective;
+        let cb = blue * perspective;
+        let ca = alpha * perspective;
         if (useFlat) {
-          r = flatSource.r;
-          g = flatSource.g;
-          b = flatSource.b;
-          alpha = flatSource.a;
+          cr = flatR;
+          cg = flatG;
+          cb = flatB;
+          ca = flatA;
         }
         if (textured) {
-          const u = (w0 * v0.u + w1 * v1.u + w2 * v2.u) * perspective;
-          const v = (w0 * v0.v + w1 * v1.v + w2 * v2.v) * perspective;
-          this.sampleTexture(texture, u, v);
-          const mode = this.texEnvMode;
-          if (mode === GL_REPLACE) {
-            r = texel[0]; g = texel[1]; b = texel[2]; alpha = texel[3];
-          } else if (mode === GL_DECAL) {
-            r = r * (1 - texel[3]) + texel[0] * texel[3];
-            g = g * (1 - texel[3]) + texel[1] * texel[3];
-            b = b * (1 - texel[3]) + texel[2] * texel[3];
-          } else if (mode === GL_ADD) {
-            r += texel[0]; g += texel[1]; b += texel[2]; alpha *= texel[3];
+          let u = tu * perspective;
+          let v = tv * perspective;
+          if (texClampS) u = u < 0 ? 0 : u > 1 ? 1 : u;
+          else u -= Math.floor(u);
+          if (texClampT) v = v < 0 ? 0 : v > 1 ? 1 : v;
+          else v -= Math.floor(v);
+          let tr;
+          let tg;
+          let tb;
+          let ta;
+          if (texLinear) {
+            const fx = u * texWidth - 0.5;
+            const fy = v * texHeight - 0.5;
+            const ix = Math.floor(fx);
+            const iy = Math.floor(fy);
+            const tx = fx - ix;
+            const ty = fy - iy;
+            const ix0 = ix < 0 ? 0 : ix > texWidth - 1 ? texWidth - 1 : ix;
+            const ix1 = ix + 1 < 0 ? 0 : ix + 1 > texWidth - 1 ? texWidth - 1 : ix + 1;
+            const iy0 = iy < 0 ? 0 : iy > texHeight - 1 ? texHeight - 1 : iy;
+            const iy1 = iy + 1 < 0 ? 0 : iy + 1 > texHeight - 1 ? texHeight - 1 : iy + 1;
+            const o00 = (iy0 * texWidth + ix0) * 4;
+            const o10 = (iy0 * texWidth + ix1) * 4;
+            const o01 = (iy1 * texWidth + ix0) * 4;
+            const o11 = (iy1 * texWidth + ix1) * 4;
+            const wx = 1 - tx;
+            const wy = 1 - ty;
+            tr = ((texPixels[o00] * wx + texPixels[o10] * tx) * wy + (texPixels[o01] * wx + texPixels[o11] * tx) * ty) * inv255;
+            tg = ((texPixels[o00 + 1] * wx + texPixels[o10 + 1] * tx) * wy + (texPixels[o01 + 1] * wx + texPixels[o11 + 1] * tx) * ty) * inv255;
+            tb = ((texPixels[o00 + 2] * wx + texPixels[o10 + 2] * tx) * wy + (texPixels[o01 + 2] * wx + texPixels[o11 + 2] * tx) * ty) * inv255;
+            ta = ((texPixels[o00 + 3] * wx + texPixels[o10 + 3] * tx) * wy + (texPixels[o01 + 3] * wx + texPixels[o11 + 3] * tx) * ty) * inv255;
           } else {
-            r *= texel[0]; g *= texel[1]; b *= texel[2]; alpha *= texel[3];
+            const ix = Math.min(texWidth - 1, Math.max(0, u * texWidth | 0));
+            const iy = Math.min(texHeight - 1, Math.max(0, v * texHeight | 0));
+            const o = (iy * texWidth + ix) * 4;
+            tr = texPixels[o] * inv255;
+            tg = texPixels[o + 1] * inv255;
+            tb = texPixels[o + 2] * inv255;
+            ta = texPixels[o + 3] * inv255;
+          }
+          if (texEnv === GL_REPLACE) {
+            cr = tr; cg = tg; cb = tb; ca = ta;
+          } else if (texEnv === GL_DECAL) {
+            cr = cr * (1 - ta) + tr * ta;
+            cg = cg * (1 - ta) + tg * ta;
+            cb = cb * (1 - ta) + tb * ta;
+          } else if (texEnv === GL_ADD) {
+            cr += tr; cg += tg; cb += tb; ca *= ta;
+          } else {
+            cr *= tr; cg *= tg; cb *= tb; ca *= ta;
           }
         }
-        if (alphaTest && !compareAlpha(this.alphaFunc, alpha, this.alphaRef)) continue;
+        if (alphaTest && !compareAlpha(alphaFunc, ca, alphaRef)) continue;
         if (fog) {
-          const factor = (w0 * v0.fog + w1 * v1.fog + w2 * v2.fog) * perspective;
-          r = r * factor + fogR * (1 - factor);
-          g = g * factor + fogG * (1 - factor);
-          b = b * factor + fogB * (1 - factor);
+          const factor = fogAcc * perspective;
+          cr = cr * factor + fogR * (1 - factor);
+          cg = cg * factor + fogG * (1 - factor);
+          cb = cb * factor + fogB * (1 - factor);
         }
-        if (this.depthMask && depthTest) depth[index] = z;
+        if (depthMask && depthTest) depth[index] = z;
         const offset = index * 4;
-        const cr = (r < 0 ? 0 : r > 1 ? 1 : r) * 255;
-        const cg = (g < 0 ? 0 : g > 1 ? 1 : g) * 255;
-        const cb = (b < 0 ? 0 : b > 1 ? 1 : b) * 255;
-        const ca = (alpha < 0 ? 0 : alpha > 1 ? 1 : alpha) * 255;
-        if (blend) this.blendPixel(offset, cr, cg, cb, ca);
+        const outR = (cr < 0 ? 0 : cr > 1 ? 1 : cr) * 255;
+        const outG = (cg < 0 ? 0 : cg > 1 ? 1 : cg) * 255;
+        const outB = (cb < 0 ? 0 : cb > 1 ? 1 : cb) * 255;
+        const outA = (ca < 0 ? 0 : ca > 1 ? 1 : ca) * 255;
+        if (blend) this.blendPixel(offset, outR, outG, outB, outA);
         else {
-          buf[offset] = cr;
-          buf[offset + 1] = cg;
-          buf[offset + 2] = cb;
-          buf[offset + 3] = ca;
+          buf[offset] = outR;
+          buf[offset + 1] = outG;
+          buf[offset + 2] = outB;
+          buf[offset + 3] = outA;
         }
         painted += 1;
       }
@@ -1958,6 +2091,12 @@ function blendFactor(factor, sr, sg, sb, sa, dr, dg, db, da) {
     }
     default: return [1, 1, 1, 1];
   }
+}
+
+/** 顶点是否完全落在六个裁剪面以内（w > 0 与近/远/左右/上下平面）。 */
+function insideFrustum(v) {
+  return v.w - 1e-6 >= 0 && v.z + v.w >= 0 && v.w - v.z >= 0
+    && v.x + v.w >= 0 && v.w - v.x >= 0 && v.y + v.w >= 0 && v.w - v.y >= 0;
 }
 
 function lerpVertex(a, b, t) {
