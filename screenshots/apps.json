@@ -78,6 +78,16 @@
           "steps": [
             { "click": "创建新笔记" }
           ]
+        },
+        {
+          "slug": "editor",
+          "label": { "en": "Note editor", "zh": "笔记编辑器" },
+          "fresh": true,
+          "steps": [
+            { "click": "创建新笔记" },
+            { "input": { "text": "我的笔记" } },
+            { "click": "确定" }
+          ]
         }
       ]
     },
@@ -89,6 +99,20 @@
       "apkLabel": "`apks/fossify-calculator.apk`",
       "settle": 1500,
       "pages": [
+        {
+          "slug": "calculator",
+          "label": { "en": "Calculator", "zh": "计算器" }
+        },
+        {
+          "slug": "sum",
+          "label": { "en": "7 + 8 =", "zh": "7 + 8 =" },
+          "steps": [
+            { "click": "7" },
+            { "click": "+" },
+            { "click": "8" },
+            { "click": "=" }
+          ]
+        },
         {
           "slug": "unit-converter",
           "label": { "en": "Unit converter", "zh": "单位换算" },

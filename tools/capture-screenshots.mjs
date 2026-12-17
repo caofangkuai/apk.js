@@ -71,15 +71,29 @@ function labelOf(view) {
   return String(view.contentDescription || view.text || '').trim();
 }
 
+/** 当前可搜索的根视图：对话框覆盖层（在最上层）优先，然后才是 Activity 内容。 */
+function searchRoots() {
+  const screen = globalThis.__shotEngine?.screen;
+  const roots = [];
+  for (let i = (screen?.overlays?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const view = screen.overlays[i].getContentView?.();
+    if (view) roots.push(view);
+  }
+  roots.push(activeView());
+  return roots;
+}
+
 function findByLabel(label) {
   let exact = null;
   let partial = null;
-  walk(globalThis.__shotEngine.screen.decorView, (view) => {
-    if (exact) return;
-    const text = labelOf(view);
-    if (text === label) exact = view;
-    else if (!partial && text && text.includes(label)) partial = view;
-  });
+  for (const root of searchRoots()) {
+    walk(root, (view) => {
+      if (exact) return;
+      const text = labelOf(view);
+      if (text === label) exact = view;
+      else if (!partial && text && text.includes(label)) partial = view;
+    });
+  }
   let target = exact || partial;
   while (target && !target.clickable && target.parent) target = target.parent;
   if (!target?.clickable && (exact || partial)) {
@@ -120,14 +134,18 @@ function findById(idName) {
 
 function findEditable() {
   let found = null;
-  walk(activeView(), (view) => {
-    if (found) return;
-    if (typeof view.setText === 'function' && (view.$descriptor || '').includes('EditText')) found = view;
-  });
+  for (const root of searchRoots()) {
+    walk(root, (view) => {
+      if (found) return;
+      if (typeof view.setText === 'function' && (view.$descriptor || '').includes('EditText')) found = view;
+    });
+  }
   if (found) return found;
-  walk(activeView(), (view) => {
-    if (!found && typeof view.setText === 'function' && typeof view.getText === 'function') found = view;
-  });
+  for (const root of searchRoots()) {
+    walk(root, (view) => {
+      if (!found && typeof view.setText === 'function' && typeof view.getText === 'function') found = view;
+    });
+  }
   return found;
 }
 
@@ -200,17 +218,46 @@ async function waitGlFrames(engine, count, timeout, minDraws = 8) {
   console.warn(`  等 GL 帧超时（目标 ${count}，实际 ${frames}）`);
 }
 
+/**
+ * 点击对话框上的按钮/列表项。
+ *
+ * Dialog 在本框架里是 screen 的覆盖层，不在视图树里（`decorView` 走不到），
+ * 按钮矩形是绘制时算出来的，所以通过 overlay 暴露的 `getButtons()/getItems()`
+ * 取标签对应的矩形，再按中心点派发一次 down/up。
+ */
+function clickDialogLabel(label) {
+  const screen = globalThis.__shotEngine?.screen;
+  if (!screen?.overlays?.length) return false;
+  for (let i = screen.overlays.length - 1; i >= 0; i -= 1) {
+    const overlay = screen.overlays[i];
+    const rects = [...(overlay.getButtons?.() || []), ...(overlay.getItems?.() || [])];
+    for (const rect of rects) {
+      if (String(rect.label ?? '') !== label) continue;
+      const x = Math.round((rect.left + rect.right) / 2);
+      const y = Math.round((rect.top + rect.bottom) / 2);
+      screen.dispatchTouch({ action: 'down', x, y, rawX: x, rawY: y });
+      screen.dispatchTouch({ action: 'up', x, y, rawX: x, rawY: y });
+      return true;
+    }
+  }
+  return false;
+}
+
 function applyStep(step) {
   if (step.wait) {
     // 由调用方 await；这里只做同步动作
     return;
   }
   if (step.click !== undefined) {
-    const view = findByLabel(String(step.click));
-    if (!view) throw new Error(`找不到可点击项：${step.click}`);
-    const ok = view.performClick?.();
-    if (ok === false) throw new Error(`点击未生效：${step.click}`);
-    return;
+    const label = String(step.click);
+    const view = findByLabel(label);
+    if (view) {
+      const ok = view.performClick?.();
+      if (ok === false) throw new Error(`点击未生效：${label}`);
+      return;
+    }
+    if (clickDialogLabel(label)) return;
+    throw new Error(`找不到可点击项：${label}`);
   }
   if (step.input !== undefined) {
     const spec = typeof step.input === 'string' ? { text: step.input } : step.input;
@@ -291,7 +338,11 @@ async function captureApp(app) {
     }
     freezeNow(frozenAt);
     let engine = mainEngine;
-    if (page.activity) {
+    if (page.fresh) {
+      // 模态流程（对话框 → 新页面）会残留上一次页面的界面状态，用独立会话从头走。
+      engine = await bootSession(apkPath);
+      await pump(app.settle ?? 1500);
+    } else if (page.activity) {
       // 评测类页面会自己起定时器计时，结束后回到主界面；
       // 用独立会话启动，避免上一个页面的定时器把新界面顶掉。
       engine = await bootSession(apkPath, 0);

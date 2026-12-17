@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：23
-- 注册的 native 类：585
-- 方法/构造函数键（静态统计）：14735
+- 注册的 native 类：587
+- 方法/构造函数键（静态统计）：14764
 
 ## Native 类清单
 
@@ -43,6 +43,7 @@
 | `Landroid/app/IServiceConnection;` | registry.js |
 | `Landroid/app/NotificationManager;` | registry.js |
 | `Landroid/app/ProgressDialog;` | registry.js |
+| `Landroid/appwidget/AppWidgetManager;` | registry.js |
 | `Landroid/bluetooth/BluetoothManager;` | java-core.js |
 | `Landroid/content/ActivityNotFoundException;` | java-core.js |
 | `Landroid/content/ClipboardManager;` | registry.js |
@@ -228,6 +229,7 @@
 | `Landroid/text/method/LinkMovementMethod;` | java-core.js |
 | `Landroid/text/SpannableString;` | java-core.js |
 | `Landroid/text/SpannableStringBuilder;` | java-core.js |
+| `Landroid/text/SpannedString;` | java-core.js |
 | `Landroid/text/StaticLayout;` | registry.js |
 | `Landroid/text/StaticLayout$Builder;` | registry.js |
 | `Landroid/text/style/BackgroundColorSpan;` | java-core.js |
