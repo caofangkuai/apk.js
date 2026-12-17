@@ -13,6 +13,8 @@
  */
 import assert from 'node:assert/strict';
 import { NativeRuntime } from '../src/native/runtime.js';
+import { ArmCpu } from '../src/native/arm.js';
+import { f32Bits } from '../src/native/libc.js';
 import { MACHINE } from '../src/native/elf.js';
 
 const CODE_ADDR = 0x20000000;
@@ -207,10 +209,40 @@ function runArm32Vfp() {
   assert.equal(readFloatReturn(mla), -13, 'VNMLA 应为 -(Vd + Vn*Vm)');
 }
 
+/**
+ * ARM32 softfp 下的单精度 libm：float 参数同样走通用寄存器，但寄存器里是
+ * IEEE754 位模式而不是数值本身。
+ *
+ * 这条回归对应一个真实缺陷：mathUnaryF32 曾把参数位模式直接交给 Math.sin，
+ * 360 跑分王的星空球用 asinf 算纹理 v 坐标，于是整张贴图坐标变成 NaN
+ * （0x7fe00000），天空球采样不出任何颜色。
+ */
+function runArm32FloatLibm() {
+  const runtime = createRuntime();
+  const cpu = new ArmCpu(runtime.memory, runtime);
+  cpu.r[13] = runtime.memory.alloc(0x1000, 8);
+  const callF32 = (name, value) => {
+    cpu.r[0] = f32Bits(value) >>> 0;
+    runtime.invokeStub(runtime.resolveSymbol(name), cpu);
+    return new Float32Array(Uint32Array.of(cpu.r[0] >>> 0).buffer)[0];
+  };
+  const close = (actual, expected, label) => assert.ok(
+    Math.abs(actual - expected) < 1e-6,
+    `${label}：实际 ${actual}，期望 ${expected}`,
+  );
+  close(callF32('sqrtf', 2), Math.SQRT2, 'sqrtf(2)');
+  close(callF32('sinf', 1), Math.sin(1), 'sinf(1)');
+  close(callF32('cosf', 1), Math.cos(1), 'cosf(1)');
+  close(callF32('asinf', 0.5), Math.asin(0.5), 'asinf(0.5)');
+  close(callF32('acosf', 0.5), Math.acos(0.5), 'acosf(0.5)');
+  close(callF32('expf', 1), Math.exp(1), 'expf(1)');
+}
+
 runX86_64();
 runX86();
 runArm32Return();
 runArm32Vfp();
 runArm64();
+runArm32FloatLibm();
 
 console.log('native-arch: ok');

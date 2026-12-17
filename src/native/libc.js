@@ -478,7 +478,9 @@ export function installStandardSymbols(runtime) {
     const b = bitsToF64(fpArgAt(cpu, step));
     return retF64(fn(a, b));
   });
-  const mathUnaryF32 = (name, fn) => def(name, (cpu) => retF32(fn(fpArgF32At(cpu, 0))));
+  // 单精度参数在寄存器里也是原始 32 位表示，必须按 IEEE754 解出来再算，
+  // 否则会把 1.0f 的位模式当整数（1065353216）送进 sinf。
+  const mathUnaryF32 = (name, fn) => def(name, (cpu) => retF32(fn(readF32Bits(fpArgF32At(cpu, 0) >>> 0))));
   mathUnaryF64('sqrt', Math.sqrt);
   mathUnaryF64('sin', Math.sin);
   mathUnaryF64('cos', Math.cos);

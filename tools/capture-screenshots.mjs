@@ -19,7 +19,9 @@
  *   { "wait": 400 }                            额外等待毫秒数
  *
  * 页面还可以用 "activity" 直接启动一个 Activity（例如跑分王的 2D/3D 评测页），
- * 此时页面会在启动后按 "settle" 等待再截图。
+ * 此时页面会在启动后按 "settle" 等待再截图。这类页面里的动画是「每帧推进」的，
+ * 帧率越低动画走得越慢，所以页面还可以用 "frames" 指定至少要跑多少帧 GL 画面
+ * （按 glPresent 计数），保证截图落在动画的精彩位置。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -128,6 +130,31 @@ async function pump(ms) {
   }
 }
 
+/**
+ * 等软件 GL 画出 count 帧「完整场景」，再截图。
+ *
+ * 评测页的动画按帧推进（不按时间），所以必须按帧等；而页面刚起来时还会有一小段
+ * 只画天空/地面的加载帧（画得很轻，一帧只有两三个 draw call），这些不算。
+ */
+async function waitGlFrames(engine, count, timeout, minDraws = 8) {
+  const deadline = Date.now() + timeout;
+  let frames = 0;
+  let lastDraws = engine.vm?.nativeRuntime?.gles?.stats?.drawCalls ?? 0;
+  while (Date.now() < deadline) {
+    await pump(120);
+    const gles = engine.vm?.nativeRuntime?.gles;
+    if (!gles) continue;
+    const draws = gles.stats.drawCalls;
+    if (draws - lastDraws >= minDraws) frames += 1;
+    lastDraws = draws;
+    if (frames >= count) {
+      console.log(`  gl frames ${frames}（${gles.width}×${gles.height}，累计 ${gles.stats.frames}）`);
+      return;
+    }
+  }
+  console.warn(`  等 GL 帧超时（目标 ${count}，实际 ${frames}）`);
+}
+
 function applyStep(step) {
   if (step.wait) {
     // 由调用方 await；这里只做同步动作
@@ -207,11 +234,13 @@ async function captureApp(app) {
     let engine = mainEngine;
     if (page.activity) {
       // 评测类页面会自己起定时器计时，结束后回到主界面；
-      // 用独立会话启动，避免上一个页面的定时任务把新界面顶掉。
+      // 用独立会话启动，避免上一个页面的定时器把新界面顶掉。
       engine = await bootSession(apkPath, 0);
       // 等应用初始化完成（原生库加载、Application/首页 onCreate）再切页面，
       // 否则评测页会被首页延迟执行的 onCreate 顶掉。
       for (let waited = 0; waited < 4000 && !engine.vm?.nativeRuntime; waited += 100) await pump(100);
+      // 再预热 2.5s：原生 3D 场景要先加载模型与贴图，起得太早会一直只画天空和地面。
+      await pump(2500);
       const vm = engine.vm;
       const extras = new Map(Object.entries(page.extras || {}));
       try {
@@ -220,6 +249,7 @@ async function captureApp(app) {
         console.warn(`- ${app.id}/${page.slug}: 启动 ${page.activity} 失败 ${error?.message || error}`);
       }
       await pump(page.settle ?? 1200);
+      if (page.frames) await waitGlFrames(engine, page.frames, page.framesTimeout ?? 300000);
     }
     for (const step of page.steps || []) {
       if (step.wait) { await pump(step.wait); continue; }

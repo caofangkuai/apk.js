@@ -1520,13 +1520,17 @@ export class SoftwareGles {
    */
   clipTriangle(a, b, c) {
     let polygon = [a, b, c];
+    // 近平面必须最先裁：它保证剩下的顶点 w >= near，之后各平面裁出来的
+    // 插值顶点都不会落在 w≈0 上。若先按 w>0 裁，交点 w 只有 1e-6，
+    // 换算成屏幕坐标是 ±1e9 像素、深度是 ±1e6，深度插值会被这个巨大顶点
+    // 拉偏（几十万像素的三角形铺满全屏且深度整体前移），把后面的几何全挡掉。
     const planes = [
+      (v) => v.z + v.w,
       (v) => v.w - 1e-6,
       (v) => v.x + v.w,
       (v) => v.w - v.x,
       (v) => v.y + v.w,
       (v) => v.w - v.y,
-      (v) => v.z + v.w,
       (v) => v.w - v.z,
     ];
     for (const plane of planes) {

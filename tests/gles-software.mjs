@@ -175,6 +175,38 @@ function setup2D(rig) {
   expectPixel(32, 32, [0, 0, 255, 255], 1);
 }
 
+/* 3b. 跨近平面的三角形不能把可见片元的深度拉近 */
+{
+  const rig = createRig();
+  const { gl, rt, gles } = rig;
+  gl('glViewport', 0, 0, 64, 64);
+  gl('glClearColor', f(0), f(0), f(0), f(1));
+  gl('glClear', GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  gl('glMatrixMode', GL_PROJECTION);
+  gl('glLoadIdentity');
+  gl('glFrustumf', f(-0.5), f(0.5), f(-0.5), f(0.5), f(1), f(1000));
+  gl('glMatrixMode', GL_MODELVIEW);
+  gl('glLoadIdentity');
+  gl('glEnable', GL_DEPTH_TEST);
+  gl('glDepthFunc', 0x0203); // GL_LEQUAL
+  gl('glEnableClientState', GL_VERTEX_ARRAY);
+  // 一个顶点落在相机后面、另外两个在 60 单位外：只有一部分可见。
+  // 可见片元的真实深度都在 60 单位以外（窗口深度 ≈0.985），近平面交点
+  // 不能把它们拉近。第一个顶点在下方 200，保证画面中心落在远处的那半边。
+  const vertices = allocFloats(rt, [0, -200, 10, -100, -20, -60, 100, -20, -60]);
+  gl('glVertexPointer', 3, GL_FLOAT, 0, vertices);
+  gl('glColor4f', f(1), f(0), f(0), f(1));
+  gl('glDrawArrays', GL_TRIANGLES, 0, 3);
+  let painted = 0;
+  for (let i = 0; i < gles.depthBuffer.length; i++) {
+    const depth = gles.depthBuffer[i];
+    if (depth >= 1) continue;
+    painted += 1;
+    assert.ok(depth > 0.98, `跨近平面三角形的深度 ${depth.toFixed(4)} 不应小于 0.98`);
+  }
+  assert.ok(painted > 200, `跨近平面三角形应覆盖若干像素，实际 ${painted}`);
+}
+
 /* 4. glDrawElements：真实索引缓冲 */
 {
   const rig = createRig();
