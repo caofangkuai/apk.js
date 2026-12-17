@@ -61,6 +61,20 @@
           "steps": [
             { "click": "电池" }
           ]
+        },
+        {
+          "slug": "memory",
+          "label": { "en": "Memory", "zh": "内存" },
+          "steps": [
+            { "click": "内存" }
+          ]
+        },
+        {
+          "slug": "network",
+          "label": { "en": "Network", "zh": "网络" },
+          "steps": [
+            { "click": "网络" }
+          ]
         }
       ]
     },
@@ -154,7 +168,8 @@
       "pages": [
         {
           "slug": "home",
-          "label": { "en": "Home", "zh": "首页" }
+          "label": { "en": "Home", "zh": "首页" },
+          "threshold": 0.02
         },
         {
           "slug": "2d",

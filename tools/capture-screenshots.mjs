@@ -28,6 +28,9 @@
  * 此时页面会在启动后按 "settle" 等待再截图。这类页面里的动画是「每帧推进」的，
  * 帧率越低动画走得越慢，所以页面还可以用 "frames" 指定至少要跑多少帧 GL 画面
  * （按 glPresent 计数），保证截图落在动画的精彩位置。
+ *
+ * 单个页面可以用 "threshold"（占比，如 0.02）单独放宽阈值：渐变底色、动画残影这类
+ * 在整页占比里来回飘的区域（360 跑分王首页的「设置」按钮）不该逼着调低全局阈值。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -378,11 +381,15 @@ async function captureApp(app) {
         console.error(`✗ ${app.id}/${page.slug}: 缺少基线 ${path.relative(root, file)}（新图 ${path.relative(root, candidate)}）`);
         continue;
       }
+      // 单页阈值：页面上的渐变/动画残影（如 360 跑分王首页「设置」按钮的渐变底色）
+      // 在整页占比里会来回飘，允许页面用 `threshold` 单独放宽，别为它调低全局阈值。
+      const pageThresholdArg = Number(page.threshold);
+      const pageThreshold = Number.isFinite(pageThresholdArg) && pageThresholdArg >= 0 ? pageThresholdArg : threshold;
       const result = await diffImages(
         file,
         candidate,
         path.join(root, 'image-debug', 'diff', `${app.id}-${page.slug}.png`),
-        threshold,
+        pageThreshold,
       );
       if (result.sizeMismatch) {
         checkFailures.push(`${app.id}/${page.slug}: 尺寸不一致 ${result.sizeMismatch}`);
@@ -391,10 +398,10 @@ async function captureApp(app) {
       }
       const percent = (result.ratio * 100).toFixed(3);
       if (result.ok) {
-        console.log(`✓ ${app.id}/${page.slug}: 变化 ${percent}%（阈值 ${(threshold * 100).toFixed(2)}%）`);
+        console.log(`✓ ${app.id}/${page.slug}: 变化 ${percent}%（阈值 ${(pageThreshold * 100).toFixed(2)}%）`);
       } else {
         checkFailures.push(`${app.id}/${page.slug}: 变化 ${percent}% 超过阈值，差异图 image-debug/diff/${app.id}-${page.slug}.png`);
-        console.error(`✗ ${app.id}/${page.slug}: 变化 ${percent}%（${result.changed}/${result.pixels}）超过阈值 ${(threshold * 100).toFixed(2)}%`);
+        console.error(`✗ ${app.id}/${page.slug}: 变化 ${percent}%（${result.changed}/${result.pixels}）超过阈值 ${(pageThreshold * 100).toFixed(2)}%`);
       }
       continue;
     }
