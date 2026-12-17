@@ -662,6 +662,32 @@ export class X86Cpu {
       this.executeX87(opcode);
       return;
     }
+    if (opcode >= 0x40 && opcode <= 0x47) { // INC r32/r16（不影响 CF）
+      const reg = (opcode & 7) | this.rexB;
+      const size = this.operandSize;
+      const bits = BigInt(size);
+      const value = this.readReg(reg, size);
+      const result = BigInt.asUintN(size, value + 1n);
+      this.writeReg(reg, size, result);
+      this.zf = result === 0n ? 1 : 0;
+      this.sf = (result >> (bits - 1n)) & 1n ? 1 : 0;
+      this.pf = this.parityEven(result);
+      this.of = value === (1n << bits) - 1n ? 1 : 0;
+      return;
+    }
+    if (opcode >= 0x48 && opcode <= 0x4f) { // DEC r32/r16（不影响 CF）
+      const reg = (opcode & 7) | this.rexB;
+      const size = this.operandSize;
+      const bits = BigInt(size);
+      const value = this.readReg(reg, size);
+      const result = BigInt.asUintN(size, value - 1n);
+      this.writeReg(reg, size, result);
+      this.zf = result === 0n ? 1 : 0;
+      this.sf = (result >> (bits - 1n)) & 1n ? 1 : 0;
+      this.pf = this.parityEven(result);
+      this.of = value === 1n << (bits - 1n) ? 1 : 0;
+      return;
+    }
     switch (opcode) {
       case 0x50: case 0x51: case 0x52: case 0x53:
       case 0x54: case 0x55: case 0x56: case 0x57: {
@@ -1155,6 +1181,7 @@ export class X86Cpu {
       return;
     }
     if (opcode >= 0x40 && opcode <= 0x4f) {
+      // 0F 40..4F = CMOVcc
       const size = this.rexW ? 64 : this.operandSize;
       const info = this.modrm();
       if (CONDITION[opcode & 0xf](this)) this.writeReg(info.reg, size, this.readRm(size, info));
@@ -1954,35 +1981,58 @@ export class X86Cpu {
     this.writeU32(addr + 4, view.getUint32(4, true));
   }
 
-  /** 读 80 位扩展精度（10 字节）。 */
+  /**
+   * 读 80 位扩展精度（10 字节）。
+   *
+   * 尾数的 bit63 是**显式的整数位**（不是符号位，符号在 bit79），所以必须整体参与
+   * 计算：`m * 2^(e-16383-63)`。曾经把 bit63 掩掉，等于每个规格化数都小一半
+   * （`0.1L` 读成 0.0375）。模拟器内部仍用 double 承载，精度差异见 AGENTS.md。
+   */
   readFpExtended(addr) {
-    const mantissa = this.readU64(addr) & 0x7fffffffffffffffn;
+    const mantissa = BigInt.asUintN(64, this.readU64(addr));
     const hi = this.readU16(addr + 8);
     const sign = (hi >> 15) & 1;
     const exponent = hi & 0x7fff;
     let value;
-    if (exponent === 0 && mantissa === 0) value = 0;
-    else if (exponent === 0x7fff) value = mantissa === 0 ? Infinity : NaN;
-    else value = mantissa * Math.pow(2, exponent - 16383 - 63);
+    if (exponent === 0x7fff) value = mantissa === 0x8000000000000000n ? Infinity : NaN;
+    else if (exponent === 0 && mantissa === 0n) value = 0;
+    // 次正规数按指数 1 计算；BigInt 不能直接和 number 相乘，先转 number（丢低位，见文档）。
+    else value = Number(mantissa) * Math.pow(2, (exponent === 0 ? 1 : exponent) - 16383 - 63);
     return sign ? -value : value;
   }
 
-  /** 写 80 位扩展精度（10 字节）。 */
+  /**
+   * 写 80 位扩展精度（10 字节）。
+   *
+   * 从 double 的位模式精确展开：规格化数的 80 位尾数是 `整数位 + 52 位小数 << 11`，
+   * 指数按 16383 偏置重算。不要用 `Math.log2` + `Math.pow` 拼指数，缩放因子写错一位
+   * 就会溢出成垃圾。
+   */
   writeFpExtended(addr, value) {
     const view = new DataView(new ArrayBuffer(8));
     view.setFloat64(0, value, true);
-    const lo = view.getBigUint64(0, true);
-    const hi = view.getUint32(4, true);
-    let exponent = 0;
-    let mantissa = lo & 0x7fffffffffffffffn;
-    const sign = (hi >>> 31) & 1;
-    if (value === 0 || !Number.isFinite(value)) {
-      exponent = value === 0 ? 0 : 0x7fff;
-      if (!Number.isFinite(value) && value !== 0) mantissa = 0xc000000000000000n;
+    const bits = view.getBigUint64(0, true);
+    const sign = Number(bits >> 63n) & 1;
+    const exp2 = Number((bits >> 52n) & 0x7ffn);
+    const frac = bits & 0xfffffffffffffn;
+    let exponent;
+    let mantissa;
+    if (exp2 === 0x7ff) {
+      exponent = 0x7fff;
+      mantissa = frac === 0n ? 0x8000000000000000n : 0xc000000000000000n;
+    } else if (exp2 === 0 && frac === 0n) {
+      exponent = 0;
+      mantissa = 0n;
+    } else if (exp2 === 0) {
+      // double 次正规数：左移到整数位，指数随之减小。
+      let shift = 0;
+      let m = frac;
+      while ((m & 0x8000000000000000n) === 0n) { m <<= 1n; shift += 1; }
+      exponent = 15372 - shift;
+      mantissa = m;
     } else {
-      const abs = Math.abs(value);
-      exponent = Math.floor(Math.log2(abs)) + 16383;
-      mantissa = BigInt(Math.round(abs * Math.pow(2, 16382 - (exponent - 16383))));
+      exponent = exp2 - 1023 + 16383;
+      mantissa = 0x8000000000000000n | (frac << 11n);
     }
     this.writeU64(addr, mantissa);
     this.writeU16(addr + 8, (sign << 15) | (exponent & 0x7fff));
@@ -2118,14 +2168,16 @@ export class X86Cpu {
         if (isReg) {
           if (reg === 2) { this.x87Compare(this.fpSt(0), this.fpSt(rm), false); return; }
           if (reg === 3) { this.x87Compare(this.fpSt(0), this.fpSt(rm), true); return; }
-          // DC 的寄存器形式：st(0) 与 st(i) 的加减乘除方向按 Intel 的“反序”约定处理。
+          // DC 的寄存器形式：DC C0+i FADD ST(i),ST(0) 一路都是写回 **ST(i)**，
+          // 不是 st(0)。写错目标会让「fldz; fldt; loop: fadd st,st(1)」这种
+          // 累加循环把结果留在 st(0)，st(1) 永远是 0。
           switch (reg) {
-            case 0: this.fpSetSt(0, this.fpSt(0) + this.fpSt(rm)); return;
-            case 1: this.fpSetSt(0, this.fpSt(0) * this.fpSt(rm)); return;
-            case 4: this.fpSetSt(0, this.fpSt(rm) - this.fpSt(0)); return;
-            case 5: this.fpSetSt(0, this.fpSt(0) - this.fpSt(rm)); return;
-            case 6: this.fpSetSt(0, this.fpSt(rm) / this.fpSt(0)); return;
-            case 7: this.fpSetSt(0, this.fpSt(0) / this.fpSt(rm)); return;
+            case 0: this.fpSetSt(rm, this.fpSt(rm) + this.fpSt(0)); return;
+            case 1: this.fpSetSt(rm, this.fpSt(rm) * this.fpSt(0)); return;
+            case 4: this.fpSetSt(rm, this.fpSt(0) - this.fpSt(rm)); return;
+            case 5: this.fpSetSt(rm, this.fpSt(rm) - this.fpSt(0)); return;
+            case 6: this.fpSetSt(rm, this.fpSt(0) / this.fpSt(rm)); return;
+            case 7: this.fpSetSt(rm, this.fpSt(rm) / this.fpSt(0)); return;
             default: return;
           }
         }
@@ -2244,7 +2296,7 @@ export class X86Cpu {
             this.fpPop();
             return;
           }
-          case 5: this.fpPush(this.readFpExtended(info.addr)); return; // FLD m80fp
+          case 5: { this.fpPush(this.readFpExtended(info.addr)); return; } // FLD m80fp
           case 7: { // FSTP m80fp
             this.writeFpExtended(info.addr, this.fpSt(0));
             this.fpPop();
@@ -2374,6 +2426,15 @@ export class X86Cpu {
         return;
       case 0x2a: // D9 EA FLDL2E
         this.fpPush(Math.LN2 / Math.LOG2E);
+        return;
+      case 0x2c: // D9 EC FLDLG2
+        this.fpPush(Math.LOG10E);
+        return;
+      case 0x2d: // D9 ED FLDLN2
+        this.fpPush(Math.LN2);
+        return;
+      case 0x2e: // D9 EE FLDZ
+        this.fpPush(0);
         return;
       case 0x2b: // D9 EB FLDPI
         this.fpPush(Math.PI);

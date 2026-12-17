@@ -11,7 +11,7 @@ the library bytes are read from the APK zip and interpreted in JavaScript.
 | --- | --- | --- |
 | `armeabi-v7a` (ARM, EABI5) | `src/native/arm.js` | ARM + Thumb/Thumb-2; softfp ABI (`double` / `long long` returns in `r1:r0`). |
 | `arm64-v8a` (AArch64) | `src/native/arm64.js` | Scalar integer / FP and a subset of Advanced SIMD. |
-| `x86` (i386) | `src/native/x86.js` | cdecl, x87 FPU stack, 64-bit return in `EDX:EAX`. |
+| `x86` (i386) | `src/native/x86.js` | cdecl, x87 FPU stack, 64-bit return in `EDX:EAX`. The x87 stack is carried as JS doubles: 80-bit operands are decoded/encoded correctly (`fldt` / `fstpt`), but accumulation keeps a 53-bit mantissa. |
 | `x86_64` | `src/native/x86.js` | SysV calling convention. |
 
 ## How it fits together
@@ -116,6 +116,13 @@ Fixtures are i386 machine code from clang (`-march=pentium4`) checked against un
 ```bash
 npm run test:native-x86-sse
 ```
+
+The same file also covers `andps`/`andnps`/`orps`/`xorps` and the three-byte `0F 38` / `0F 3A`
+opcodes (`pshufb`, `phaddw/d`, `pmaddubsw`, `pabsb`, `pmulld`, `pblendw`, `palignr`).
+`tests/native-arch.mjs` embeds an x87 fixture (`ext_to_double`, `acc_ext`, `acc_dbl`) compiled
+from C that pins `fldt` / `fstpt` semantics: exact values round-trip byte-for-byte against
+unicorn, and a 1e6-step `long double` accumulation differs from real hardware by ~1.3e-11
+because the x87 stack is carried as doubles.
 
 ## Related tools
 

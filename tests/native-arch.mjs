@@ -240,11 +240,113 @@ function runArm32FloatLibm() {
   close(callF32('expf', 1), Math.exp(1), 'expf(1)');
 }
 
+/**
+ * x86 x87 的 80 位扩展精度：`fldt` / `fadd st,st(1)` / `fstpt`。
+ *
+ * 夹具用 clang `--target=i386-none-elf -march=pentium4 -O2` 编译（三个函数依次是
+ * `ext_to_double(p, out)`、`acc_ext(p, n, out)`、`acc_dbl(p, n, out)`），真值来自
+ * unicorn i386 执行同一段机器码。
+ *
+ * 这条回归钉住两个真实缺陷：
+ *   1. `readFpExtended` 把尾数 bit63 当符号位掩掉——它是 x87 的**显式整数位**，
+ *      掩掉等于每个规格化数都小一半（`0.1L` 读成 0.0375），累加型基准整体偏小；
+ *   2. `writeFpExtended` 的尾数缩放因子写错（`16382 - (e-16383)`），`fstpt` 存出去
+ *      的 10 字节完全是垃圾。
+ *
+ * 精度仍然是 double 承载（见 AGENTS.md「x87 扩展精度」）：`0.1L` 存回时低 11 位尾数
+ * 是 double 补的 0（真机 `…cccc`、模拟器 `…d000`），1e6 次累加相对误差约 1.3e-11。
+ */
+const X87_EXT_PROBE = '5589e58b4d088b450cdb29dd185dc390'
+  + '5589e58b55088b4d0c8b4510db2a85c9d9ee7e11ddd8d9ee0f1f84000000000049d8c175fbddd9db385dc30f1f44'
+  + '00005589e58b4d0c8b451085c97e1c8b5508660f57c0f20f100a0f1f840000000000f20f58c14975f9eb04660f'
+  + '57c0f20f11005dc3';
+const X87_EXT_SYMS = { extToDouble: 0x00, accExt: 0x10, accDbl: 0x40 };
+
+/** 80 位编码：0.1L（`cccccccccccccccc fb3f`，含显式整数位）、0.5L、-0.75L。 */
+const EXT_01 = 'ccccccccccccccccfb3f';
+const EXT_05 = '0000000000000080fe3f';
+const EXT_M075 = '00000000000000c0febf';
+
+/** 把 10 字节 80 位扩展精度解成 number（与解释器内部的公式一致，用于比对数值）。 */
+function decodeExtended(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, 10);
+  const mantissa = view.getBigUint64(0, true);
+  const hi = view.getUint16(8, true);
+  const exponent = hi & 0x7fff;
+  const value = exponent === 0 && mantissa === 0n
+    ? 0
+    : Number(mantissa) * Math.pow(2, (exponent === 0 ? 1 : exponent) - 16383 - 63);
+  return (hi >> 15) & 1 ? -value : value;
+}
+
+function runX87Extended() {
+  const hexToBuffer = (hex) => {
+    const out = Buffer.alloc(hex.length / 2);
+    for (let i = 0; i < out.length; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  };
+  const data = DATA_ADDR;
+  const out = DATA_ADDR + 0x100;
+  const call = (name, args, dataBytes, outLength) => {
+    const runtime = new NativeRuntime(null, { maxInstructions: 200_000_000 });
+    const code = hexToBuffer(X87_EXT_PROBE);
+    runtime.memory.writeBytes(CODE_ADDR, new Uint8Array(code));
+    if (dataBytes) runtime.memory.writeBytes(data, new Uint8Array(dataBytes));
+    runtime.callNative(MACHINE.I386, CODE_ADDR + X87_EXT_SYMS[name], args.map((v) => ({ size: 1, value: v })), 'V');
+    const result = Buffer.alloc(outLength);
+    for (let i = 0; i < outLength; i += 1) result[i] = runtime.memory.readU8(out + i);
+    return result;
+  };
+
+  // fldt + fstpl：80 位读出来的数值必须与真机转 double 的结果逐字节一致。
+  const doubleCases = [
+    [EXT_01, '9a9999999999b93f', '0.1L'],
+    [EXT_05, '000000000000e03f', '0.5L'],
+    [EXT_M075, '000000000000e8bf', '-0.75L'],
+    ['01000000000000000000', '0000000000000000', '80 位次正规数'],
+    ['00000000000000000000', '0000000000000000', '0L'],
+  ];
+  for (const [ext, expected, label] of doubleCases) {
+    const actual = call('extToDouble', [data, out], hexToBuffer(ext), 8).toString('hex');
+    assert.equal(actual, expected, `fldt ${label} 转 double 不符：实际 ${actual}`);
+  }
+
+  // fldz / fadd st,st(1) / fstpt：能被 double 精确表示的值，存回的 10 字节应与真机完全相同。
+  assert.equal(
+    call('accExt', [data, 4, out], hexToBuffer(EXT_05), 10).toString('hex'),
+    '00000000000000800040',
+    '0.5L 累加 4 次应精确等于 2.0L',
+  );
+  assert.equal(
+    call('accExt', [data, 3, out], hexToBuffer(EXT_M075), 10).toString('hex'),
+    '000000000000009000c0',
+    '-0.75L 累加 3 次应精确等于 -2.25L',
+  );
+
+  // 0.1L 只有 double 精度：数值等于 double 0.1，尾数低位是 double 补的 0。
+  const one = call('accExt', [data, 1, out], hexToBuffer(EXT_01), 10);
+  assert.equal(decodeExtended(one), 0.1, `0.1L 读入后应等于 double 0.1：实际 ${decodeExtended(one)}`);
+  assert.equal(one.readUInt16LE(8), 0x3ffb, '0.1L 的指数应保持 0x3ffb');
+  // 真机尾数 0xcccccccccccccccc；double 只有 53 位有效位，补零后是 0xccccccccccccd000。
+  const mantissa = one.readBigUInt64LE(0);
+  assert.equal(mantissa, 0xccccccccccccd000n, `0.1L 存回尾数应为 double 精度：实际 ${mantissa.toString(16)}`);
+  assert.equal(mantissa & 0x7ffn, 0n, '0.1L 存回尾数的低 11 位应是 double 精度补的 0');
+
+  // 1e6 次累加：模拟器等价于 double 累加（真机 x87 为 100000.00000000087，相对误差 1.3e-11）。
+  const accExt = decodeExtended(call('accExt', [data, 1000000, out], hexToBuffer(EXT_01), 10));
+  const dblBytes = Buffer.alloc(8);
+  dblBytes.writeDoubleLE(0.1);
+  const accDbl = call('accDbl', [data, 1000000, out], dblBytes, 8).readDoubleLE(0);
+  assert.equal(accExt, accDbl, `80 位累加应等价于 double 累加：ext ${accExt} / dbl ${accDbl}`);
+  assert.ok(Math.abs(accExt - 100000.00000000087) / 100000 < 2e-11, `80 位累加与真机相对误差过大：${accExt}`);
+}
+
 runX86_64();
 runX86();
 runArm32Return();
 runArm32Vfp();
 runArm64();
 runArm32FloatLibm();
+runX87Extended();
 
 console.log('native-arch: ok');

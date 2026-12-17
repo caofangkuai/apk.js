@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `armeabi-v7a`（ARM，EABI5） | `src/native/arm.js` | ARM + Thumb/Thumb-2；softfp ABI（`double` / `long long` 返回值占 `r1:r0`） |
 | `arm64-v8a`（AArch64） | `src/native/arm64.js` | 标量整数 / 浮点与部分 Advanced SIMD |
-| `x86`（i386） | `src/native/x86.js` | cdecl、x87 浮点栈、64 位返回在 `EDX:EAX` |
+| `x86`（i386） | `src/native/x86.js` | cdecl、x87 浮点栈、64 位返回在 `EDX:EAX`。x87 栈用 JS double 承载：读写 80 位操作数（`fldt` / `fstpt`）语义正确，但累加只有 53 位尾数。 |
 | `x86_64` | `src/native/x86.js` | SysV 调用约定 |
 
 ## 模块分工
@@ -84,6 +84,8 @@ npm run test:native-arm64-simd
 ```bash
 npm run test:native-x86-sse
 ```
+
+同一个文件还覆盖 `andps`/`andnps`/`orps`/`xorps` 与三字节 `0F 38` / `0F 3A` 编码（`pshufb`、`phaddw/d`、`pmaddubsw`、`pabsb`、`pmulld`、`pblendw`、`palignr`）。`tests/native-arch.mjs` 里还有一段 C 编译出来的 x87 夹具（`ext_to_double`、`acc_ext`、`acc_dbl`）钉住 `fldt` / `fstpt` 语义：能被 double 精确表示的值与 unicorn 逐字节一致；1e6 次 `long double` 累加与真机相差约 1.3e-11，因为 x87 栈是用 double 承载的。
 
 ## 相关工具
 

@@ -116,20 +116,24 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
   - **踩过的坑**：CBZ/CBNZ 的编码是 `1011 n i 01 imm5 Rn`，bit11 是「非零」标志、bit9 是偏移高位，因此有 `0xb1/0xb3`（bit9=0）与 `0xb9/0xbb`（bit9=1）两组前缀，`0xbb` 只在跳过 ≥64 字节时出现，编译器夹具碰不到。改 switch 时只写了 `0xb1/0xb3`，跑分王 3D 页立刻抛「未知 Thumb-16 杂项指令 0xbb58」。`tests/native-arm32.mjs` 现在用手工半字钉住四种前缀 + 条件不成立时不跳。
 - **视觉回归门禁（`npm run smoke:gate` / `npm run shots:check`）**：`tools/image-diff.mjs` 导出 `diffImages(baseline, candidate, diffPath, threshold)`（单像素 RGB+A 差值和 > 12 记为变化，默认超过 1% 判失败，缺基线也算失败；差分图写 `image-debug/diff/`）。两条门禁共用这套口径：
   - `tools/apk-smoke.mjs` 的 `--baseline=<目录>` / `--threshold=<占比>`：devinfo 的 18 页基线在 `screenshots/smoke/devinfo/`，同一台机器两次冒烟字节级一致（已核对 md5）。
-  - `tools/capture-screenshots.mjs --check`（`npm run shots:check`）：重抓 README 全部截图写到 `image-debug/capture/`，与仓库里的 `screenshots/apps/<app>/<slug>.png` 对比，不覆盖文件；12 个页面（含 360 跑分王 2D/3D，3D 页靠 `frames:45` 按帧推进）在本机稳定通过（2D/3D 仅 0.03~0.04%，是页面上的 FPS 文字）。仓库里的截图因此同时是 README 展示图和视觉基线，改界面后要重抓并**人工确认**再提交新图。
+  - `tools/capture-screenshots.mjs --check`（`npm run shots:check`）：重抓 README 全部截图写到 `image-debug/capture/`，与仓库里的 `screenshots/apps/<app>/<slug>.png` 对比，不覆盖文件；13 个页面（含 360 跑分王 2D/3D，3D 页靠 `frames:45` 按帧推进）在本机稳定通过（2D/3D 仅 0.03~0.04%，是页面上的 FPS 文字）。仓库里的截图因此同时是 README 展示图和视觉基线，改界面后要重抓并**人工确认**再提交新图。
   - 时钟类页面按墙上时间渲染，`apps.json` 里给 app 加 `"freezeTime": "<ISO 时间>"` 即可在启动前冻结时间：`capture-screenshots.mjs` 用 `Date` 子类替换 `Date.now`/`new Date()`（TextClock、Date、Calendar 走这条），同时把 `performance.now` 冻到 0——Fossify Clock 是「启动时刻 + `SystemClock.elapsedRealtime()` 增量」算当前时间，只冻 `Date` 不够，显示会继续按真实时间走。工具自身计时用保存的真值，不受冻结影响。
   - `tests/image-diff.mjs` 用 node-canvas 现画图钉住口径：同图 0 变化、低于单像素阈值忽略、占比等于阈值通过/超过失败、尺寸不一致直接失败、差分图落盘且变化像素标红。
-- **覆盖率基线**：585 个类 / 14735 个方法键（`npm run docs:coverage`，第一百零八轮后未变）。
+- **x86 x87 扩展精度（`tests/native-arch.mjs` 的 `runX87Extended`）**：80 位浮点仍用 JS double 承载，但读写两个方向都必须按真机语义展开，这轮修掉两个真实缺陷：
+  - `readFpExtended` 原来把尾数 bit63 当符号位掩掉——它是 x87 的**显式整数位**（符号在 bit79），掩掉等于每个规格化数都小一半：`0.1L` 读成 `0.0375`，`fldt` 之后的累加型基准整体偏小一半以上。现在尾数整体参与 `m * 2^(e-16383-63)`，`BigInt.asUintN` 先归无符号。
+  - `writeFpExtended` 的尾数缩放因子写错（`16382 - (e-16383)`），`fstpt` 存出的 10 字节是垃圾。现在从 double 的位模式精确展开：规格化数尾数 = `整数位 | (52 位小数 << 11)`、指数 `exp2-1023+16383`；double 次正规数左移到整数位；`Inf/NaN` 分别是 `0x8000000000000000`/`0xc000…`。
+  - 顺带修的：缺 `FLDZ`（D9 EE）与 32 位 `INC/DEC r32`（0x40~0x4F）导致 `gcc -m32` 的循环直接抛「未实现的 x87 转义指令」/「未知指令」；`DC C0+i` 寄存器形式应写回 **ST(i)** 而不是 st(0)（`fadd st,st(1)` 累加循环的结果留在 st(0)）。注意 `0F 40..4F` 是 `CMOVcc`，不要和单字节 `INC/DEC` 混在一起。
+  - **精度结论（保持 double 承载）**：能被 double 精确表示的值（`0.5L*4`、`-0.75L*3`）`fstpt` 的 10 字节与 unicorn 逐字节一致；`0.1L` 存回时低 11 位尾数是 0（`…d000` vs 真机 `…cccc`，即 double 的 53 位有效位）；1e6 次累加真机 `100000.00000000087`、模拟器 `100000.00000133288`（等价于 double 累加），相对误差约 `1.3e-11`。要再准需 double-double 模拟 64 位尾数，目前收益不值得。
+- **覆盖率基线**：587 个类 / 14765 个方法键（`npm run docs:coverage`）。
 - **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、text-measure、image-diff、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32、native-arm64-simd、native-x86-sse。
 
 ## 下一步（按优先级）
 
 1. **原生解释器继续提速**：分派地板已经压到 25ns/指令（见「当前状态」），3D 页每帧 1.25s 里解释器仍占约 86%，GL 只有约 0.2s——**不要再优化 `fillTriangle`**。`addWithCarry` 返回的对象已确认被 V8 标量替换（`nop` 与 `adds r0,#1` 的地板同为 25ns），继续抠单条指令收益有限；下一步要靠按 pc 缓存译码结果（threaded dispatch）或对热点基本块做轻量 JIT，才能再有倍数级收益。
-2. **x86 AVX / 其余 SSE**：SSE/SSE2 的打包整数与常用搬运已补（见「当前状态」），还缺 VEX 编码的 AVX（`vmovups/vaddps/vpaddd` 等）与 SSSE3/SSE4 的 `pshufb/pblendw/pmulld` 一类指令。
-3. **x87 精度**：当前用 JS double 模拟 80 位扩展精度，累加型基准有舍入差异。
-4. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`（APK 未入库，可从 GitHub Releases 下载）；Markor 的 5 参 `ThreadPoolExecutor` 构造已补，但点「跳过」后主界面视图树为空（多 Activity 切换后 decor 根没内容），需要继续查。
-5. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步，并确认 `npm run shots:check` 仍通过。当前 13 张；再扩时优先 devinfo 的其他标签页、Fossify Calculator 的历史记录/换算结果，避开需要 ViewPager 平滑滚动的页面（见「Tested apps 截图」里的说明）。
-6. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。已知待补：`EditText.getText()` 返回可变 Editable（现在返回 JS 字符串，应用调 `clear()/append()` 会记录未绑定）；ViewPager 的 `smoothScrollTo` 在冻结 `performance.now` 时动画不推进（截图工具因此放弃 Clock 标签页）。
+2. **x86 AVX**：SSE/SSE2 打包整数、SSSE3/SSE4.1 的 `pshufb/pblendw/pmulld/palignr` 与 0F 38/0F 3A 三字节 opcode 已补（见「当前状态」），还缺 VEX 编码的 AVX（`vmovups/vaddps/vpaddd` 等，2/3 字节 VEX 前缀 + `L` 位）。
+3. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`（APK 未入库，可从 GitHub Releases 下载）；Markor 的 5 参 `ThreadPoolExecutor` 构造已补，但点「跳过」后主界面视图树为空（多 Activity 切换后 decor 根没内容），需要继续查。
+4. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步，并确认 `npm run shots:check` 仍通过。当前 13 张；再扩时优先 devinfo 的其他标签页、Fossify Calculator 的历史记录/换算结果，避开需要 ViewPager 平滑滚动的页面（见「Tested apps 截图」里的说明）。
+5. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。已知待补：`EditText.getText()` 返回可变 Editable（现在返回 JS 字符串，应用调 `clear()/append()` 会记录未绑定）；ViewPager 的 `smoothScrollTo` 在冻结 `performance.now` 时动画不推进（截图工具因此放弃 Clock 标签页）。
 
 ## 已知限制与排错
 
