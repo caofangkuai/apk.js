@@ -138,6 +138,28 @@ export class RuntimeClass {
   }
 }
 
+const BOXED_DESCRIPTORS = {
+  Z: 'Ljava/lang/Boolean;',
+  B: 'Ljava/lang/Byte;',
+  C: 'Ljava/lang/Character;',
+  S: 'Ljava/lang/Short;',
+  I: 'Ljava/lang/Integer;',
+  J: 'Ljava/lang/Long;',
+  F: 'Ljava/lang/Float;',
+  D: 'Ljava/lang/Double;',
+};
+
+/** 值模型里 int/float/double/char 都是 JS number，数值包装类都接受。 */
+const NUMERIC_BOX_DESCRIPTORS = new Set([
+  'Ljava/lang/Integer;',
+  'Ljava/lang/Long;',
+  'Ljava/lang/Short;',
+  'Ljava/lang/Byte;',
+  'Ljava/lang/Character;',
+  'Ljava/lang/Float;',
+  'Ljava/lang/Double;',
+]);
+
 export class ClassRegistry {
   constructor(vm, dexFile) {
     this.vm = vm;
@@ -311,7 +333,17 @@ export class ClassRegistry {
       }
       return false;
     }
-    if (fromDescriptor.length === 1 || toDescriptor.length === 1) return false;
+    if (fromDescriptor.length === 1) {
+      // 装箱值在模拟器里就是 JS number/bigint，没有独立的 Integer/Double 对象，
+      // int、float、double、char 在值模型里都是 number（classNameOf 统一给 'I'）。
+      // 所以数值装箱类的 check-cast 一律放行；不这样做，`(Integer) obj` 这种从
+      // 泛型容器里取出来的值会抛 ClassCastException（Markor 的 MainActivity
+      // 就因此中断，界面整棵为空）。
+      if (fromDescriptor === 'I') return NUMERIC_BOX_DESCRIPTORS.has(toDescriptor);
+      if (fromDescriptor === 'J') return toDescriptor === 'Ljava/lang/Long;';
+      return toDescriptor === BOXED_DESCRIPTORS[fromDescriptor];
+    }
+    if (toDescriptor.length === 1) return false;
     const visited = new Set();
     const walk = (descriptor) => {
       if (!descriptor || visited.has(descriptor)) return false;

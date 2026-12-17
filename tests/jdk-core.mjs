@@ -816,4 +816,20 @@ vm.workerSleepBudget = 0;
   assert.equal(vm.invokeByName('nextSpanTransition', '(IILjava/lang/Class;)I', 'abc', [1, 3, null]), 3);
 }
 
+/* 装箱值：模拟器用 JS number/bigint 表示 int/long，check-cast 到包装类必须通过 */
+{
+  assert.equal(vm.registry.checkCast(3, 'Ljava/lang/Integer;'), 3);
+  assert.equal(vm.registry.checkCast(3n, 'Ljava/lang/Long;'), 3n);
+  assert.equal(vm.registry.checkCast(true, 'Ljava/lang/Boolean;'), true);
+  assert.equal(vm.registry.checkCast(65, 'Ljava/lang/Character;'), 65);
+  assert.equal(vm.registry.checkCast(1.5, 'Ljava/lang/Double;'), 1.5);
+  let threw = null;
+  try {
+    vm.registry.checkCast(3, 'Ljava/lang/String;');
+  } catch (error) {
+    threw = error;
+  }
+  assert.ok(threw, 'int 强转 String 仍应抛 ClassCastException');
+}
+
 console.log('jdk-core OK');
