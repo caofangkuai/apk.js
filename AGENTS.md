@@ -54,6 +54,7 @@ xvfb-run -a node tools/capture-screenshots.mjs     # 装了 headless-gl 时走�
 node tools/capture-screenshots.mjs --app=hello-dex # 只抓单个应用，--no-readme 不回写表格
 node tools/apk-smoke.mjs apks/devinfo.apk --out=devinfo-smoke --settle=3000
 npm run smoke:gate            # 冒烟 + 视觉回归（对比 screenshots/smoke/devinfo 基线）
+npm run shots:check           # 截图视觉回归（对比 screenshots/apps 里仓库自带截图）
 npm run render -- apks/ranfen.apk demo        # 输出到 image-debug/
 npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 ```
@@ -66,7 +67,7 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 4. `npm run test:all`。
 5. `npm run build`。
 6. `npm run site`。
-7. 相关冒烟：`npm run smoke:gate`（= devinfo 全页面冒烟 + 与 `screenshots/smoke/devinfo` 基线逐像素对比）。
+7. 相关冒烟：`npm run smoke:gate`（= devinfo 全页面冒烟 + 与 `screenshots/smoke/devinfo` 基线逐像素对比）与 `npm run shots:check`（= 重抓 README 全部截图并与 `screenshots/apps/` 里已入库的图逐像素对比，不改文件）。
 8. 更新本文件「当前状态」。
 9. `git add -A && git commit && git push origin main`。
 
@@ -99,9 +100,13 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
   - Thumb-32 取指改成一次 `readU32`（一次查页拿两个半字），且 `step()` 里直接把 VFP/协处理器（`0xec00~0xefff`）分派给 `execVfpWord`，省掉 `stepThumb32` 调用与它前面的位测试；两者编码区间不重叠（分支要求 `hw1 & 0xf800 == 0xf000`）。
   - VFP 寄存器数组上再挂 `Float32Array`/`Float64Array` 视图（小端下 `d(n)` 就是 `sf64[n]`），浮点读写不再走 DataView；`execVfpDataProc` 里的 `single/double` 寄存器号映射提到模块级（原来每条浮点指令新建两个箭头函数）；`NativeMemory.readF32/readF64` 不再每次 `new ArrayBuffer`；`NativeRuntime.isStub` 先判 `[0x70000000, nextStub)` 区间再查 Map（分支指令每条都要问一次）。
   - **踩过的坑**：CBZ/CBNZ 的编码是 `1011 n i 01 imm5 Rn`，bit11 是「非零」标志、bit9 是偏移高位，因此有 `0xb1/0xb3`（bit9=0）与 `0xb9/0xbb`（bit9=1）两组前缀，`0xbb` 只在跳过 ≥64 字节时出现，编译器夹具碰不到。改 switch 时只写了 `0xb1/0xb3`，跑分王 3D 页立刻抛「未知 Thumb-16 杂项指令 0xbb58」。`tests/native-arm32.mjs` 现在用手工半字钉住四种前缀 + 条件不成立时不跳。
-- **视觉回归门禁（`npm run smoke:gate`）**：`tools/image-diff.mjs` 现在导出 `diffImages(baseline, candidate, diffPath, threshold)`，`tools/apk-smoke.mjs` 增加了 `--baseline=<目录>` 与 `--threshold=<占比>`：每页截图与同名基线逐像素对比（单像素 RGB+A 差值和 > 12 记为变化，默认超过 1% 判失败），缺基线也算失败；差分图写到 `image-debug/diff/`。devinfo 的 18 页基线在 `screenshots/smoke/devinfo/`，同一台机器上两次冒烟是字节级一致的（已核对 md5）。布局/主题改动后要重跑冒烟并**人工确认截图无误**再更新基线（`cp image-debug/devinfo-smoke-*.png screenshots/smoke/devinfo/`），不要为了让门禁通过直接刷基线。
+- **视觉回归门禁（`npm run smoke:gate` / `npm run shots:check`）**：`tools/image-diff.mjs` 导出 `diffImages(baseline, candidate, diffPath, threshold)`（单像素 RGB+A 差值和 > 12 记为变化，默认超过 1% 判失败，缺基线也算失败；差分图写 `image-debug/diff/`）。两条门禁共用这套口径：
+  - `tools/apk-smoke.mjs` 的 `--baseline=<目录>` / `--threshold=<占比>`：devinfo 的 18 页基线在 `screenshots/smoke/devinfo/`，同一台机器两次冒烟字节级一致（已核对 md5）。
+  - `tools/capture-screenshots.mjs --check`（`npm run shots:check`）：重抓 README 全部截图写到 `image-debug/capture/`，与仓库里的 `screenshots/apps/<app>/<slug>.png` 对比，不覆盖文件；12 个页面（含 360 跑分王 2D/3D，3D 页靠 `frames:45` 按帧推进）在本机稳定通过（2D/3D 仅 0.03~0.04%，是页面上的 FPS 文字）。仓库里的截图因此同时是 README 展示图和视觉基线，改界面后要重抓并**人工确认**再提交新图。
+  - 时钟类页面按墙上时间渲染，`apps.json` 里给 app 加 `"freezeTime": "<ISO 时间>"` 即可在启动前冻结时间：`capture-screenshots.mjs` 用 `Date` 子类替换 `Date.now`/`new Date()`（TextClock、Date、Calendar 走这条），同时把 `performance.now` 冻到 0——Fossify Clock 是「启动时刻 + `SystemClock.elapsedRealtime()` 增量」算当前时间，只冻 `Date` 不够，显示会继续按真实时间走。工具自身计时用保存的真值，不受冻结影响。
+  - `tests/image-diff.mjs` 用 node-canvas 现画图钉住口径：同图 0 变化、低于单像素阈值忽略、占比等于阈值通过/超过失败、尺寸不一致直接失败、差分图落盘且变化像素标红。
 - **覆盖率基线**：585 个类 / 14735 个方法键（`npm run docs:coverage`，第一百零八轮后未变）。
-- **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、text-measure、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32、native-arm64-simd、native-x86-sse。
+- **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、text-measure、image-diff、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32、native-arm64-simd、native-x86-sse。
 
 ## 下一步（按优先级）
 
@@ -110,9 +115,8 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 3. **x87 精度**：当前用 JS double 模拟 80 位扩展精度，累加型基准有舍入差异。
 4. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`；Markor 日志里 `android.database.DataSetObservable.notifyChanged()`、`ThreadPoolExecutor.<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V` 仍未绑定。
 5. **模拟器门面接入原生 APK**：如要让浏览器端也能运行含 `lib/` 的 APK，需要放开 `loadFromZip` 的原生库限制，并把 `NativeRuntime` 的加载路径接到浏览器可用的 `.so` 来源；需同时评估包体与性能。
-6. **扩展视觉门禁**：devinfo 已接（见「当前状态」），下一步给 360 跑分王（2D/3D 页）等关键页面建基线；但软件光栅器/动画是按帧推进的，需要固定帧数（参考 `screenshots/apps.json` 的 `frames`）才能复现，先确认两次抓图一致再加基线。
-7. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步。
-8. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。
+6. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步，并确认 `npm run shots:check` 仍通过。
+7. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。
 
 ## 已知限制与排错
 

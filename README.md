@@ -18,6 +18,8 @@ Run Android APKs in the browser with plain JavaScript. apk.js parses `classes.de
 
 These screenshots are rendered from real APKs through the framework with `tools/capture-screenshots.mjs` (node-canvas, 720×1520, scaled to 360×760). Each page is also checked for uncaught exceptions and unbound framework methods. The page steps live in `screenshots/apps.json`; running the script regenerates both the PNGs and the table below.
 
+The committed PNGs double as visual baselines: `npm run shots:check` re-renders every page and compares it pixel by pixel with the images in `screenshots/apps/` (1% tolerance, diff images in `image-debug/diff/`), so a framework change that alters the UI is caught without refreshing the baseline. Pages that render the wall clock (e.g. the clock app) set a `freezeTime` in `apps.json` so the capture is reproducible.
+
 <!-- tested-apps:start -->
 | App | Screenshot 1 | Screenshot 2 | Screenshot 3 |
 | --- | --- | --- | --- |

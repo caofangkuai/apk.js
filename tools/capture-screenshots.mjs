@@ -12,6 +12,12 @@
  *   node tools/capture-screenshots.mjs --app=hello-dex
  *   node tools/capture-screenshots.mjs --no-readme  # 只出图，不改文档
  *   node tools/capture-screenshots.mjs --no-capture # 只按现有图片回写 README
+ *   node tools/capture-screenshots.mjs --check      # 视觉回归：与仓库里的截图逐像素对比
+ *
+ * `--check` 不覆盖 `screenshots/apps/` 下的既有图片，而是把这次抓到的图写到
+ * `image-debug/capture/`，与仓库里的那张按同一套口径对比，变化像素占比超过
+ * `--threshold`（默认 1%）或缺图就以退出码 1 结束。仓库里的截图同时充当基线，
+ * 所以更新界面后要重抓（不带 --check）并提交新图。
  *
  * 步骤（steps）支持的写法：
  *   { "click": "文字或 contentDescription" }  点击匹配到的可点击控件（会自动向上找可点击父节点）
@@ -29,6 +35,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { loadApkFiles, EmulatorEngine } from '../src/framework/engine.js';
 import { createHeadlessGlFactory } from './headless-gl.mjs';
+import { diffImages, DEFAULT_RATIO_THRESHOLD } from './image-diff.mjs';
 
 const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
@@ -41,8 +48,12 @@ const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
 const args = process.argv.slice(2);
 const onlyApp = args.find((arg) => arg.startsWith('--app='))?.slice(6) || null;
-const writeReadme = !args.includes('--no-readme');
+const checkMode = args.includes('--check');
+const writeReadme = !args.includes('--no-readme') && !checkMode;
 const captureOnly = args.includes('--no-capture');
+const thresholdArg = Number(args.find((arg) => arg.startsWith('--threshold='))?.slice(12));
+const threshold = Number.isFinite(thresholdArg) && thresholdArg >= 0 ? thresholdArg : DEFAULT_RATIO_THRESHOLD;
+const checkFailures = [];
 
 const { width, height, density, outputWidth, outputHeight } = manifest.viewport;
 
@@ -120,10 +131,44 @@ function findEditable() {
   return found;
 }
 
+/** 工具自身的计时（页面可以冻结时间，工具不能跟着停）。 */
+const realDateNow = Date.now;
+const RealDate = Date;
+const realPerformanceNow = typeof performance !== 'undefined' && typeof performance.now === 'function'
+  ? performance.now.bind(performance)
+  : null;
+
+/**
+ * 把引擎看到的「现在」钉死在一个时刻（传 null 恢复真实时间）。
+ *
+ * 只换 `Date.now` 不够：框架里的 TextClock / Date / Calendar 用的是 `new Date()`，
+ * 而时钟类应用还会把「开机时刻 + SystemClock.elapsedRealtime() 的增量」当作当前时间
+ * （elapsedRealtime 走 `performance.now`）。所以这里同时冻结 `Date`（含构造与 now）
+ * 和 `performance.now`，工具自身计时用前面保存的真值，不受影响。
+ */
+function freezeNow(ms) {
+  if (ms === null) {
+    globalThis.Date = RealDate;
+    if (realPerformanceNow) performance.now = realPerformanceNow;
+    return;
+  }
+  class FrozenDate extends RealDate {
+    constructor(...params) {
+      super(...(params.length ? params : [ms]));
+    }
+
+    static now() {
+      return ms;
+    }
+  }
+  globalThis.Date = FrozenDate;
+  if (realPerformanceNow) performance.now = () => 0;
+}
+
 async function pump(ms) {
   const engine = globalThis.__shotEngine;
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
+  const end = realDateNow() + ms;
+  while (realDateNow() < end) {
     engine.screen.dirty = true;
     engine.screen.render();
     await wait(16);
@@ -137,10 +182,10 @@ async function pump(ms) {
  * 只画天空/地面的加载帧（画得很轻，一帧只有两三个 draw call），这些不算。
  */
 async function waitGlFrames(engine, count, timeout, minDraws = 8) {
-  const deadline = Date.now() + timeout;
+  const deadline = realDateNow() + timeout;
   let frames = 0;
   let lastDraws = engine.vm?.nativeRuntime?.gles?.stats?.drawCalls ?? 0;
-  while (Date.now() < deadline) {
+  while (realDateNow() < deadline) {
     await pump(120);
     const gles = engine.vm?.nativeRuntime?.gles;
     if (!gles) continue;
@@ -177,7 +222,7 @@ function applyStep(step) {
   }
 }
 
-async function capturePage(file) {
+async function capturePage() {
   const engine = globalThis.__shotEngine;
   const screenCanvas = globalThis.__shotCanvas;
   engine.screen.dirty = true;
@@ -187,8 +232,7 @@ async function capturePage(file) {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(screenCanvas, 0, 0, outputWidth, outputHeight);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, out.toBuffer('image/png'));
+  return out.toBuffer('image/png');
 }
 
 async function bootSession(apkPath, warmup = 1200) {
@@ -227,10 +271,25 @@ async function captureApp(app) {
     console.warn(`跳过 ${app.id}：找不到 ${app.apk}`);
     return false;
   }
+  // 应用级 freezeTime 要在启动前生效：时钟类应用会把「启动时刻」当作基准，
+  // 之后再按 elapsedRealtime 的增量走，晚冻结只能冻住增量、冻不住基准。
+  const appFreeze = app.freezeTime ? new Date(app.freezeTime).getTime() : null;
+  if (app.freezeTime && !Number.isFinite(appFreeze)) {
+    throw new Error(`${app.id}: freezeTime 无法解析 ${app.freezeTime}`);
+  }
+  freezeNow(appFreeze);
   const mainEngine = await bootSession(apkPath);
   await pump(app.settle ?? 1500);
 
   for (const page of app.pages) {
+    // 时钟类页面按墙上时间渲染，同一份代码不同时刻截出来的数字必然不同；
+    // 页面可以用 freezeTime（ISO 时间字符串）把 Date.now 钉死，截图才可复现。
+    const freezeSpec = page.freezeTime ?? app.freezeTime ?? null;
+    const frozenAt = freezeSpec ? new Date(freezeSpec).getTime() : null;
+    if (frozenAt !== null && !Number.isFinite(frozenAt)) {
+      throw new Error(`${app.id}/${page.slug}: freezeTime 无法解析 ${freezeSpec}`);
+    }
+    freezeNow(frozenAt);
     let engine = mainEngine;
     if (page.activity) {
       // 评测类页面会自己起定时器计时，结束后回到主界面；
@@ -257,11 +316,44 @@ async function captureApp(app) {
       await pump(step.settle ?? 800);
     }
     const file = path.join(root, 'screenshots', 'apps', app.id, `${page.slug}.png`);
-    await capturePage(file);
+    const png = await capturePage();
+    freezeNow(null);
+    if (checkMode) {
+      const candidate = path.join(root, 'image-debug', 'capture', app.id, `${page.slug}.png`);
+      fs.mkdirSync(path.dirname(candidate), { recursive: true });
+      fs.writeFileSync(candidate, png);
+      if (!fs.existsSync(file)) {
+        checkFailures.push(`${app.id}/${page.slug}: 缺少基线 ${path.relative(root, file)}`);
+        console.error(`✗ ${app.id}/${page.slug}: 缺少基线 ${path.relative(root, file)}（新图 ${path.relative(root, candidate)}）`);
+        continue;
+      }
+      const result = await diffImages(
+        file,
+        candidate,
+        path.join(root, 'image-debug', 'diff', `${app.id}-${page.slug}.png`),
+        threshold,
+      );
+      if (result.sizeMismatch) {
+        checkFailures.push(`${app.id}/${page.slug}: 尺寸不一致 ${result.sizeMismatch}`);
+        console.error(`✗ ${app.id}/${page.slug}: 尺寸不一致 ${result.sizeMismatch}`);
+        continue;
+      }
+      const percent = (result.ratio * 100).toFixed(3);
+      if (result.ok) {
+        console.log(`✓ ${app.id}/${page.slug}: 变化 ${percent}%（阈值 ${(threshold * 100).toFixed(2)}%）`);
+      } else {
+        checkFailures.push(`${app.id}/${page.slug}: 变化 ${percent}% 超过阈值，差异图 image-debug/diff/${app.id}-${page.slug}.png`);
+        console.error(`✗ ${app.id}/${page.slug}: 变化 ${percent}%（${result.changed}/${result.pixels}）超过阈值 ${(threshold * 100).toFixed(2)}%`);
+      }
+      continue;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, png);
     console.log(`- ${app.id}/${page.slug}.png`);
   }
   globalThis.__shotEngine = null;
   globalThis.__shotCanvas = null;
+  freezeNow(null);
   return true;
 }
 
@@ -311,5 +403,11 @@ if (writeReadme) {
   updateReadme('README.md', 'en');
   updateReadme('README.zh-CN.md', 'zh');
 }
+if (checkMode && checkFailures.length) {
+  console.error(`[screenshots] 视觉回归失败 ${checkFailures.length} 项：`);
+  for (const line of checkFailures) console.error(`  - ${line}`);
+  process.exit(1);
+}
+if (checkMode) console.log(`[screenshots] 视觉回归通过（阈值 ${(threshold * 100).toFixed(2)}%）`);
 console.log('[screenshots] done');
 process.exit(0);

@@ -112,6 +112,7 @@
       "apk": "apks/fossify-clock.apk",
       "apkLabel": "`apks/fossify-clock.apk`",
       "settle": 2000,
+      "freezeTime": "2001-02-03T04:05:06+08:00",
       "pages": [
         {
           "slug": "clock",

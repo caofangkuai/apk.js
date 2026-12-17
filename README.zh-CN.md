@@ -18,6 +18,8 @@
 
 下表中的效果图由 `tools/capture-screenshots.mjs` 用真实 APK 渲染（node-canvas，720×1520，缩放到 360×760）。每个页面同时检查未捕获异常与未绑定的 Framework 方法。各应用的页面步骤定义在 `screenshots/apps.json`，运行脚本会自动重新生成图片与下面的表格。
 
+已入库的图片同时充当视觉基线：`npm run shots:check` 会重抓每个页面并与 `screenshots/apps/` 里的图逐像素对比（容差 1%，差分图写到 `image-debug/diff/`），框架改动导致界面变化时会被拦下，而不需要刷新基线。按墙上时间渲染的页面（如时钟）在 `apps.json` 里设置了 `freezeTime`，保证截图可复现。
+
 <!-- tested-apps:start -->
 | 应用 | 截图 1 | 截图 2 | 截图 3 |
 | --- | --- | --- | --- |
