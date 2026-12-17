@@ -53,6 +53,7 @@ node tools/capture-screenshots.mjs                 # 重抓全部截图并回写
 xvfb-run -a node tools/capture-screenshots.mjs     # 装了 headless-gl 时走真实 WebGL 出图
 node tools/capture-screenshots.mjs --app=hello-dex # 只抓单个应用，--no-readme 不回写表格
 node tools/apk-smoke.mjs apks/devinfo.apk --out=devinfo-smoke --settle=3000
+npm run smoke:gate            # 冒烟 + 视觉回归（对比 screenshots/smoke/devinfo 基线）
 npm run render -- apks/ranfen.apk demo        # 输出到 image-debug/
 npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 ```
@@ -65,7 +66,7 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 4. `npm run test:all`。
 5. `npm run build`。
 6. `npm run site`。
-7. 相关冒烟：`node tools/apk-smoke.mjs apks/devinfo.apk --out=devinfo-smoke --settle=3000`。
+7. 相关冒烟：`npm run smoke:gate`（= devinfo 全页面冒烟 + 与 `screenshots/smoke/devinfo` 基线逐像素对比）。
 8. 更新本文件「当前状态」。
 9. `git add -A && git commit && git push origin main`。
 
@@ -98,6 +99,7 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
   - Thumb-32 取指改成一次 `readU32`（一次查页拿两个半字），且 `step()` 里直接把 VFP/协处理器（`0xec00~0xefff`）分派给 `execVfpWord`，省掉 `stepThumb32` 调用与它前面的位测试；两者编码区间不重叠（分支要求 `hw1 & 0xf800 == 0xf000`）。
   - VFP 寄存器数组上再挂 `Float32Array`/`Float64Array` 视图（小端下 `d(n)` 就是 `sf64[n]`），浮点读写不再走 DataView；`execVfpDataProc` 里的 `single/double` 寄存器号映射提到模块级（原来每条浮点指令新建两个箭头函数）；`NativeMemory.readF32/readF64` 不再每次 `new ArrayBuffer`；`NativeRuntime.isStub` 先判 `[0x70000000, nextStub)` 区间再查 Map（分支指令每条都要问一次）。
   - **踩过的坑**：CBZ/CBNZ 的编码是 `1011 n i 01 imm5 Rn`，bit11 是「非零」标志、bit9 是偏移高位，因此有 `0xb1/0xb3`（bit9=0）与 `0xb9/0xbb`（bit9=1）两组前缀，`0xbb` 只在跳过 ≥64 字节时出现，编译器夹具碰不到。改 switch 时只写了 `0xb1/0xb3`，跑分王 3D 页立刻抛「未知 Thumb-16 杂项指令 0xbb58」。`tests/native-arm32.mjs` 现在用手工半字钉住四种前缀 + 条件不成立时不跳。
+- **视觉回归门禁（`npm run smoke:gate`）**：`tools/image-diff.mjs` 现在导出 `diffImages(baseline, candidate, diffPath, threshold)`，`tools/apk-smoke.mjs` 增加了 `--baseline=<目录>` 与 `--threshold=<占比>`：每页截图与同名基线逐像素对比（单像素 RGB+A 差值和 > 12 记为变化，默认超过 1% 判失败），缺基线也算失败；差分图写到 `image-debug/diff/`。devinfo 的 18 页基线在 `screenshots/smoke/devinfo/`，同一台机器上两次冒烟是字节级一致的（已核对 md5）。布局/主题改动后要重跑冒烟并**人工确认截图无误**再更新基线（`cp image-debug/devinfo-smoke-*.png screenshots/smoke/devinfo/`），不要为了让门禁通过直接刷基线。
 - **覆盖率基线**：585 个类 / 14735 个方法键（`npm run docs:coverage`，第一百零八轮后未变）。
 - **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、text-measure、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32、native-arm64-simd、native-x86-sse。
 
@@ -108,7 +110,7 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 3. **x87 精度**：当前用 JS double 模拟 80 位扩展精度，累加型基准有舍入差异。
 4. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`；Markor 日志里 `android.database.DataSetObservable.notifyChanged()`、`ThreadPoolExecutor.<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V` 仍未绑定。
 5. **模拟器门面接入原生 APK**：如要让浏览器端也能运行含 `lib/` 的 APK，需要放开 `loadFromZip` 的原生库限制，并把 `NativeRuntime` 的加载路径接到浏览器可用的 `.so` 来源；需同时评估包体与性能。
-6. **截图回归门禁**：把 `tools/image-diff.mjs` 接进冒烟，对 360 跑分王等关键页面做像素阈值比较，避免布局/主题回退。
+6. **扩展视觉门禁**：devinfo 已接（见「当前状态」），下一步给 360 跑分王（2D/3D 页）等关键页面建基线；但软件光栅器/动画是按帧推进的，需要固定帧数（参考 `screenshots/apps.json` 的 `frames`）才能复现，先确认两次抓图一致再加基线。
 7. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步。
 8. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。
 

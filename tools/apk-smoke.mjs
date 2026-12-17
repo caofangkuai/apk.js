@@ -4,16 +4,22 @@
  *
  * 用法：
  *   node tools/apk-smoke.mjs <apk 路径> [--out=前缀] [--tabs=常规,芯片] [--settle=1200]
+ *                            [--baseline=目录] [--threshold=0.01]
  *
  * 输出：
  *   image-debug/<前缀>-<序号>-<标签>.png
  *   控制台打印每页的未绑定方法（去重）与异常。
+ *
+ * 传 `--baseline=目录` 时额外做视觉回归：把本次每页截图与 `<目录>/<同名>.png`
+ * 逐像素对比（`tools/image-diff.mjs` 的同一套口径），变化像素占比超过
+ * `--threshold`（默认 1%）或基线缺图都会让退出码为 1。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { loadApkFiles, EmulatorEngine } from '../src/framework/engine.js';
+import { diffImages, DEFAULT_RATIO_THRESHOLD } from './image-diff.mjs';
 import { createHeadlessGlFactory } from './headless-gl.mjs';
 
 const require = createRequire(import.meta.url);
@@ -24,14 +30,25 @@ globalThis.__APKJS_IMAGE_LOADER = (bytes) => loadImage(Buffer.from(bytes));
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const apkPath = process.argv[2];
 if (!apkPath || !fs.existsSync(apkPath)) {
-  console.error('用法: node tools/apk-smoke.mjs <apk 路径> [--out=前缀] [--tabs=a,b] [--settle=1200]');
+  console.error('用法: node tools/apk-smoke.mjs <apk 路径> [--out=前缀] [--tabs=a,b] [--settle=1200] [--baseline=目录] [--threshold=0.01]');
   process.exit(1);
 }
-const options = { out: path.basename(apkPath).replace(/\.apk$/i, ''), tabs: null, settle: 1200 };
+const options = {
+  out: path.basename(apkPath).replace(/\.apk$/i, ''),
+  tabs: null,
+  settle: 1200,
+  baseline: '',
+  threshold: DEFAULT_RATIO_THRESHOLD,
+};
 for (const arg of process.argv.slice(3)) {
   if (arg.startsWith('--out=')) options.out = arg.slice(6);
   else if (arg.startsWith('--tabs=')) options.tabs = arg.slice(7).split(',').map((item) => item.trim()).filter(Boolean);
   else if (arg.startsWith('--settle=')) options.settle = Number(arg.slice(9)) || 1200;
+  else if (arg.startsWith('--baseline=')) options.baseline = arg.slice(11);
+  else if (arg.startsWith('--threshold=')) {
+    const value = Number(arg.slice(12));
+    if (Number.isFinite(value) && value >= 0) options.threshold = value;
+  }
 }
 
 const width = Number(process.env.RENDER_WIDTH || 720);
@@ -127,6 +144,21 @@ async function capture(name) {
   return path.relative(root, file);
 }
 
+/**
+ * 与基线逐像素对比。基线目录里缺图也算失败（说明新增了页面但没更新基线）。
+ * 差分图写到 image-debug/diff/ 下，方便直接看哪里变了。
+ */
+async function compareWithBaseline(name, candidateFile) {
+  const dir = path.isAbsolute(options.baseline) ? options.baseline : path.join(root, options.baseline);
+  const baselineFile = path.join(dir, name);
+  if (!fs.existsSync(baselineFile)) {
+    return { ok: false, missing: baselineFile };
+  }
+  const diffFile = path.join(root, 'image-debug', 'diff', name);
+  const result = await diffImages(baselineFile, path.join(root, candidateFile), diffFile, options.threshold);
+  return { ...result, baseline: baselineFile };
+}
+
 await engine.start(await loadApkFiles(await JSZip.loadAsync(fs.readFileSync(apkPath))));
 await pump(options.settle);
 
@@ -157,10 +189,17 @@ for (const label of labels) {
   const unbound = unboundSince(start);
   const errors = errorsSince(start);
   if (clickError) errors.unshift(`点击异常 ${clickError}`);
-  report.push({ label, clicked, file, unbound, errors });
-  console.log(`- ${label}: clicked=${clicked} 未绑定=${unbound.length} 异常=${errors.length} -> ${file}`);
+  const visual = options.baseline
+    ? await compareWithBaseline(path.basename(file), file)
+    : null;
+  report.push({ label, clicked, file, unbound, errors, visual });
+  console.log(`- ${label}: clicked=${clicked} 未绑定=${unbound.length} 异常=${errors.length} -> ${file}${visual ? ` 视觉=${visual.ok ? 'ok' : '变了'}` : ''}`);
   for (const signature of unbound.slice(0, 12)) console.log(`    未绑定 ${signature}`);
   for (const error of errors.slice(0, 4)) console.log(`    异常 ${error.slice(0, 300)}`);
+  if (visual && !visual.ok) {
+    if (visual.missing) console.log(`    视觉 缺少基线 ${visual.missing}`);
+    else console.log(`    视觉 变化像素 ${visual.changed}/${visual.pixels}（${(visual.ratio * 100).toFixed(2)}%）差分 ${visual.diff}`);
+  }
 }
 
 const summary = new Map();
@@ -177,6 +216,22 @@ if (crashed.length) {
   process.exitCode = 1;
 } else {
   console.log('\n冒烟通过: 所有页面均无未捕获异常');
+}
+
+if (options.baseline) {
+  const drifted = report.filter((item) => item.visual && !item.visual.ok);
+  if (drifted.length) {
+    const missing = drifted.filter((item) => item.visual.missing);
+    const changed = drifted.filter((item) => !item.visual.missing);
+    console.log(`\n视觉回归失败（阈值 ${(options.threshold * 100).toFixed(2)}%）：`);
+    for (const item of changed) {
+      console.log(`  ${item.label}: 变化 ${(item.visual.ratio * 100).toFixed(2)}% -> ${item.visual.diff}`);
+    }
+    for (const item of missing) console.log(`  ${item.label}: 缺少基线 ${item.visual.missing}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`视觉回归通过: ${report.length} 页均在阈值内（基线 ${options.baseline}）`);
+  }
 }
 // 页面可能留下 Handler 定时器（如搜索框光标闪烁），显式退出避免 CI 挂起。
 process.exit(process.exitCode ?? 0);
