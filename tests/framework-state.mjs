@@ -7887,6 +7887,7 @@ assert.equal(cfg.locales, null);
     selectionStart: 1,
     selectionEnd: 1,
     getText() { return this.text; },
+    setText(value) { this.text = String(value ?? ''); },
     invalidate() { this.invalidated = true; },
   };
   const editPeer = { view: editView };
@@ -7895,6 +7896,26 @@ assert.equal(cfg.locales, null);
   assert.equal(editView.selectionEnd, 4);
   call(ET, 'extendSelection(I)V', editPeer, [2]);
   assert.equal(editView.selectionEnd, 2);
+
+  // getText() 返回绑定在视图上的可变 Editable（真机语义）：写操作要回写视图，
+  // 键盘/程序改动视图文本后读操作要能刷新到最新内容。
+  const SB = 'Landroid/text/SpannableStringBuilder;';
+  const editable = call(ET, 'getText()Landroid/text/Editable;', editPeer, [], vm);
+  assert.ok(editable?.$peer, 'EditText.getText() 应返回 Editable 对象而不是字符串');
+  assert.equal(peerCall(SB, 'toString()Ljava/lang/String;', editable, []), 'abcd');
+  assert.equal(call(ET, 'getText()Landroid/text/Editable;', editPeer, [], vm), editable, 'getText() 应返回同一个 Editable');
+  peerCall(SB, 'clear()V', editable, []);
+  assert.equal(editView.text, '', 'Editable.clear() 应回写视图文本');
+  peerCall(SB, 'append(Ljava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;', editable, ['xy']);
+  assert.equal(editView.text, 'xy', 'Editable.append() 应回写视图文本');
+  peerCall(SB, 'insert(ILjava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;', editable, [1, 'ZZ']);
+  assert.equal(editView.text, 'xZZy');
+  peerCall(SB, 'delete(II)Landroid/text/SpannableStringBuilder;', editable, [0, 1]);
+  assert.equal(editView.text, 'ZZy');
+  // 视图侧（键盘输入）改了文本，Editable 读到的必须是最新内容。
+  editView.text = 'typed';
+  assert.equal(peerCall(SB, 'length()I', editable, []), 5);
+  assert.equal(peerCall(SB, 'toString()Ljava/lang/String;', editable, []), 'typed');
 
   // LinearLayout：divider 宽度与分隔线插入判定
   const LL = 'Landroid/widget/LinearLayout;';

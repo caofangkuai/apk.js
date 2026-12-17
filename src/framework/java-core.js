@@ -3775,10 +3775,20 @@ JAVA_CORE_CLASSES['Landroid/text/SpannableStringBuilder;'] = nativeDef('Landroid
       self.text = jsString(source ?? '');
       self.spans = [];
     },
-    'toString()Ljava/lang/String;': (self) => self.text || '',
-    'length()I': (self) => (self.text || '').length,
-    'charAt(I)C': (self, [index]) => (self.text || '').charCodeAt(toInt(index) | 0) || 0,
+    'toString()Ljava/lang/String;': (self) => {
+      self.$refresh?.();
+      return self.text || '';
+    },
+    'length()I': (self) => {
+      self.$refresh?.();
+      return (self.text || '').length;
+    },
+    'charAt(I)C': (self, [index]) => {
+      self.$refresh?.();
+      return (self.text || '').charCodeAt(toInt(index) | 0) || 0;
+    },
     'subSequence(II)Ljava/lang/CharSequence;': (self, [start, end], vm) => {
+      self.$refresh?.();
       const text = self.text || '';
       const from = Math.max(0, Math.min(text.length, toInt(start)));
       const to = Math.max(from, Math.min(text.length, toInt(end)));
@@ -3797,38 +3807,51 @@ JAVA_CORE_CLASSES['Landroid/text/SpannableStringBuilder;'] = nativeDef('Landroid
     },
     'append(Ljava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;': (self, [value]) => {
       self.text = (self.text || '') + jsString(value ?? '');
+      self.$sync?.();
       return self.$object ?? self;
     },
     'append(Ljava/lang/CharSequence;II)Landroid/text/SpannableStringBuilder;': (self, [value, start, end]) => {
       const text = jsString(value ?? '');
       self.text = (self.text || '') + text.slice(toInt(start), toInt(end));
+      self.$sync?.();
       return self.$object ?? self;
     },
     'append(C)Landroid/text/SpannableStringBuilder;': (self, [code]) => {
       self.text = (self.text || '') + String.fromCharCode(toInt(code));
+      self.$sync?.();
       return self.$object ?? self;
     },
     'insert(ILjava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;': (self, [where, value]) => {
+      self.$refresh?.();
       const text = self.text || '';
       const index = Math.max(0, Math.min(text.length, toInt(where)));
       self.text = text.slice(0, index) + jsString(value ?? '') + text.slice(index);
+      self.$sync?.();
       return self.$object ?? self;
     },
     'replace(IILjava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;': (self, [start, end, value]) => {
+      self.$refresh?.();
       const text = self.text || '';
       const from = Math.max(0, Math.min(text.length, toInt(start)));
       const to = Math.max(from, Math.min(text.length, toInt(end)));
       self.text = text.slice(0, from) + jsString(value ?? '') + text.slice(to);
+      self.$sync?.();
       return self.$object ?? self;
     },
     'delete(II)Landroid/text/SpannableStringBuilder;': (self, [start, end]) => {
+      self.$refresh?.();
       const text = self.text || '';
       const from = Math.max(0, Math.min(text.length, toInt(start)));
       const to = Math.max(from, Math.min(text.length, toInt(end)));
       self.text = text.slice(0, from) + text.slice(to);
+      self.$sync?.();
       return self.$object ?? self;
     },
-    'clear()V': (self) => { self.text = ''; self.spans = []; },
+    'clear()V': (self) => {
+      self.text = '';
+      self.spans = [];
+      self.$sync?.();
+    },
     'clearSpans()V': (self) => { self.spans = []; },
     'setSpan(Ljava/lang/Object;III)V': (self, [span, start, end, flags]) => {
       self.spans = (self.spans || []).filter((entry) => entry.span !== span);

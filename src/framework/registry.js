@@ -15966,7 +15966,36 @@ function vmShowChild(self, index) {
       super: 'Landroid/widget/TextView;',
       ctor: viewPeerConstructor('Landroid/widget/EditText;'),
       methods: {
-        'getText()Landroid/text/Editable;': (self) => self.view?.getText() ?? '',
+        // 真机上 getText() 返回的是绑定在视图上的可变 Editable：应用会直接
+        // `getText().clear()` / `getText().append(...)`，只给 JS 字符串会记录未绑定方法。
+        // 这里返回缓存的 SpannableStringBuilder，并在两侧同步：读之前从视图刷新文本，
+        // 写之后回写视图（走 setText，布局/重绘照常）。
+        'getText()Landroid/text/Editable;': (self, _args, vm) => {
+          const view = self.view;
+          if (!view) return vm.instantiate('Landroid/text/SpannableStringBuilder;', []);
+          const cached = view.$editableObject;
+          if (cached?.$peer) {
+            cached.$peer.text = view.getText() ?? '';
+            return cached;
+          }
+          // 用无参构造再填文本：instantiate 找不到 dex 构造时按实参推导描述符，
+          // 直接传 JS 字符串会推成 Ljava/lang/String;，命中不了 CharSequence 构造。
+          const object = vm.instantiate('Landroid/text/SpannableStringBuilder;', []);
+          const peer = object.$peer;
+          if (peer) {
+            peer.text = view.getText() ?? '';
+            peer.$refresh = () => { peer.text = view.getText() ?? ''; };
+            peer.$sync = () => {
+              view.setText(peer.text ?? '');
+              const length = (peer.text ?? '').length;
+              view.selectionStart = Math.min(view.selectionStart ?? 0, length);
+              view.selectionEnd = Math.min(view.selectionEnd ?? 0, length);
+              view.invalidate?.();
+            };
+          }
+          view.$editableObject = object;
+          return object;
+        },
         'getSelectionStart()I': (self) => self.view?.getSelectionStart?.() ?? 0,
         'getSelectionEnd()I': (self) => self.view?.getSelectionEnd?.() ?? 0,
         'setSelection(I)V': (self, [index]) => self.view?.setSelection?.(index | 0),
