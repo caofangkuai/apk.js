@@ -616,6 +616,27 @@ let ran = false;
 call('Ljava/util/concurrent/Executor;', 'execute(Ljava/lang/Runnable;)V', executor, [{ run: () => { ran = true; } }]);
 assert.equal(ran, true);
 
+// ThreadPoolExecutor 的 5 参构造（Markor 直接 new ThreadPoolExecutor(...)）：
+// 构造后 execute 必须真的执行任务，队列要能取到。
+{
+  const tpeClass = 'Ljava/util/concurrent/ThreadPoolExecutor;';
+  const queueClass = 'Ljava/util/concurrent/LinkedBlockingQueue;';
+  const tpe = vm.allocateRawObject(tpeClass);
+  tpe.$peer = new (defOf(tpeClass).ctor)(vm, tpe);
+  const queue = vm.allocateRawObject(queueClass);
+  queue.$peer = new (defOf(queueClass).ctor)(vm, queue);
+  peerCall(tpeClass, '<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V',
+    tpe, [1, 1, 0n, null, queue]);
+  assert.equal(tpe.$peer.queue, queue, '队列要保存下来，getQueue 才有值');
+  let pooled = false;
+  peerCall('Ljava/util/concurrent/ExecutorService;', 'execute(Ljava/lang/Runnable;)V', tpe, [{ run: () => { pooled = true; } }]);
+  assert.equal(pooled, true, 'ThreadPoolExecutor.execute 必须执行任务');
+  peerCall('Ljava/util/concurrent/ExecutorService;', 'shutdown()V', tpe, []);
+  pooled = false;
+  peerCall('Ljava/util/concurrent/ExecutorService;', 'execute(Ljava/lang/Runnable;)V', tpe, [{ run: () => { pooled = true; } }]);
+  assert.equal(pooled, false, 'shutdown 之后不应再执行任务');
+}
+
 // 服务：启动/停止与绑定/解绑真实组件和回调
 const serviceIntent = vm.allocateRawObject('Landroid/content/Intent;');
 serviceIntent.$peer = { component: 'com.example.Svc', packageName: 'com.example' };

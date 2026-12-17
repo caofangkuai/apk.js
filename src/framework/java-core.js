@@ -3211,11 +3211,17 @@ function drainQueueTo(self, collection, max = Infinity) {
 
 JAVA_CORE_CLASSES['Ljava/util/concurrent/ThreadPoolExecutor;'] = nativeDef('Ljava/util/concurrent/ThreadPoolExecutor;', {
   super: 'Ljava/util/concurrent/ExecutorService;',
-  ctor: peerClass(function () {
+  ctor: peerClass(function (vm) {
+    this.vm = vm;
     this.shutdown = false;
     this.queue = null;
-  }, { shutdown: false, queue: null }),
+    this.allowCoreTimeOut = false;
+  }, { shutdown: false, queue: null, allowCoreTimeOut: false }),
   methods: {
+    // Markor 直接用 5 参构造（没有 ThreadFactory，AOSP 会套默认工厂）。
+    '<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V': (self, args) => {
+      self.queue = args?.[4] ?? null;
+    },
     '<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;Ljava/util/concurrent/ThreadFactory;)V': (self, args) => {
       self.queue = args?.[5] ?? null;
     },
