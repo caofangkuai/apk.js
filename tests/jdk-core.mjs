@@ -764,4 +764,56 @@ assert.throws(
 vm.workerYieldable = false;
 vm.workerSleepBudget = 0;
 
+/* Spanned / SpannedString：getSpans 要按区间过滤，且数组长度必须正确 */
+{
+  const defOf = (descriptor) => vm.registry.resolve(descriptor).nativeDef;
+  const spanA = vm.newArray('[I', 1, [1]); // 只需要一个可比较的对象引用
+  const spanB = vm.newArray('[I', 1, [2]);
+  const spannableDef = defOf('Landroid/text/SpannableString;');
+  const spannableObject = vm.allocateRawObject('Landroid/text/SpannableString;');
+  const spannable = new spannableDef.ctor(vm, spannableObject);
+  spannableObject.$peer = spannable;
+  spannableDef.methods.get('<init>(Ljava/lang/CharSequence;)V')(spannable, ['abcdef']);
+  spannableDef.methods.get('setSpan(Ljava/lang/Object;III)V')(spannable, [spanA, 1, 3, 0]);
+  spannableDef.methods.get('setSpan(Ljava/lang/Object;III)V')(spannable, [spanB, 4, 6, 0]);
+  const all = spannableDef.methods.get('getSpans(IILjava/lang/Class;)[Ljava/lang/Object;')(spannable, [0, 6, null], vm);
+  assert.equal(all.$data.length, 2, '两个 span 都应返回（原来的写法把数组当成长度，长度是错的）');
+  assert.equal(all.$data[0], spanA, '按起点升序返回');
+  assert.equal(all.$data[1], spanB);
+  const clipped = spannableDef.methods.get('getSpans(IILjava/lang/Class;)[Ljava/lang/Object;')(spannable, [3, 5, null], vm);
+  assert.equal(clipped.$data.length, 1, '只返回与 [3,5) 有交集的 span');
+  assert.equal(clipped.$data[0], spanB);
+  assert.equal(spannableDef.methods.get('getSpanFlags(Ljava/lang/Object;)I')(spannable, [spanA]), 0);
+
+  // SpannedString 是应用侧常用的只读 Spanned 实现（Fossify Notes 确认新建笔记时会调）。
+  const spannedDef = defOf('Landroid/text/SpannedString;');
+  assert.ok(spannedDef, 'spannedString 必须注册');
+  const spannedObject = vm.allocateRawObject('Landroid/text/SpannedString;');
+  const spanned = new spannedDef.ctor(vm, spannedObject);
+  spannedObject.$peer = spanned;
+  spannedDef.methods.get('<init>(Ljava/lang/CharSequence;)V')(spanned, [spannableObject]);
+  assert.equal(String(spannedDef.methods.get('toString()Ljava/lang/String;')(spanned)), 'abcdef', '构造时要拷出文本');
+  const copied = spannedDef.methods.get('getSpans(IILjava/lang/Class;)[Ljava/lang/Object;')(spanned, [0, 6, null], vm);
+  assert.equal(copied.$data.length, 2, 'SpannedString 也要返回 span');
+  assert.equal(spannedDef.methods.get('charAt(I)C')(spanned, [1]), 98, 'charAt 应返回 "b"');
+  const sliced = spannedDef.methods.get('subSequence(II)Ljava/lang/CharSequence;')(spanned, [2, 5], vm);
+  assert.equal(String(sliced.$peer.text), 'cde');
+  assert.equal(sliced.$peer.spans.length, 2, '切出来的子串保留所有相交的 span');
+  assert.equal(sliced.$peer.spans[0].start, 0);
+  assert.equal(sliced.$peer.spans[0].end, 1, '[1,3) 与 [2,5) 相交的部分是 [0,1)（相对子串起点）');
+  assert.equal(sliced.$peer.spans[1].start, 2);
+  assert.equal(sliced.$peer.spans[1].end, 3);
+  assert.equal(String(spannedDef.staticMethods.get('valueOf(Ljava/lang/CharSequence;)Landroid/text/SpannedString;')(null, ['xy'], vm).$peer.text), 'xy');
+}
+
+/* 字符串被强转成 Spanned 时（资源文本在真机上是 SpannedString），span 查询要给出空结果 */
+{
+  const spans = vm.invokeByName('getSpans', '(IILjava/lang/Class;)[Ljava/lang/Object;', 'abc', [0, 3, null]);
+  assert.equal(spans.$data.length, 0, 'String 没有 span，应返回空数组而不是 null');
+  assert.equal(vm.invokeByName('getSpanStart', '(Ljava/lang/Object;)I', 'abc', [null]), -1);
+  assert.equal(vm.invokeByName('getSpanEnd', '(Ljava/lang/Object;)I', 'abc', [null]), -1);
+  assert.equal(vm.invokeByName('getSpanFlags', '(Ljava/lang/Object;)I', 'abc', [null]), 0);
+  assert.equal(vm.invokeByName('nextSpanTransition', '(IILjava/lang/Class;)I', 'abc', [1, 3, null]), 3);
+}
+
 console.log('jdk-core OK');

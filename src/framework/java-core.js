@@ -1169,6 +1169,15 @@ export const JAVA_CORE_CLASSES = {
       },
       'length()I': (self) => jsString(self).length,
       'charAt(I)C': (self, [index]) => jsString(self).charCodeAt(toInt(index)),
+      // AOSP 的 String 不实现 Spanned，但应用常把 getText()/getString() 的返回值
+      // （真机上资源文本是 SpannedString）强转成 Spanned 再查 span（Fossify Notes
+      // 确认新建笔记时就会这样）。我们的 CharSequence 用 JS 字符串承载，天然没有
+      // span，这里返回空数组 / -1 / 0，与「没有 span 的文本」语义一致。
+      'getSpans(IILjava/lang/Class;)[Ljava/lang/Object;': (_self, _args, vm) => vm.newArray('[Ljava/lang/Object;', 0, []),
+      'getSpanStart(Ljava/lang/Object;)I': () => -1,
+      'getSpanEnd(Ljava/lang/Object;)I': () => -1,
+      'getSpanFlags(Ljava/lang/Object;)I': () => 0,
+      'nextSpanTransition(IILjava/lang/Class;)I': (_self, [_start, limit]) => toInt(limit),
       'isEmpty()Z': (self) => jsString(self).length === 0,
       'isBlank()Z': (self) => jsString(self).trim().length === 0,
       'equals(Ljava/lang/Object;)Z': (self, [other]) => jsString(self) === jsString(other),
@@ -3617,6 +3626,7 @@ JAVA_CORE_CLASSES['Landroid/text/SpannableString;'] = nativeDef('Landroid/text/S
     },
     'toString()Ljava/lang/String;': (self) => self.text || '',
     'length()I': (self) => (self.text || '').length,
+    'charAt(I)C': (self, [index]) => (self.text || '').charCodeAt(toInt(index) | 0) || 0,
     'setSpan(Ljava/lang/Object;III)V': (self, [span, start, end, flags]) => {
       self.spans.push({ span, start: toInt(start), end: toInt(end), flags: toInt(flags) });
     },
@@ -3625,9 +3635,18 @@ JAVA_CORE_CLASSES['Landroid/text/SpannableString;'] = nativeDef('Landroid/text/S
     },
     'getSpanStart(Ljava/lang/Object;)I': (self, [span]) => self.spans.find((s) => s.span === span)?.start ?? -1,
     'getSpanEnd(Ljava/lang/Object;)I': (self, [span]) => self.spans.find((s) => s.span === span)?.end ?? -1,
-    'getSpans(IILjava/lang/Class;)[Ljava/lang/Object;': (self, [start, end, cls], vm) => {
-      const items = self.spans.map((s) => s.span);
-      return vm.newArray('[Ljava/lang/Object;', items);
+    'getSpanFlags(Ljava/lang/Object;)I': (self, [span]) => self.spans.find((s) => s.span === span)?.flags ?? 0,
+    'getSpans(IILjava/lang/Class;)[Ljava/lang/Object;': (self, [start, end], vm) => {
+      // 区间过滤与顺序和 AOSP 一致：只取与 [start, end) 有交集的 span，
+      // 先按起点升序、起点相同按终点降序。原来这里直接把整个 spans 数组当成长度
+      // 传给 newArray（第二个参数是 length），拿到的数组长度是错的。
+      const from = toInt(start);
+      const to = toInt(end);
+      const items = (self.spans || [])
+        .filter((entry) => entry.end > from && entry.start < to)
+        .sort((left, right) => (left.start - right.start) || (right.end - left.end))
+        .map((entry) => entry.span);
+      return vm.newArray('[Ljava/lang/Object;', items.length, items);
     },
     'subSequence(II)Ljava/lang/CharSequence;': (self, [start, end], vm) => {
       const text = self.text || '';
@@ -3653,6 +3672,85 @@ JAVA_CORE_CLASSES['Landroid/text/SpannableString;'] = nativeDef('Landroid/text/S
       if (vm.registry.classNameOf(source) === 'Landroid/text/SpannableString;') return source;
       const object = vm.allocateRawObject('Landroid/text/SpannableString;');
       object.$peer = { text: jsString(source), spans: [] };
+      return object;
+    },
+  },
+});
+
+/**
+ * SpannedString：不可变的 Spanned 实现（AOSP 的 `SpannedString`）。
+ *
+ * 应用经常把 `SpannableString`/`SpannableStringBuilder` 转成 SpannedString 再读 span
+ * （Fossify Notes 在确认新建笔记时就会调 `Spanned.getSpans`）。这个类以前没有注册，
+ * 调用会落到「未绑定方法，返回默认值」，拿到的数组是 null。
+ */
+JAVA_CORE_CLASSES['Landroid/text/SpannedString;'] = nativeDef('Landroid/text/SpannedString;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Landroid/text/Spanned;', 'Ljava/lang/CharSequence;'],
+  ctor: peerClass(function (vm, object, source) {
+    this.text = jsString(source ?? '');
+    const sourcePeer = source?.$peer;
+    this.spans = Array.isArray(sourcePeer?.spans) ? sourcePeer.spans.map((entry) => ({ ...entry })) : [];
+  }, { text: '', spans: [] }),
+  methods: {
+    '<init>(Ljava/lang/CharSequence;)V': (self, [source]) => {
+      self.text = jsString(source ?? '');
+      const sourcePeer = source?.$peer;
+      self.spans = Array.isArray(sourcePeer?.spans) ? sourcePeer.spans.map((entry) => ({ ...entry })) : [];
+    },
+    'toString()Ljava/lang/String;': (self) => self.text || '',
+    'length()I': (self) => (self.text || '').length,
+    'charAt(I)C': (self, [index]) => (self.text || '').charCodeAt(toInt(index) | 0) || 0,
+    'getSpanStart(Ljava/lang/Object;)I': (self, [span]) => self.spans.find((entry) => entry.span === span)?.start ?? -1,
+    'getSpanEnd(Ljava/lang/Object;)I': (self, [span]) => self.spans.find((entry) => entry.span === span)?.end ?? -1,
+    'getSpanFlags(Ljava/lang/Object;)I': (self, [span]) => self.spans.find((entry) => entry.span === span)?.flags ?? 0,
+    'getSpans(IILjava/lang/Class;)[Ljava/lang/Object;': (self, [start, end], vm) => {
+      const from = toInt(start);
+      const to = toInt(end);
+      const items = (self.spans || [])
+        .filter((entry) => entry.end > from && entry.start < to)
+        .sort((left, right) => (left.start - right.start) || (right.end - left.end))
+        .map((entry) => entry.span);
+      return vm.newArray('[Ljava/lang/Object;', items.length, items);
+    },
+    'nextSpanTransition(IILjava/lang/Class;)I': (self, [start, limit]) => {
+      const from = toInt(start);
+      const to = toInt(limit);
+      let next = to;
+      for (const entry of self.spans || []) {
+        if (entry.start > from && entry.start < next) next = entry.start;
+        if (entry.end > from && entry.end < next) next = entry.end;
+      }
+      return next;
+    },
+    'subSequence(II)Ljava/lang/CharSequence;': (self, [start, end], vm) => {
+      const text = self.text || '';
+      const from = Math.max(0, Math.min(text.length, toInt(start)));
+      const to = Math.max(from, Math.min(text.length, toInt(end)));
+      const object = vm.allocateRawObject('Landroid/text/SpannedString;');
+      object.$peer = {
+        text: text.slice(from, to),
+        spans: (self.spans || [])
+          .filter((entry) => entry.end > from && entry.start < to)
+          .map((entry) => ({
+            ...entry,
+            start: Math.max(0, entry.start - from),
+            end: Math.min(to - from, entry.end - from),
+          })),
+      };
+      return object;
+    },
+  },
+  staticMethods: {
+    'valueOf(Ljava/lang/CharSequence;)Landroid/text/SpannedString;': (_self, [source], vm) => {
+      if (source === null || source === undefined) return null;
+      if (vm.registry.classNameOf(source) === 'Landroid/text/SpannedString;') return source;
+      const object = vm.allocateRawObject('Landroid/text/SpannedString;');
+      const sourcePeer = source?.$peer;
+      object.$peer = {
+        text: jsString(source),
+        spans: Array.isArray(sourcePeer?.spans) ? sourcePeer.spans.map((entry) => ({ ...entry })) : [],
+      };
       return object;
     },
   },

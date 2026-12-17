@@ -3076,6 +3076,17 @@ function dialogShow(peer) {
       if (peer.cancelable !== false && peer.canceledOnTouchOutside !== false) dialogDismiss(peer);
       return true;
     },
+    // 自动化（截图/冒烟脚本）需要知道对话框按钮画在哪里：按钮位置在 draw 时才算出来，
+    // 所以暴露成取值函数，而不是让脚本自己去猜布局。
+    getButtons: () => (peer.buttonRects || []).map((rect) => ({ ...rect })),
+    // 自定义布局的对话框（自定义 contentView）按钮不在 AlertDialog 的按钮区里，
+    // 需要一个入口拿到这棵子树，脚本才能按文字点到「确定」这类按钮。
+    getContentView: () => (peer.contentView ? unwrapView(peer.contentView) : null),
+    getItems: () => {
+      const source = peer.items ?? peer.adapterItems ?? [];
+      return (peer.itemRects || []).map((rect) => ({ ...rect, label: String(source[rect.index] ?? '') }));
+    },
+    dismiss: () => dialogDismiss(peer),
   };
   screen.addOverlay(peer.overlay);
   try { peer.vm?.invokeInterface?.(peer.showListener, 'onShow', '(Landroid/content/DialogInterface;)V', [peer.dialogObject || peer]); } catch (_) {}
@@ -33280,6 +33291,34 @@ let NOTIFICATION_SERVICE_IPC = null;
         'zenModeToInterruptionFilter(I)I': (_self, [mode]) => zenModeToInterruptionFilter(mode),
         'zenModeFromInterruptionFilter(II)I': (_self, [previous, filter]) =>
           zenModeFromInterruptionFilter(previous, filter),
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef('Landroid/appwidget/AppWidgetManager;', {
+      super: 'Ljava/lang/Object;',
+      methods: {
+        // 模拟器里没有宿主桌面，任何 AppWidget 更新都是空操作；查询返回空集合，
+        // 这正是「没有小组件」时应有的结果（Fossify Clock 启动时会调 getInstance）。
+        'updateAppWidget(ILandroid/widget/RemoteViews;)V': () => undefined,
+        'updateAppWidget([ILandroid/widget/RemoteViews;)V': () => undefined,
+        'updateAppWidget(Landroid/content/ComponentName;Landroid/widget/RemoteViews;)V': () => undefined,
+        'updateAppWidget(Landroid/content/ComponentName;[Landroid/widget/RemoteViews;)V': () => undefined,
+        'partiallyUpdateAppWidget(ILandroid/widget/RemoteViews;)V': () => undefined,
+        'partiallyUpdateAppWidget([ILandroid/widget/RemoteViews;)V': () => undefined,
+        'getAppWidgetIds(Landroid/content/ComponentName;)[I': (_self, _args, vm) => vm.newArray('[I', 0, []),
+        'getInstalledProviders()Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
+        'bindAppWidgetIdIfAllowed(ILandroid/content/ComponentName;)Z': () => false,
+        'isRequestPinAppWidgetSupported()Z': () => false,
+      },
+      staticMethods: {
+        'getInstance(Landroid/content/Context;)Landroid/appwidget/AppWidgetManager;': (_self, _args, vm) => {
+          if (!vm.$appWidgetManager) {
+            vm.$appWidgetManager = vm.allocateRawObject('Landroid/appwidget/AppWidgetManager;');
+          }
+          return vm.$appWidgetManager;
+        },
       },
     })
   );

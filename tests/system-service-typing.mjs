@@ -40,4 +40,17 @@ assert.equal(
 const enabled = vm.invokeByName('isEnabled', '()Z', service, []);
 assert.ok(enabled === 0 || enabled === false, 'isEnabled 应返回假值');
 
+// AppWidgetManager：getInstance 必须是带 descriptor 的单例，没有小组件时 id 列表为空
+{
+  const widgetDef = vm.registry.resolve('Landroid/appwidget/AppWidgetManager;').nativeDef;
+  assert.ok(widgetDef, 'AppWidgetManager 必须注册');
+  const getInstance = widgetDef.staticMethods.get('getInstance(Landroid/content/Context;)Landroid/appwidget/AppWidgetManager;');
+  const first = getInstance(null, [vm.contextObject], vm);
+  const second = getInstance(null, [vm.contextObject], vm);
+  assert.equal(first, second, 'getInstance 必须返回同一个实例');
+  assert.equal(first.$nativeClass, 'Landroid/appwidget/AppWidgetManager;', '返回对象要带 descriptor，否则 checkcast 失败');
+  const ids = widgetDef.methods.get('getAppWidgetIds(Landroid/content/ComponentName;)[I')(first, [null], vm);
+  assert.equal(ids.$data.length, 0, '模拟器里没有小组件，id 列表应为空数组');
+}
+
 console.log('system service typing OK', { descriptor });
