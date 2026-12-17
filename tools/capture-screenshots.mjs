@@ -26,6 +26,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { loadApkFiles, EmulatorEngine } from '../src/framework/engine.js';
+import { createHeadlessGlFactory } from './headless-gl.mjs';
 
 const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
@@ -163,7 +164,7 @@ async function capturePage(file) {
   fs.writeFileSync(file, out.toBuffer('image/png'));
 }
 
-async function bootSession(apkPath) {
+async function bootSession(apkPath, warmup = 1200) {
   const canvas = createCanvas(width, height);
   Object.assign(canvas, {
     style: {},
@@ -183,11 +184,13 @@ async function bootSession(apkPath) {
     nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
     onLog: () => {},
     glCanvasFactory: ({ width: w, height: h }) => createCanvas(Math.max(1, w), Math.max(1, h)),
+    // 装了 headless-gl 且能拿到 GL 上下文时走真实 WebGL；否则自动回退软件光栅器。
+    glContextFactory: createHeadlessGlFactory(createCanvas) || undefined,
   });
   engine.attachCanvas(canvas);
   globalThis.__shotEngine = engine;
   await engine.start(await loadApkFiles(await JSZip.loadAsync(fs.readFileSync(apkPath))));
-  await pump(1200);
+  if (warmup > 0) await pump(warmup);
   return engine;
 }
 
@@ -205,7 +208,10 @@ async function captureApp(app) {
     if (page.activity) {
       // 评测类页面会自己起定时器计时，结束后回到主界面；
       // 用独立会话启动，避免上一个页面的定时任务把新界面顶掉。
-      engine = await bootSession(apkPath);
+      engine = await bootSession(apkPath, 0);
+      // 等应用初始化完成（原生库加载、Application/首页 onCreate）再切页面，
+      // 否则评测页会被首页延迟执行的 onCreate 顶掉。
+      for (let waited = 0; waited < 4000 && !engine.vm?.nativeRuntime; waited += 100) await pump(100);
       const vm = engine.vm;
       const extras = new Map(Object.entries(page.extras || {}));
       try {

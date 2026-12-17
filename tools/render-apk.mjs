@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
 const { default: Canvas } = await import('canvas');
 const { loadApkFiles, EmulatorEngine } = await import('../src/framework/engine.js');
+const { createHeadlessGlFactory } = await import('./headless-gl.mjs');
 globalThis.__APKJS_MEASURE_CANVAS = Canvas.createCanvas(8, 8);
 // Node 下用 node-canvas 解码资源图片（9-patch 背景、图标等）
 globalThis.__APKJS_IMAGE_LOADER = (bytes) => Canvas.loadImage(Buffer.from(bytes));
@@ -49,6 +50,7 @@ const engine = new EmulatorEngine({
   onLog: () => {}, width, height, density,
   nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
   glCanvasFactory: ({ width: w, height: h }) => Canvas.createCanvas(Math.max(1, w), Math.max(1, h)),
+  glContextFactory: createHeadlessGlFactory(Canvas.createCanvas) || undefined,
 });
 engine.attachCanvas(canvas);
 

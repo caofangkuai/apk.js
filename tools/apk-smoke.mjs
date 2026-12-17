@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { loadApkFiles, EmulatorEngine } from '../src/framework/engine.js';
+import { createHeadlessGlFactory } from './headless-gl.mjs';
 
 const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
@@ -53,6 +54,7 @@ const engine = new EmulatorEngine({
   nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
   onLog: (entry) => logs.push(`${entry?.level}/${entry?.tag} ${entry?.message ?? ''}`),
   glCanvasFactory: ({ width: w, height: h }) => createCanvas(Math.max(1, w), Math.max(1, h)),
+  glContextFactory: createHeadlessGlFactory(createCanvas) || undefined,
 });
 engine.attachCanvas(canvas);
 

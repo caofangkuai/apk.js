@@ -34,6 +34,7 @@ const { default: Canvas } = await import('canvas');
 globalThis.__APKJS_IMAGE_LOADER = (bytes) => Canvas.loadImage(Buffer.from(bytes));
 const { loadApkFiles, EmulatorEngine } = await import('../src/framework/engine.js');
 const { XposedRuntime } = await import('../src/runtime/xposed.js');
+const { createHeadlessGlFactory } = await import('./headless-gl.mjs');
 globalThis.__APKJS_MEASURE_CANVAS = Canvas.createCanvas(8, 8);
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -77,6 +78,7 @@ const engine = new EmulatorEngine({
   nightMode: process.env.RENDER_NIGHT === '1' ? true : (process.env.RENDER_NIGHT === '0' ? false : undefined),
   xposed,
   glCanvasFactory: ({ width: w, height: h }) => Canvas.createCanvas(Math.max(1, w), Math.max(1, h)),
+  glContextFactory: createHeadlessGlFactory(Canvas.createCanvas) || undefined,
 });
 engine.attachCanvas(canvas);
 

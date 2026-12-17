@@ -490,6 +490,34 @@ function readWebGlCanvas(vm, options) {
   }
 }
 
+/**
+ * 把 headless-gl 的帧缓冲回读到 2D 画布。
+ * 浏览器里的 GL 画布本身就能显示，不需要这条路径；只有 Node 的 headless-gl
+ * 由工具打上 `__apkjsBlit` 标记时才回读。
+ */
+function blitWebGlFrame(state, canvas) {
+  const gl = state?.gl;
+  if (!gl?.__apkjsBlit) return false;
+  const width = gl.drawingBufferWidth | 0;
+  const height = gl.drawingBufferHeight | 0;
+  if (width <= 0 || height <= 0 || typeof canvas?.getContext !== 'function') return false;
+  const context = canvas.getContext('2d');
+  if (!context || typeof context.createImageData !== 'function') return false;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const pixels = new Uint8Array(width * height * 4);
+  gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  const image = context.createImageData(width, height);
+  const stride = width * 4;
+  // WebGL 原点在左下角，2D 画布原点在左上角。
+  for (let y = 0; y < height; y += 1) {
+    const source = (height - 1 - y) * stride;
+    image.data.set(pixels.subarray(source, source + stride), y * stride);
+  }
+  context.putImageData(image, 0, 0);
+  return true;
+}
+
 /** 新建一个 GL 上下文状态；没有 GPU 时保留完整的 CPU 侧状态。 */
 function createGlState(vm, options = {}) {
   const width = Math.max(1, toInt(options.width || vm?.screen?.width || 720));
@@ -3224,6 +3252,11 @@ class GLSurfaceViewPeer {
       if (canvas.height !== height) canvas.height = height;
     }
     if (this.glState?.softwareGles) this.glState.softwareGles.resize(width, height);
+    else if (this.glState?.gl?.__apkjsResize) {
+      // headless-gl 的绘制缓冲不会跟着画布变，尺寸不一致时用扩展调整（会清空帧缓冲）。
+      const gl = this.glState.gl;
+      if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) gl.__apkjsResize(width, height);
+    }
     if (this.glState) this.glState.surface = { view: this.$view, width, height };
     if (width !== this.lastWidth || height !== this.lastHeight) {
       this.lastWidth = width;
@@ -3291,7 +3324,11 @@ class GLSurfaceViewPeer {
     const glCanvas = this.glState?.canvas;
     if (!glCanvas) return;
     // 软件光栅器的帧缓冲先刷到 GL 画布，再按视图位置合成到屏幕画布。
-    if (this.glState.softwareGles?.dirty) this.glState.softwareGles.presentTo(glCanvas);
+    if (this.glState.softwareGles) this.glState.softwareGles.presentTo(glCanvas);
+    else if (this.glState.gl) blitWebGlFrame(this.glState, glCanvas);
+    // 原生 GL 只在软件光栅器上光栅化：Java 侧即使走真实 WebGL，也要把原生帧合成到同一张画布。
+    const nativeGles = this.vm?.nativeRuntime?.gles;
+    if (nativeGles && nativeGles !== this.glState.softwareGles) nativeGles.presentTo(glCanvas);
     const context = canvas?.context;
     if (context && typeof context.drawImage === 'function') {
       context.save?.();
