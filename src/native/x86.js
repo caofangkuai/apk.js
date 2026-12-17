@@ -1210,24 +1210,21 @@ export class X86Cpu {
         }
         return;
       }
-      case 0x54: case 0x55: case 0x56: case 0x57: { // andps / andnpd / orps / xorps
+      case 0x54: case 0x55: case 0x56: case 0x57: { // andps / andnps / orps / xorps
+        // 这四条是整条 128 位的按位运算，不能走 xmmF32/xmmF64 视图：
+        // 浮点视图会把位模式解释成小数，`&` 时再 ToInt32，符号位/尾数全丢。
         const info = this.modrm();
-        const type = this.sseType();
-        const isDouble = type === 'sd' || type === 'pd';
-        const width = isDouble ? 8 : 4;
-        const count = 16 / width;
-        for (let i = 0; i < count; i += 1) {
-          const dst = isDouble ? this.xmmF64[info.reg * 2 + i] : this.xmmF32[info.reg * 4 + i];
-          const src = isDouble
-            ? (info.isReg ? this.xmmF64[info.rm * 2 + i] : this.memory.readF64(info.addr + i * 8))
-            : (info.isReg ? this.xmmF32[info.rm * 4 + i] : this.memory.readF32(info.addr + i * 4));
+        const dstBase = info.reg * 4;
+        const srcBase = info.isReg ? info.rm * 4 : -1;
+        for (let i = 0; i < 4; i += 1) {
+          const dst = this.xmmU32[dstBase + i];
+          const src = srcBase >= 0 ? this.xmmU32[srcBase + i] : this.readU32(info.addr + i * 4);
           let out;
           if (opcode === 0x54) out = dst & src;
           else if (opcode === 0x55) out = ~dst & src;
           else if (opcode === 0x56) out = dst | src;
           else out = dst ^ src;
-          if (isDouble) this.xmmF64[info.reg * 2 + i] = out;
-          else this.xmmF32[info.reg * 4 + i] = out;
+          this.xmmU32[dstBase + i] = out >>> 0;
         }
         return;
       }

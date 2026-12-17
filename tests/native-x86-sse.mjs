@@ -102,4 +102,42 @@ function hexToBytes(hex) {
   }
 }
 
+/**
+ * andps/andnps/orps/xorps 是整条 128 位的按位运算。
+ *
+ * 之前这四条走的是 xmmF32/xmmF64 浮点视图：位模式先被解释成小数，`&`/`|`/`^` 时
+ * 再 ToInt32，符号位和尾数都会丢（例如 0x80000000 变成 -2147483648 的整数语义，
+ * 写回浮点视图后又变成另一个位模式）。这里用 clang 编译真实的 andps 等指令，
+ * 期望值来自 unicorn i386 执行同一段机器码。
+ */
+const BIT_BLOB = ''
+  + '5589e58b45088b4d0c8b55100f10010f100a0f54c10f11005dc3660f1f440000'
+  + '5589e58b45088b4d0c8b55100f10010f100a0f55c10f11005dc3660f1f440000'
+  + '5589e58b45088b4d0c8b55100f10010f100a0f56c10f11005dc3660f1f440000'
+  + '5589e58b45088b4d0c8b55100f10010f100a0f57c10f11005dc3';
+
+const BIT_SYMS = { andps: 0x00, andnps: 0x20, orps: 0x40, xorps: 0x60 };
+const BIT_EXPECT = {
+  andps: '00000100102032405464768098a8bac8',
+  andnps: '7f020080000100030001000700010003',
+  orps: 'ff03ffff112333475567778f99abbbcf',
+  xorps: 'ff03feff010301070103010f01030107',
+};
+
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(BIT_BLOB));
+  runtime.memory.writeBytes(IN_A, Uint8Array.from(A_BYTES));
+  runtime.memory.writeBytes(IN_B, Uint8Array.from(B_BYTES));
+  for (const [name, offset] of Object.entries(BIT_SYMS)) {
+    runtime.memory.writeBytes(OUT_ADDR, Uint8Array.from(INIT_BYTES));
+    runtime.callNative(MACHINE.I386, CODE_ADDR + offset, [
+      { size: 1, value: OUT_ADDR }, { size: 1, value: IN_A }, { size: 1, value: IN_B },
+    ], 'V');
+    let actual = '';
+    for (let i = 0; i < 16; i += 1) actual += (runtime.memory.readU8(OUT_ADDR + i) >>> 0).toString(16).padStart(2, '0');
+    assert.equal(actual, BIT_EXPECT[name], `x86 ${name} 结果不符：实际 ${actual}`);
+  }
+}
+
 console.log('native-x86-sse: ok');
