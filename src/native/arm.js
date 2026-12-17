@@ -2269,8 +2269,9 @@ export class ArmCpu {
         else if (op === 'div') result = a / b;
         else if (op === 'mla') result = d + a * b;
         else if (op === 'mls') result = d - a * b;
-        else if (op === 'vnmla') result = d - a * b;
-        else if (op === 'vnmls') result = -(d + a * b);
+        // VNMLA: Vd = -(Vd + Vn*Vm)；VNMLS: Vd = Vd - Vn*Vm
+        else if (op === 'vnmla') result = -(d + a * b);
+        else if (op === 'vnmls') result = d - a * b;
         else result = -(d + a * b);
         this.setDFromDouble(vd, result);
       } else {
@@ -2288,8 +2289,9 @@ export class ArmCpu {
         else if (op === 'div') result = a / b;
         else if (op === 'mla') result = d + a * b;
         else if (op === 'mls') result = d - a * b;
-        else if (op === 'vnmla') result = d - a * b;
-        else if (op === 'vnmls') result = -(d + a * b);
+        // VNMLA: Vd = -(Vd + Vn*Vm)；VNMLS: Vd = Vd - Vn*Vm
+        else if (op === 'vnmla') result = -(d + a * b);
+        else if (op === 'vnmls') result = d - a * b;
         else result = -(d + a * b);
         this.setSFromFloat(vd, result);
       }

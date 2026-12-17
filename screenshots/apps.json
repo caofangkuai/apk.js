@@ -142,7 +142,7 @@
           "slug": "3d",
           "label": { "en": "3D runtime", "zh": "3D 运行时" },
           "activity": "com.qihoo360.mobilesafe.bench.ui.OpenGLTest",
-          "settle": 1200
+          "settle": 3500
         }
       ]
     }

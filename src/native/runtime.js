@@ -42,7 +42,7 @@ export class NativeRuntime {
     this.fileObjects = new Map();
     this.fdTable = new Map();
     this.nextFd = 100;
-    this.vfs = new Map();
+    this.vfs = options.vfs || new Map();
     this.interned = new Map();
     this.warnedMissingJni = new Set();
     this.warnedSymbols = new Set();
@@ -144,14 +144,24 @@ export class NativeRuntime {
     const w = Math.max(1, Math.round(width || this.vm?.screen?.width || 720));
     const h = Math.max(1, Math.round(height || this.vm?.screen?.height || 1520));
     if (!this.gles) {
-      this.gles = new SoftwareGles({
-        width: w,
-        height: h,
-        memory: this.memory,
-        intern: (text) => this.internCString(text),
-        logger: (message) => this.logToVm('debug', `[gles] ${message}`),
-      });
-    } else if (width && height && (this.gles.width !== w || this.gles.height !== h)) {
+      // 复用 VM 已有的软件 GL 上下文（Java 侧 GLSurfaceView 建的那个）：原生 init
+      // 里设置的投影矩阵、纹理等必须和上屏用的是同一个上下文，否则首次 attach
+      // 会把原生初始化状态整体丢掉（几何全在视口外，只剩清屏色）。
+      const shared = this.vm?._glState?.softwareGles || null;
+      if (shared) {
+        shared.memory = this.memory;
+        this.gles = shared;
+      } else {
+        this.gles = new SoftwareGles({
+          width: w,
+          height: h,
+          memory: this.memory,
+          intern: (text) => this.internCString(text),
+          logger: (message) => this.logToVm('debug', `[gles] ${message}`),
+        });
+      }
+    }
+    if (width && height && (this.gles.width !== w || this.gles.height !== h)) {
       this.gles.resize(w, h);
     }
     return this.gles;
@@ -1145,7 +1155,9 @@ export function createNativeRuntime(vm, options = {}) {
 
 export function ensureNativeRuntime(vm, options = {}) {
   if (!vm.nativeRuntime) {
-    vm.nativeRuntime = new NativeRuntime(vm, { apk: vm.apk, ...options });
+    // 宿主提供共享文件系统时（Java 侧同一个 VIRTUAL_FS），原生 .so 读写的就是
+    // 应用自己写下的文件；没提供则退化成运行时私有的内存文件表。
+    vm.nativeRuntime = new NativeRuntime(vm, { apk: vm.apk, vfs: vm.virtualFileSystem, ...options });
   }
   return vm.nativeRuntime;
 }

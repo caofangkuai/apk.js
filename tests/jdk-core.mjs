@@ -571,13 +571,18 @@ const glRenderer = {
   onDrawFrame: () => glCalls.push('draw'),
 };
 call(glView, 'setRenderer(Landroid/opengl/GLSurfaceView$Renderer;)V', [glRenderer]);
-assert.deepEqual(glCalls.slice(0, 2), ['created', 'changed:0x0']);
+// AOSP 的 EGL surface 要等视图完成布局才有真实尺寸；0×0 时不触发 GL 回调。
+assert.deepEqual(glCalls, []);
 call(glView, 'setRenderMode(I)V', [1]);
 assert.equal(Number(call(glView, 'getRenderMode()I')), 1);
 call(glView, 'setDebugFlags(I)V', [3]);
 assert.equal(Number(call(glView, 'getDebugFlags()I')), 3);
 call(glView, 'requestRender()V');
-assert.equal(glCalls[glCalls.length - 1], 'draw');
+assert.deepEqual(glCalls, [], '视图还没有尺寸时不应绘制');
+glView.$view.right = 320;
+glView.$view.bottom = 240;
+call(glView, 'requestRender()V');
+assert.deepEqual(glCalls.slice(0, 3), ['created', 'changed:320x240', 'draw'], '拿到真实尺寸后才创建 surface 并出帧');
 call(glView, 'setEGLConfigChooser(IIIIII)V', [8, 8, 8, 8, 16, 0]);
 assert.equal(glView.$peer.eglConfigChooser.depth, 16);
 const glWrapperOutput = vm.allocateRawObject('Ljavax/microedition/khronos/opengles/GL;');

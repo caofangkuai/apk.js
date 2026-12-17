@@ -362,6 +362,8 @@ function setup2D(rig) {
   peer.needFrame = true;
   peer.drawFrame();
   assert.equal(gles.memory, rt.memory, '原生 GL 与 Java GL 必须共享同一块内存');
+  // 原生 init 里设置的投影/纹理必须和上屏用同一个上下文，否则 attach 时整体丢失。
+  assert.equal(rt.ensureGles(), gles, '原生 GL 必须复用 Java 侧 GLSurfaceView 的软件上下文');
 }
 
 console.log('gles-software: ok');

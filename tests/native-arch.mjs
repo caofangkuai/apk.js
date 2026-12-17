@@ -79,6 +79,20 @@ const ARM32_RET_I64_EXPECT = 0x0123456789abcdefn;
 const ARM32_RET_I32 = '780605e3340241e31eff2fe1';
 const ARM32_RET_I32_EXPECT = 0x12345678;
 
+/**
+ * ARM32 VFP 三元运算探针（clang --target=armv7a-linux-gnueabihf -mfloat-abi=softfp
+ * -mthumb -mfpu=vfpv3 编译，含内联汇编）。三个函数依次是：
+ *   cross3(a, b, out)         —— vmul + vmls 的叉积（out[0]=a2*b1-a1*b2 ...）
+ *   probe_vnmls(p)            —— vnmls.f32 s0, s2, s4，即 Vd = Vd - Vn*Vm
+ *   probe_vnmla(p)            —— vnmla.f32 s0, s2, s4，即 Vd = -(Vd + Vn*Vm)
+ * 这两个指令曾经被解释器写反，导致 360 跑分王 3D 场景的相机 lookAt 矩阵退化。
+ */
+const ARM32_VFP_PROBE = '91ed010a90ed023a91ed021a23ee000a90ed012a01ee420a82ed000a91ed021a90ed002a'
+  + '91ed000a22ee011a90ed023a00ee431a82ed011a91ed000a90ed013a91ed011a23ee000a90ed002a01ee420a'
+  + '82ed020a704790ed000a90ed011a90ed022a11ee020a10ee100a704790ed000a90ed011a90ed022a11ee420a'
+  + '10ee100a7047';
+const ARM32_VFP_OFFSETS = [0, 0x56, 0x6c];
+
 function hexToBytes(hex) {
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i += 1) {
@@ -159,9 +173,44 @@ function runArm32Return() {
   assert.equal(i.r0 >>> 0, ARM32_RET_I32_EXPECT, `arm32 int 返回值不符：实际 0x${(i.r0 >>> 0).toString(16)}`);
 }
 
+/**
+ * ARM32 VFP 的 VNMLS / VNMLA 语义，以及用它们算出来的叉积。
+ *
+ * VNMLS: Vd = Vd - Vn*Vm；VNMLA: Vd = -(Vd + Vn*Vm)。两者曾被写反，
+ * 交叉相乘整体变号，lookAt 矩阵退化成不可逆矩阵。
+ */
+function runArm32Vfp() {
+  const runtime = createRuntime();
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(ARM32_VFP_PROBE));
+  const data = 0x20020000;
+  const writeFloats = (address, values) => values.forEach((v, i) => runtime.memory.writeF32(address + i * 4, v));
+  const readFloats = (address, count) => Array.from({ length: count }, (_, i) => +runtime.memory.readF32(address + i * 4).toFixed(5));
+
+  const a = data;
+  const b = data + 0x20;
+  const out = data + 0x40;
+  writeFloats(a, [1, 2, 3]);
+  writeFloats(b, [4, 5, 6]);
+  runtime.callNative(MACHINE.ARM, (CODE_ADDR + ARM32_VFP_OFFSETS[0]) | 1, [
+    { size: 1, value: a },
+    { size: 1, value: b },
+    { size: 1, value: out },
+  ], 'V');
+  assert.deepEqual(readFloats(out, 3), [3, -6, 3], 'vmls 叉积结果不符');
+
+  const p = data + 0x60;
+  writeFloats(p, [7, 2, 3]);
+  const readFloatReturn = (result) => new Float32Array(Uint32Array.of(result.cpu.readReturnF32Bits() >>> 0).buffer)[0];
+  const mls = runtime.callNative(MACHINE.ARM, (CODE_ADDR + ARM32_VFP_OFFSETS[1]) | 1, [{ size: 1, value: p }], 'F');
+  assert.equal(readFloatReturn(mls), 1, 'VNMLS 应为 Vd - Vn*Vm');
+  const mla = runtime.callNative(MACHINE.ARM, (CODE_ADDR + ARM32_VFP_OFFSETS[2]) | 1, [{ size: 1, value: p }], 'F');
+  assert.equal(readFloatReturn(mla), -13, 'VNMLA 应为 -(Vd + Vn*Vm)');
+}
+
 runX86_64();
 runX86();
 runArm32Return();
+runArm32Vfp();
 runArm64();
 
 console.log('native-arch: ok');

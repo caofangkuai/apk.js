@@ -3,7 +3,7 @@ import { DexInterpreter } from '../runtime/interpreter.js';
 import { Resources } from './resources.js';
 import { SurfaceScreen } from './window.js';
 import { registerFrameworkNativeClasses, loadThemeFromStyleId } from './registry.js';
-import { JAVA_CORE_CLASSES, seedHardwareFs } from './java-core.js';
+import { JAVA_CORE_CLASSES, seedHardwareFs, NATIVE_VFS } from './java-core.js';
 import { installSensorSources } from './sensors.js';
 import { contextFacade, viewObject } from './bridge.js';
 import { Looper, Handler } from './os.js';
@@ -186,6 +186,9 @@ export class EmulatorEngine {
       glCanvasFactory: this.options.glCanvasFactory || null,
     });
     this.vm = vm;
+    // 原生 .so 与 Java 侧共用同一套虚拟文件：应用把 assets/res/raw 写进内部目录后，
+    // 原生库（如评测页的模型/贴图加载）才能用绝对路径打开。
+    vm.virtualFileSystem = NATIVE_VFS;
     vm.nightMode = this.options.nightMode ?? null;
     vm.apk = apk;
     apk.invalidate = () => this.screen?.invalidate?.();

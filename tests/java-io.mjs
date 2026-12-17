@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { JavaVM } from '../src/runtime/vm.js';
 import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
-import { JAVA_CORE_CLASSES, VIRTUAL_FS } from '../src/framework/java-core.js';
+import { JAVA_CORE_CLASSES, VIRTUAL_FS, NATIVE_VFS } from '../src/framework/java-core.js';
 
 const vm = new JavaVM({});
 registerFrameworkNativeClasses(vm);
@@ -101,5 +101,34 @@ call(matcher, 'appendReplacement(Ljava/lang/StringBuffer;Ljava/lang/String;)Ljav
 call(matcher, 'appendTail(Ljava/lang/StringBuffer;)Ljava/lang/StringBuffer;', [buffer]);
 assert.equal(call(buffer, 'toString()Ljava/lang/String;'), 'cd:ab ef-gh', 'appendReplacement 应展开分组并保留尾部');
 assert.equal(stat('Ljava/util/regex/Matcher;', 'quoteReplacement(Ljava/lang/String;)Ljava/lang/String;', ['$1\\a']), '\\$1\\\\a');
+
+/* 5. 用 File 对象构造的流必须落到同一个虚拟文件（路径在 File 的 $peer.path 上） */
+const targetFile = vm.instantiate('Ljava/io/File;', ['/tmp/dir/stream.txt']);
+const outStream = vm.instantiate('Ljava/io/FileOutputStream;', [targetFile]);
+const payload = vm.newArray('[B', 4, [0x64, 0x61, 0x74, 0x61]);
+call(outStream, 'write([BII)V', [payload, 0, 4]);
+call(outStream, 'close()V');
+assert.equal(new TextDecoder().decode(VIRTUAL_FS.read('/tmp/dir/stream.txt')), 'data', 'FileOutputStream(File) 应写入 File 指向的路径');
+const inStream = vm.instantiate('Ljava/io/FileInputStream;', [targetFile]);
+const inBuffer = vm.newArray('[B', 4, [0, 0, 0, 0]);
+assert.equal(Number(call(inStream, 'read([B)I', [inBuffer])), 4);
+assert.equal(String.fromCharCode(...inBuffer.$data), 'data', 'FileInputStream(File) 应读到同一份内容');
+call(inStream, 'close()V');
+const rafFile = vm.instantiate('Ljava/io/RandomAccessFile;', [targetFile, 'rw']);
+call(rafFile, 'seek(J)V', [0n]);
+assert.equal(call(rafFile, 'readInt()I'), 0x64617461);
+call(rafFile, 'close()V');
+const fileWriter = vm.instantiate('Ljava/io/PrintWriter;', [targetFile]);
+call(fileWriter, 'print(Ljava/lang/String;)V', ['ok']);
+call(fileWriter, 'close()V');
+assert.equal(new TextDecoder().decode(VIRTUAL_FS.read('/tmp/dir/stream.txt')), 'ok', 'PrintWriter(File) 应写入 File 指向的路径');
+
+/* 6. 原生 .so 与 Java 共用同一套虚拟文件（NATIVE_VFS 适配器） */
+assert.equal(NATIVE_VFS.has('/tmp/dir/stream.txt'), true);
+assert.equal(new TextDecoder().decode(NATIVE_VFS.get('/tmp/dir/stream.txt')), 'ok');
+NATIVE_VFS.set('/tmp/dir/native.bin', Uint8Array.from([1, 2, 3]));
+assert.deepEqual(Array.from(VIRTUAL_FS.read('/tmp/dir/native.bin')), [1, 2, 3]);
+assert.equal(NATIVE_VFS.delete('/tmp/dir/native.bin'), true);
+assert.equal(VIRTUAL_FS.exists('/tmp/dir/native.bin'), false);
 
 console.log('java-io OK');

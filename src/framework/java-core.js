@@ -5712,7 +5712,7 @@ JAVA_CORE_CLASSES['Ljava/io/FileWriter;'] = nativeDef('Ljava/io/FileWriter;', {
       self.append = !!append;
     },
     '<init>(Ljava/io/File;)V': (self, [file]) => {
-      self.path = file?.path ?? '';
+      self.path = filePathOf(file);
       self.buffer = '';
       self.append = false;
     },
@@ -5928,7 +5928,7 @@ JAVA_CORE_CLASSES['Ljava/io/FileReader;'] = nativeDef('Ljava/io/FileReader;', {
       self.closed = false;
     },
     '<init>(Ljava/io/File;)V': (self, [file], vm) => {
-      self.path = file?.path ?? '';
+      self.path = filePathOf(file);
       self.text = readFsText(self.path);
       self.cursor = 0;
       self.closed = false;
@@ -8443,6 +8443,35 @@ const VIRTUAL_FS = {
   },
 };
 
+/**
+ * 原生 .so 看到的文件系统视图：与 Java 侧共用 VIRTUAL_FS（真机上本来就是同一套
+ * 文件系统）。Map 风格接口供 NativeRuntime 的 fopen/open 使用，路径按 VIRTUAL_FS
+ * 规则规范化，避免相对/重复分隔符带来的差异。
+ */
+export const NATIVE_VFS = {
+  has(path) {
+    const normalized = VIRTUAL_FS.normalize(path);
+    return VIRTUAL_FS.files.has(normalized) || VIRTUAL_FS.dirs.has(normalized);
+  },
+  get(path) {
+    return VIRTUAL_FS.files.get(VIRTUAL_FS.normalize(path));
+  },
+  set(path, bytes) {
+    const normalized = VIRTUAL_FS.normalize(path);
+    const parent = normalized.slice(0, normalized.lastIndexOf('/')) || '/';
+    VIRTUAL_FS.mkdirs(parent);
+    // 按引用保存：原生写文件时会原地扩容/改写字节（Uint8Array 自带 _logicalLength），
+    // 复制一份会让后续 fread 看到容量而不是实际长度。
+    VIRTUAL_FS.files.set(normalized, bytes);
+    if (typeof VIRTUAL_FS.onWrite === 'function') {
+      try { VIRTUAL_FS.onWrite(normalized, bytes); } catch { /* 回调异常不影响写入 */ }
+    }
+  },
+  delete(path) {
+    return VIRTUAL_FS.files.delete(VIRTUAL_FS.normalize(path));
+  },
+};
+
 const STORAGE_CAPACITY_FALLBACK = {
   internalTotalBytes: 64 * 1024 * 1024 * 1024,
   internalFreeBytes: 32 * 1024 * 1024 * 1024,
@@ -9691,7 +9720,7 @@ JAVA_CORE_CLASSES['Ljava/io/FileInputStream;'] = nativeDef('Ljava/io/FileInputSt
   super: 'Ljava/io/InputStream;',
   ctor: peerClass(function () { this.data = new Uint8Array(0); this.cursor = 0; }, { data: null, cursor: 0 }),
   methods: {
-    '<init>(Ljava/io/File;)V': (self, [file]) => { resetStream(self, file?.path); },
+    '<init>(Ljava/io/File;)V': (self, [file]) => { resetStream(self, filePathOf(file)); },
     '<init>(Ljava/lang/String;)V': (self, [path]) => { resetStream(self, jsString(path)); },
     'read()I': (self) => (self.cursor < self.data.length ? self.data[self.cursor++] : -1),
     'read([B)I': (self, [buffer]) => readIntoBuffer(self, buffer),
@@ -9707,8 +9736,8 @@ JAVA_CORE_CLASSES['Ljava/io/FileOutputStream;'] = nativeDef('Ljava/io/FileOutput
   super: 'Ljava/io/OutputStream;',
   ctor: peerClass(function () { this.path = ''; this.chunks = []; }, { path: '', chunks: [] }),
   methods: {
-    '<init>(Ljava/io/File;)V': (self, [file]) => { self.path = file?.path ?? ''; self.chunks = []; },
-    '<init>(Ljava/io/File;Z)V': (self, [file, append]) => { self.path = file?.path ?? ''; self.chunks = append && VIRTUAL_FS.read(self.path) ? [VIRTUAL_FS.read(self.path)] : []; },
+    '<init>(Ljava/io/File;)V': (self, [file]) => { self.path = filePathOf(file); self.chunks = []; },
+    '<init>(Ljava/io/File;Z)V': (self, [file, append]) => { self.path = filePathOf(file); self.chunks = append && VIRTUAL_FS.read(self.path) ? [VIRTUAL_FS.read(self.path)] : []; },
     '<init>(Ljava/lang/String;)V': (self, [path]) => { self.path = jsString(path); self.chunks = []; },
     '<init>(Ljava/lang/String;Z)V': (self, [path, append]) => { self.path = jsString(path); self.chunks = append && VIRTUAL_FS.read(self.path) ? [VIRTUAL_FS.read(self.path)] : []; },
     'write(I)V': (self, [byte]) => { self.chunks.push(Uint8Array.of(byte & 0xff)); },
@@ -9729,7 +9758,7 @@ JAVA_CORE_CLASSES['Ljava/io/RandomAccessFile;'] = nativeDef('Ljava/io/RandomAcce
   interfaces: ['Ljava/io/Closeable;'],
   ctor: peerClass(function () { this.path = ''; this.data = new Uint8Array(0); this.cursor = 0; }, { path: '', data: null, cursor: 0 }),
   methods: {
-    '<init>(Ljava/io/File;Ljava/lang/String;)V': (self, [file]) => { openRandom(self, file?.path); },
+    '<init>(Ljava/io/File;Ljava/lang/String;)V': (self, [file]) => { openRandom(self, filePathOf(file)); },
     '<init>(Ljava/lang/String;Ljava/lang/String;)V': (self, [path]) => { openRandom(self, jsString(path)); },
     'length()J': (self) => self.data.length,
     'seek(J)V': (self, [position]) => { self.cursor = Math.max(0, Number(position) || 0); },
@@ -16643,25 +16672,30 @@ fileDefinition.staticMethods.set('createTempFile(Ljava/lang/String;Ljava/lang/St
 
 const printWriterDefinition = JAVA_CORE_CLASSES['Ljava/io/PrintWriter;'];
 for (const [key, fn] of Object.entries({
+  // PrintWriter(路径/File) 与 FileOutputStream 一样会截断目标文件。
   '<init>(Ljava/lang/String;)V': (self, [path]) => {
     self.writer = null;
     self.path = jsString(path);
     self.autoFlush = false;
+    VIRTUAL_FS.write(self.path, new Uint8Array(0));
   },
   '<init>(Ljava/lang/String;Ljava/lang/String;)V': (self, [path]) => {
     self.writer = null;
     self.path = jsString(path);
     self.autoFlush = false;
+    VIRTUAL_FS.write(self.path, new Uint8Array(0));
   },
   '<init>(Ljava/io/File;)V': (self, [file]) => {
     self.writer = null;
     self.path = filePathOfValue(file);
     self.autoFlush = false;
+    VIRTUAL_FS.write(self.path, new Uint8Array(0));
   },
   '<init>(Ljava/io/File;Ljava/lang/String;)V': (self, [file]) => {
     self.writer = null;
     self.path = filePathOfValue(file);
     self.autoFlush = false;
+    VIRTUAL_FS.write(self.path, new Uint8Array(0));
   },
   'setError()V': (self) => { self.hasError = true; },
   'clearError()V': (self) => { self.hasError = false; },

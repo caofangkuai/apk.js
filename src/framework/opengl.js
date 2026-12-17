@@ -530,7 +530,13 @@ function createGlState(vm, options = {}) {
     try {
       canvas = vm.glCanvasFactory({ width, height }) || null;
       // 原生 .so 的顶点数组/纹理数据在 NativeRuntime 的内存里，软件光栅器要共享同一块内存。
-      if (canvas) softwareGles = new SoftwareGles({ width, height, memory: vm.nativeRuntime?.memory || null });
+      // 如果原生库先于本视图初始化过 GL，直接复用它的上下文：否则 attach 换上下文会把
+      // 原生设置好的投影矩阵/纹理整体丢掉。
+      if (canvas) {
+        softwareGles = vm.nativeRuntime?.gles || new SoftwareGles({ width, height, memory: vm.nativeRuntime?.memory || null });
+        if (!softwareGles.memory && vm.nativeRuntime) softwareGles.memory = vm.nativeRuntime.memory;
+        if (softwareGles.width !== width || softwareGles.height !== height) softwareGles.resize(width, height);
+      }
     } catch (_error) {
       void _error;
       canvas = null;
@@ -3067,7 +3073,6 @@ class GLSurfaceViewPeer {
     this.needFrame = false;
     this.frameScheduled = false;
     this.drawing = false;
-    this.zeroSizeNotified = false;
     this.lastWidth = 0;
     this.lastHeight = 0;
     this.surfaceHolder = null;
@@ -3228,8 +3233,12 @@ class GLSurfaceViewPeer {
   }
 
   ensureSurface() {
-    const state = this.ensureState(this.$view.getWidth(), this.$view.getHeight());
-    if (!this.created) {
+    const width = Math.max(0, this.$view.getWidth() | 0);
+    const height = Math.max(0, this.$view.getHeight() | 0);
+    const state = this.ensureState(width, height);
+    // 与 AOSP 一致：EGL surface 在视图拿到真实尺寸后才算创建完成，
+    // 尺寸为 0 时 onSurfaceCreated/onSurfaceChanged 都不触发。
+    if (!this.created && width > 0 && height > 0) {
       this.created = true;
       this.invokeRenderer('onSurfaceCreated', [this.currentGl(), eglConfigObject(this.vm, 0)]);
     }
@@ -3238,14 +3247,7 @@ class GLSurfaceViewPeer {
 
   syncSize(width, height) {
     this.ensureSurface();
-    if (width <= 0 || height <= 0) {
-      if (!this.zeroSizeNotified) {
-        this.zeroSizeNotified = true;
-        this.invokeRenderer('onSurfaceChanged', [this.currentGl(), Math.max(0, width | 0), Math.max(0, height | 0)]);
-      }
-      return;
-    }
-    this.zeroSizeNotified = false;
+    if (width <= 0 || height <= 0) return;
     const canvas = this.glState?.canvas;
     if (canvas) {
       if (canvas.width !== width) canvas.width = width;
@@ -3267,7 +3269,7 @@ class GLSurfaceViewPeer {
   }
 
   drawFrame() {
-    if (this.paused || this.destroyed || this.drawing || !this.renderer) return;
+    if (this.paused || this.destroyed || this.drawing || !this.renderer || !this.created) return;
     this.drawing = true;
     try {
       this.ensureState(this.lastWidth, this.lastHeight);
