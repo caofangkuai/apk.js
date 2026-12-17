@@ -358,14 +358,14 @@ function setup2D(rig) {
   assert.ok(dark[0] < 80, `背向光源应只剩环境光，实际 ${dark}`);
 }
 
-/* 7b. 雾浓度按视点到顶点的距离算：同一 z_eye 上离镜头越远越浓 */
+/* 7b. 雾浓度按固定管线的视空间深度 |z_eye| 算（不是到视点的欧氏距离） */
 {
   const rig = createRig();
   const { gl, rt } = rig;
   gl('glViewport', 0, 0, 64, 64);
   gl('glMatrixMode', GL_PROJECTION);
   gl('glLoadIdentity');
-  gl('glOrthof', f(-2), f(2), f(-2), f(2), f(-1), f(1));
+  gl('glOrthof', f(-2), f(2), f(-2), f(2), f(-3), f(3));
   gl('glMatrixMode', GL_MODELVIEW);
   gl('glLoadIdentity');
   gl('glEnable', GL_FOG);
@@ -374,11 +374,11 @@ function setup2D(rig) {
   gl('glFogfv', GL_FOG_COLOR, allocFloats(rt, [1, 0, 0, 1]));
   gl('glColor4f', f(1), f(1), f(1), f(1));
   gl('glEnableClientState', GL_VERTEX_ARRAY);
-  // 两个三角形都在 z_eye = 0 的平面上：只有到视点的距离不同（近 ~0.1，远 ~1.5）。
-  // 如果雾按 |z_eye| 算，两者雾浓度相同（都为 0），远三角形不会变暗。
+  // 两块小三角形：左边那块 z = -2.5（深度 2.5），右边那块 z = 0 但 x 到 1.5。
+  // 按 |z_eye| 算，右边不该起雾；若误用欧氏距离，右边(≈1.6)会比左边浓。
   const vertices = allocFloats(rt, [
-    0.1, 0.1, 0, 0.9, 0.1, 0, 0.1, 0.9, 0,
-    1.4, -0.7, 0, 2.0, -0.7, 0, 1.4, -0.1, 0,
+    -0.2, -0.2, -2.5, 0.2, -0.2, -2.5, -0.2, 0.2, -2.5,
+    1.45, -0.2, 0, 1.85, -0.2, 0, 1.45, 0.2, 0,
   ]);
   gl('glVertexPointer', 3, GL_FLOAT, 0, vertices);
   const clear = () => {
@@ -387,35 +387,35 @@ function setup2D(rig) {
   };
   clear();
   gl('glDrawArrays', GL_TRIANGLES, 0, 6);
-  const near = rig.pixel(36, 36);
-  const far = rig.pixel(57, 24);
-  // 雾色是红色：红通道保持 255，绿/蓝通道就是雾浓度留下的亮度
-  assert.equal(near[0], 255);
-  assert.equal(far[0], 255);
-  assert.ok(near[1] > 140 && near[1] < 200, `近处雾应较淡，实际 ${near}`);
-  assert.ok(far[1] < 80, `远处雾应更浓，实际 ${far}`);
-  assert.ok(near[1] - far[1] > 60, `雾浓度必须随视点距离变化：近 ${near} / 远 ${far}`);
+  const deep = rig.pixel(30, 30);
+  const side = rig.pixel(57, 30);
+  // 雾色是红色：红通道保持 255，绿通道就是留下的亮度
+  assert.equal(deep[0], 255);
+  assert.equal(side[0], 255);
+  assert.ok(deep[1] < 60, `深度 2.5 处应几乎全是雾（exp(-2.5)≈0.08），实际 ${deep}`);
+  assert.ok(side[1] > 240, `同一 z_eye 上横向偏移不应改变雾浓度，实际 ${side}`);
 
-  // GL_EXP2 用距离平方，远点比 GL_EXP 更浓
+  // GL_EXP2 用深度的平方，深度 > 1 时比 GL_EXP 更浓
   gl('glFogf', GL_FOG_MODE, f(GL_FOG_EXP2));
   clear();
   gl('glDrawArrays', GL_TRIANGLES, 0, 6);
-  const farExp2 = rig.pixel(57, 24);
-  assert.ok(farExp2[1] < far[1] - 15, `EXP2 应比 EXP 更浓：EXP ${far} / EXP2 ${farExp2}`);
+  assert.ok(rig.pixel(30, 30)[1] < deep[1] - 10, `EXP2 应比 EXP 更浓：EXP ${deep}`);
 
-  // GL_LINEAR 用 start/end 与同一份视点距离
+  // GL_LINEAR 用 start/end 与同一份深度：(3 - 2.5) / (3 - 2) = 0.5
   gl('glFogf', GL_FOG_MODE, f(GL_LINEAR));
-  gl('glFogf', GL_FOG_START, f(0.5));
-  gl('glFogf', GL_FOG_END, f(2));
+  gl('glFogf', GL_FOG_START, f(2));
+  gl('glFogf', GL_FOG_END, f(3));
   clear();
   gl('glDrawArrays', GL_TRIANGLES, 0, 6);
-  assert.ok(rig.pixel(36, 36)[1] > 200, 'start 以内不应起雾');
+  const linear = rig.pixel(30, 30);
+  assert.ok(linear[1] > 90 && linear[1] < 170, `LINEAR 在 start/end 中点应剩一半亮度，实际 ${linear}`);
+  assert.ok(rig.pixel(57, 30)[1] > 240, 'start 以内不应起雾');
 
   // 关掉雾后不应再混入雾色
   gl('glDisable', GL_FOG);
   clear();
   gl('glDrawArrays', GL_TRIANGLES, 0, 6);
-  assert.deepEqual(rig.pixel(57, 24), [255, 255, 255, 255]);
+  assert.deepEqual(rig.pixel(30, 30), [255, 255, 255, 255]);
 }
 
 /* 8. glReadPixels 与 present 到 node-canvas（含上下翻转） */

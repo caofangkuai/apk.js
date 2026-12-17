@@ -1526,47 +1526,68 @@ export class ArmCpu {
 
     // 数据运算（寄存器）：1111 1010 ... / 1111 1011 ...
     if ((hw1 & 0xff00) === 0xfa00) {
-      const low = hw1 & 0xff;
-      const rnField = low & 0xf;
-      const rm = hw2 & 0xf;
       const rd = (hw2 >> 8) & 0xf;
-      if (rnField !== 15) {
-        // 寄存器移位：LSL/LSR/ASR/ROR (bit4 为 S 标志位，bits7:5 为移位类型)
+      const rnField = hw1 & 0xf;
+      const rmField = hw2 & 0xf;
+      const hw2Kind = hw2 & 0xc0;
+      // 这一组用 hw2 的位 [7:6] 再分：00 = 寄存器移位/并行加减，10 = 扩展，
+      // 且 hw1 的位 7 为 1 时是 REV/RBIT/CLZ 这些一元指令。寄存器移位的编码是
+      // 1111 1010 0 op S Rn | 1111 Rd | 0000 Rm：hw1 低半字节是被移位的值，
+      // hw2 低半字节是移位量（拿 `lsl.w r0, r0, r1` → 0xfa00 0xf001 验证过）。
+      if ((hw1 & 0xff80) === 0xfa00 && hw2Kind === 0) {
         const shiftType = (hw1 >> 5) & 3;
         const setFlagsFlag = ((hw1 >> 4) & 1) !== 0;
-        const amount = this.readReg(rm) & 0xff;
+        const amount = this.readReg(rmField) & 0xff;
         const result = this.shiftValue(this.readReg(rnField), shiftType, amount, this.c);
         this.writeReg(rd, result >>> 0);
         if (setFlagsFlag) this.setFlags(result >>> 0, this._cflag, this.v);
         return;
       }
       const rot = ((hw2 >> 4) & 3) * 8;
-      const op = (low >> 4) & 0xf;
+      const op = (hw1 >> 4) & 0xf;
+      const subOp = (hw2 >> 4) & 0xf;
       if (op === 0 || op === 1 || op === 4 || op === 5) {
-        let value = this.readReg(rm);
+        // 扩展：Rn（hw1 低半字节）为 15 时是 SXTB/UXTH 这类纯扩展，
+        // 否则是 SXTAB/UXTAH 这类「扩展并相加」——结果要再加上 Rn。
+        let value = this.readReg(rmField);
         if (rot) value = ((value >>> rot) | (value << (32 - rot))) >>> 0;
         let result;
         if (op === 0) result = (value << 16) >> 16;
         else if (op === 1) result = value & 0xffff;
         else if (op === 4) result = (value << 24) >> 24;
         else result = value & 0xff;
+        if (rnField !== 15) result = (result + this.readReg(rnField)) >>> 0;
         this.writeReg(rd, result >>> 0);
         return;
       }
       if (op === 9) {
-        // RBIT
-        let v = this.readReg(rm) >>> 0;
-        let result = 0;
-        for (let i = 0; i < 32; i += 1) {
-          result = (result << 1) | (v & 1);
-          v >>>= 1;
+        // REV / REV16 / RBIT / REVSH：都编码在 0xfa9x，具体是哪一条看 hw2 的位 [7:4]
+        const value = this.readReg(rmField) >>> 0;
+        let result;
+        if (subOp === 0x8) {
+          result = (((value & 0xff) << 24) | ((value & 0xff00) << 8)
+            | ((value >>> 8) & 0xff00) | (value >>> 24)) >>> 0;
+        } else if (subOp === 0x9) {
+          result = ((((value & 0xff00ff00) >>> 8) | ((value & 0x00ff00ff) << 8))) >>> 0;
+        } else if (subOp === 0xa) {
+          let v = value;
+          result = 0;
+          for (let i = 0; i < 32; i += 1) {
+            result = (result << 1) | (v & 1);
+            v >>>= 1;
+          }
+        } else if (subOp === 0xb) {
+          const swapped = (((value & 0xff) << 8) | ((value >>> 8) & 0xff)) >>> 0;
+          result = (swapped << 16) >> 16;
+        } else {
+          this.throwFault(`未实现 Thumb-32 字节反转 subOp=${subOp} word=0x${word.toString(16)}`, pc);
         }
         this.writeReg(rd, result >>> 0);
         return;
       }
-      if (op === 0xb) {
+      if (op === 0xb && subOp === 0x8) {
         // CLZ
-        const v = this.readReg(rm) >>> 0;
+        let v = this.readReg(rmField) >>> 0;
         let count = 0;
         if (v === 0) count = 32;
         else {
@@ -1594,6 +1615,20 @@ export class ArmCpu {
         if (ra === 15) result = product;
         else if (sub) result = (this.readReg(ra) - product) >>> 0;
         else result = (this.readReg(ra) + product) >>> 0;
+        this.writeReg(rd, result >>> 0);
+        return;
+      }
+      if (op === 1) {
+        // SMULBB/SMULBT/SMULTB/SMULTT 与 SMLAxy：16 位×16 位有符号乘，
+        // Ra=1111 表示只取乘积，否则累加 Ra（32 位回绕）。
+        const halfN = ((hw2 >> 5) & 1) !== 0; // 选 Rn 的高半字
+        const halfM = ((hw2 >> 6) & 1) !== 0; // 选 Rm 的高半字
+        const rnValue = this.readReg(rn) | 0;
+        const rmValue = this.readReg(rm) | 0;
+        const a = halfN ? (rnValue >> 16) : ((rnValue << 16) >> 16);
+        const b = halfM ? (rmValue >> 16) : ((rmValue << 16) >> 16);
+        const product = Math.imul(a, b) >>> 0;
+        const result = ra === 15 ? product : (this.readReg(ra) + product) >>> 0;
         this.writeReg(rd, result >>> 0);
         return;
       }
@@ -1698,12 +1733,72 @@ export class ArmCpu {
       return;
     }
 
+    // SDIV / UDIV（ARM 模式）：cond 0111 0001 / 0111 0011 Rd 1111 Rm 0001 Rn
+    if ((word & 0x0ff0f0f0) === 0x0710f010 || (word & 0x0ff0f0f0) === 0x0730f010) {
+      const signed = ((word >>> 21) & 1) === 0;
+      const rd = (word >>> 16) & 0xf;
+      const rm = (word >>> 8) & 0xf;
+      const rn = word & 0xf;
+      const divisor = this.readReg(rm);
+      const dividend = this.readReg(rn);
+      if (signed) {
+        const d = divisor | 0;
+        this.writeReg(rd, d === 0 ? 0 : (Math.trunc((dividend | 0) / d) >>> 0));
+      } else {
+        const d = divisor >>> 0;
+        this.writeReg(rd, d === 0 ? 0 : (Math.floor((dividend >>> 0) / d) >>> 0));
+      }
+      return;
+    }
+
     // 分支 B / BL
     if ((word & 0x0e000000) === 0x0a000000) {
       const link = ((word >> 24) & 1) !== 0;
       const offset = signExtend((word & 0xffffff) << 2, 26);
       if (link) this.r[14] = nextPc >>> 0;
       this.branchDirect((pc + 8 + offset) >>> 0);
+      return;
+    }
+
+    // 半字乘法：cond 0001 0aa0 Rn Rd 1 N M 0 Rm
+    // aa=00 SMLAxy、01 SMLAWy/SMULWy、10 SMLALxy、11 SMULxy；N/M 选 Rn/Rm 的高半字。
+    if ((word & 0x0fb00000) === 0x01000000 && (word & 0x00000090) === 0x00000080) {
+      const kind = (word >>> 21) & 3;
+      const rn = word & 0xf;
+      const rm = (word >>> 8) & 0xf;
+      const rd = (word >>> 16) & 0xf;
+      const ra = (word >>> 12) & 0xf;
+      const nHigh = ((word >>> 5) & 1) !== 0;
+      const mHigh = ((word >>> 6) & 1) !== 0;
+      const rnValue = this.readReg(rn) | 0;
+      const rmValue = this.readReg(rm) | 0;
+      const halfN = nHigh ? (rnValue >> 16) : ((rnValue << 16) >> 16);
+      const halfM = mHigh ? (rmValue >> 16) : ((rmValue << 16) >> 16);
+      if (kind === 0) {
+        // SMLAxy
+        this.writeReg(rd, (Math.imul(halfN, halfM) + this.readReg(ra)) >>> 0);
+        return;
+      }
+      if (kind === 1) {
+        // SMLAWy（bit5=0，加 Ra）/ SMULWy（bit5=1，只取高 32 位）
+        const product = (BigInt(halfN) * BigInt(rmValue)) >> 16n;
+        const value = ((word >>> 5) & 1) === 0
+          ? BigInt.asUintN(32, product + BigInt(this.readReg(ra) | 0))
+          : BigInt.asUintN(32, product);
+        this.writeReg(rd, Number(value));
+        return;
+      }
+      if (kind === 2) {
+        // SMLALxy：RdHi(19:16) : RdLo(15:12) += Rn.half * Rm.half
+        const lo = this.readReg(ra) >>> 0;
+        const hi = this.readReg(rd) >>> 0;
+        const sum = BigInt.asUintN(64, ((BigInt(hi) << 32n) | BigInt(lo)) + BigInt(Math.imul(halfN, halfM)));
+        this.writeReg(rd, Number((sum >> 32n) & 0xffffffffn));
+        this.writeReg(ra, Number(sum & 0xffffffffn));
+        return;
+      }
+      // SMULxy
+      this.writeReg(rd, Math.imul(halfN, halfM) >>> 0);
       return;
     }
 
@@ -2045,17 +2140,29 @@ export class ArmCpu {
       return true;
     }
     const extOp = (word >>> 20) & 0xf;
-    if ((word & 0x0fb00ff0) === 0x06a00f70 || (word & 0x0fbf0ff0) === 0x06af0070) {
-      // UXTB=0xE6EF007x, UXTH=0xE6FF007x, SXTB=0xE6AF007x, SXTH=0xE6BF007x
+    // SXTB/SXTH/UXTB/UXTH（含 16 位双通道 SXTB16/UXTB16）以及它们的
+    // “扩展并相加”形式 SXTAB/UXTAH…：Rn=15 表示纯扩展，否则再加 Rn。
+    if ((word & 0x0f0003f0) === 0x06000070
+      && (extOp === 0x8 || extOp === 0xa || extOp === 0xb || extOp === 0xc || extOp === 0xe || extOp === 0xf)) {
       const rd = (word >>> 12) & 0xf;
+      const rn = (word >>> 16) & 0xf;
       const rm = word & 0xf;
-      const v = this.readReg(rm) >>> 0;
-      const kind = (word >>> 20) & 0xf;
-      if (kind === 0xe) this.writeReg(rd, v & 0xff);
-      else if (kind === 0xf) this.writeReg(rd, v & 0xffff);
-      else if (kind === 0xa) this.writeReg(rd, ((v << 24) >> 24) >>> 0);
-      else if (kind === 0xb) this.writeReg(rd, ((v << 16) >> 16) >>> 0);
-      else return false;
+      const rot = ((word >>> 10) & 3) * 8;
+      let v = this.readReg(rm);
+      if (rot) v = ((v >>> rot) | (v << (32 - rot))) >>> 0;
+      let result;
+      if (extOp === 0xe) result = v & 0xff;
+      else if (extOp === 0xf) result = v & 0xffff;
+      else if (extOp === 0xa) result = (v << 24) >> 24;
+      else if (extOp === 0xb) result = (v << 16) >> 16;
+      else if (extOp === 0xc) result = ((v & 0xff) | (((v >>> 16) & 0xff) << 16)) >>> 0;
+      else {
+        const low = ((v << 24) >> 24) & 0xffff;
+        const high = ((((v | 0) >> 16) << 24) >> 24) & 0xffff;
+        result = ((high << 16) | low) >>> 0;
+      }
+      if (rn !== 15) result = (result + this.readReg(rn)) >>> 0;
+      this.writeReg(rd, result >>> 0);
       return true;
     }
     if ((word & 0x0fe00070) === 0x07e00050) {

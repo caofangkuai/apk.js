@@ -83,6 +83,17 @@ npm run test:native-arch
 ARM32 fixtures cover the softfp return-width rules (`double`, `long long`, `int`) and ARM-mode
 `movw` / `movt`.
 
+`tests/native-arm32.mjs` compiles the same C fixture twice (Thumb and ARM encodings) and checks
+each function against the values produced by emulating the real machine code: data processing
+(shifts, `clz`, `rev`, `sdiv`/`udiv`, halfword multiplies), memory access (`ldr`/`str` offsets,
+`ldrh`/`strh`, `ldrd`/`strd`, `ldm`/`stm`, `uxtab`/`sxtah`), `it` blocks and conditional
+branches, plus AAPCS argument placement (5th and later integer / 64-bit arguments go on the
+stack, 8-byte aligned) and softfp `r1:r0` returns:
+
+```bash
+npm run test:native-arm32
+```
+
 ## Related tools
 
 - `npm run render -- <apk>` / `node tools/render-apk.mjs <apk>` — render an APK to PNG with the

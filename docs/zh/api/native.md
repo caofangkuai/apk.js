@@ -67,6 +67,12 @@ npm run test:native-arch
 
 ARM32 夹具覆盖 softfp 的返回值宽度规则（`double`、`long long`、`int`）与 ARM 模式 `movw` / `movt`。
 
+`tests/native-arm32.mjs` 把同一份 C 夹具分别按 Thumb 与 ARM 编码编译，逐个子函数对拍真实机器码的执行结果（真值同样来自模拟器）：数据运算（移位、`clz`、`rev`、`sdiv`/`udiv`、半字乘法 `smlabb`/`smla?`）、访存（`ldr/str` 偏移、`ldrh/strh`、`ldrd/strd`、`ldm/stm`、`uxtab`/`sxtah`）、`it` 块与条件跳转，以及 AAPCS 的参数落位（第 5 个及之后的整型/64 位参数进栈并按 8 字节对齐）与 softfp 的 `r1:r0` 返回值。运行：
+
+```bash
+npm run test:native-arm32
+```
+
 ## 相关工具
 
 - `npm run render -- <apk>` / `node tools/render-apk.mjs <apk>` — 用 Node 引擎把 APK 渲染成 PNG。

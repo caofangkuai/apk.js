@@ -1327,10 +1327,10 @@ export class SoftwareGles {
         color = this.shadeColor(normal, [eye[0], eye[1], eye[2]], color);
       }
       let fogFactor = 1;
-      // 雾坐标取视点到顶点的距离：地平面这类大面积几何在固定深度上横跨整个
-      // 屏幕，若只按 |z_eye| 算，同一屏行上左右两侧的雾浓度完全相同，镜头横向
-      // 移动时雾也不变；按到视点的实际距离算，雾才会随离镜头的远近单调增加。
-      if (fog) fogFactor = this.fogFactor(Math.hypot(eye[0], eye[1], eye[2]));
+      // 雾坐标按固定管线的约定取视空间深度 |z_eye|。不要改成到视点的欧氏距离：
+      // 跑分王的草地是一块横跨整个视野的大四边形，顶点都在远处，改成径向距离后
+      // 四个角的雾因子同时归零，整块草地会被雾色抹平（只剩天空色，看不到草）。
+      if (fog) fogFactor = this.fogFactor(Math.abs(eye[2]));
       const clip = transform4(projection, eye[0], eye[1], eye[2], eye[3]);
       vertices[slot] = {
         x: clip[0],

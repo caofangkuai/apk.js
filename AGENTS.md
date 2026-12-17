@@ -43,6 +43,7 @@ apk.js 在浏览器里用纯 JavaScript 运行 Android APK：解析 DEX/AXML/ARS
 npm run build                 # 打包 dist/
 npm run test:all              # 全量回归（含 docs 覆盖面、重复注册、API、native-arch 等）
 npm run test:native-arch      # 多架构解释器夹具回归
+npm run test:native-arm32     # ARM32 Thumb/ARM 双编码系统化回归
 npm run check:playground      # playground.html DOM id 与内联脚本语法
 npm run site                  # 构建完整站点（会检查文档死链/资源路径）
 node tools/capture-screenshots.mjs                 # 重抓全部截图并回写两份 README
@@ -77,7 +78,7 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 - **单精度 libm 的位模式（3D 页没有恐龙/天空的根因）**：`src/native/libc.js` 的 `mathUnaryF32` 把 float 参数寄存器的**原始位模式**直接交给了 `Math.sin`（1.0f 变成整数 1065353216），于是 `sinf/cosf/sqrtf/asinf/acosf` 全部返回垃圾值/NaN（`acosf(0.5)` → `0x7fe00000`）。跑分王 3D 页的天空球用 `asinf` 算纹理 v 坐标，整张贴图坐标变成 NaN、天空球采样不出颜色；恐龙动画也用三角函数，位置整个跑飞。现在按 IEEE754 解出参数再计算，回归在 `tests/native-arch.mjs`（ARM32 softfp 直接调 `sqrtf/sinf/cosf/asinf/acosf/expf`）。修复后 3D 页默认渲染就是「草地 + 天空球 + 十只恐龙成群跑向镜头」。
 - **恐龙模型被拉成针状（VFP VNMLS 语义错）**：跑分王的骨骼动画走 `ModelMS3D::setupJoints`/`prepareFrame` → `Matrix::setRotationRadians`（欧拉角拼 3x3 旋转）→ `Matrix::postMultiply` 逐级相乘 → `Vector::transform` 批量变换顶点。`setRotationRadians` 用 `vnmls.f64` 算 `sx*sy*cz - cx*sz` 这类元素；解释器把 `VNMLS` 当成 `Vd - Vn*Vm`（实际是 `Vn*Vm - Vd`），两个非对角元素整体变号，骨骼矩阵列长 0.3~1.5、点积非 0，等于给每根骨头加了各向异性缩放，恐龙就被拉成长针。用 unicorn（cortex-a15，需先写 CPACR + FPEXC）对拍 `setRotationRadians(30,45,60)` 得到正交矩阵后确认并修正。复查方式：脚本 hook `pc=0x1000fa50`（`Vector::transform` 入口）读 r1 的 16 个 float，列长应全为 1.00、点积全为 0；顶点 bbox 应与模型一致（x −7.3..6.9、y −0.2..14.6、z −16.1..6.1）。
 - **近平面裁剪顺序**：`clipTriangle()` 改为**先按近平面 `z + w` 裁**，再裁 `w > 0`、左右上下和远平面。按 `w - 1e-6` 先裁会造出 `w = 1e-6` 的交点：屏幕坐标 ±1e9 像素、裁剪深度 ±1e6，虽然重心权重极小，仍会把可见片元的深度整体拉偏。`tests/gles-software.mjs` 新增「跨近平面的三角形深度不能被拉近」用例。
-- **软件光栅器热路径**：`fillTriangle()` 里顶点属性在屏幕空间都是 x 的线性函数，现在逐行用边函数解出 `w_i >= 0` 的 x 区间（不在包围盒里空转），再按常量步进累加 `z / 1/w / 颜色 / uv / 雾`，每像素只剩一次除法；贴图采样直接内联（`GL_NEAREST`/`GL_LINEAR` 各一套，参数在循环外取好）。改之前每像素要 3 次除法、并在 `this.sampleTexture()` 上反复 deopt（`--trace-deopt` 能看到 `Insufficient type feedback for generic named access`），全屏贴图+雾填充 165ms → 80ms。雾坐标也改成视点距离 `hypot(x,y,z)` 而不是 `|z_eye|`：地平面横跨整屏，按 `|z_eye|` 同一屏行的雾浓度恒定、镜头横移时雾不跟随。回归是 `tests/gles-software.mjs` 的「雾浓度按视点距离」用例（同一 `z_eye`、不同 x/y 的两个三角形雾浓度必须不同，EXP2 比 EXP 更浓，LINEAR 在 start 内不起雾）。注意 GL 现在只占 3D 页一帧的不到一成，再优化光栅器收益很小。
+- **软件光栅器热路径**：`fillTriangle()` 里顶点属性在屏幕空间都是 x 的线性函数，现在逐行用边函数解出 `w_i >= 0` 的 x 区间（不在包围盒里空转），再按常量步进累加 `z / 1/w / 颜色 / uv / 雾`，每像素只剩一次除法；贴图采样直接内联（`GL_NEAREST`/`GL_LINEAR` 各一套，参数在循环外取好）。改之前每像素要 3 次除法、并在 `this.sampleTexture()` 上反复 deopt（`--trace-deopt` 能看到 `Insufficient type feedback for generic named access`），全屏贴图+雾填充 165ms → 80ms。雾坐标保持固定管线的 `|z_eye|`：曾试图改成到视点的欧氏距离，结果跑分王的草地（横跨全屏的大四边形，四个顶点都在远处）雾因子整体归零，草地被雾色抹平、只剩天空色——**不要改回径向距离**，`tests/gles-software.mjs` 的「雾浓度按视空间深度」用例锁住了这个语义（同 `|z_eye|` 上横向偏移不改变浓度，EXP2 比 EXP 浓、LINEAR 按 start/end 线性）。注意 GL 现在只占 3D 页一帧的不到一成，再优化光栅器收益很小。
 - **Node GL 上屏**：`createGlState` 优先用 `vm.glContextFactory` 拿真实 WebGL 上下文（浏览器天然有；Node 侧 `tools/headless-gl.mjs` 封装可选的 `gl` 包），拿不到才用 `vm.glCanvasFactory`（node-canvas）建画布并挂软件光栅器 `softwareGles`。GLSurfaceView 每帧把原生 GL 绑到这个上下文，`present()` 时把帧合成到视图画布：软件光栅器走 `presentTo`，headless-gl 走 `readPixels` 回读（只对工具打上 `__apkjsBlit` 标记的上下文生效，浏览器不会逐帧回读）。软件上下文与 `NativeRuntime` 共享同一块内存（原生库晚于 GL 上下文创建时在 `drawFrame` 补齐），否则原生顶点数组全部读成 0、只出背景色；除了内存，**上下文对象本身也只有一个**：原生 `ensureGles()` 复用 `vm._glState.softwareGles`，`createGlState` 复用 `vm.nativeRuntime.gles`，两边谁先初始化都不会在 `attachGles` 时丢掉原生的投影矩阵/纹理状态。原生 GL 目前仍只在软件光栅器上光栅化，`present()` 会把原生帧额外合成到同一张 GL 画布，因此 Java 侧走真实 WebGL 时 3D 场景也不会丢失。
 - **原生与 Java 共用文件系统**：`NativeRuntime` 的 `fopen/open/stat` 现在走 `NATIVE_VFS`（`src/framework/java-core.js`），它就是 Java 侧 `VIRTUAL_FS` 的 Map 适配器；`EmulatorEngine` 把 `vm.virtualFileSystem` 注入运行时。应用用 `getResources().openRawResource()` 把 `res/raw` 落到 `/data/data/<pkg>/raw/` 后，原生库就能用绝对路径打开模型/贴图。顺手修了 `FileOutputStream`/`FileInputStream`/`RandomAccessFile`/`PrintWriter` 以 `File` 对象构造时读 `file.path`（实际在 `$peer.path`）导致路径为空、写盘丢失的问题，`PrintWriter(路径/File)` 也会像真机一样截断文件。
 - **GLSurfaceView 生命周期对齐 AOSP**：视图没有真实尺寸（0×0）时不触发 `onSurfaceCreated`/`onSurfaceChanged`、也不出帧；拿到布局尺寸后才创建 EGL surface 并绘制，避免原生把 0 宽高算进投影（`glFrustumf` 收到 NaN，投影矩阵被永久污染）。
@@ -85,21 +86,21 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 - **布局/主题保真（360 跑分王 UI 修复）**：`FrameLayout` 子项水平重力改按 `gravity & 0x07` 判定，`right|center_vertical(0x15)` 不再被误判成居中（标题与「设置」不再重叠）；背景 drawable 的 padding（9-patch npTc、shape）按 AOSP 语义只在未显式设置的方向并入 View padding，卡片内容不再压到边框；弹出菜单按根布局 `layout_width` 定宽并在越界时左移，菜单项恢复单行。Node 工具通过 `globalThis.__APKJS_IMAGE_LOADER`（node-canvas `loadImage`）解码资源图，标题栏/底栏/图标等不再是灰块。`screenshots/apps/360-benchmark/home.png` 已按修复后重抓。
 - **模拟器门面**：`createSimulator`/`loadFromZip` 仍拒绝含 `lib/` 的 APK；`.so` 运行能力目前只在 Node 引擎/CLI 层可用。
 - **文档**：`docs/api/`（中英）已补全模拟器方法/事件/引擎层 API 与 `native.md` 原生运行器说明；`docs/guide/limitations` 已同步原生库现状。
+- **ARM32 Thumb/ARM 双编码回归（`tests/native-arm32.mjs`）**：同一份 C 夹具用 clang 交叉编译成 Thumb 与 ARM 两份机器码，另有 16 条单指令夹具（`lsl/lsr/asr/ror`、`clz/rev/rev16/revsh/rbit`、`uxtab/sxtah/smulbb/smlabb`、`sdiv/udiv`），逐条对拍 unicorn（cortex-a15，需先写 CPACR=0x00f00000 / FPEXC=0x40000000）的真值。建这套回归时挖出并修掉的真实缺陷：Thumb 的 `REV/REV16/RBIT/REVSH/CLZ` 整组被当成「寄存器移位」执行（`0xfa9x/0xfabx` 与 `0xfa0x~0xfa7x` 只差 bit7，原来只按 `hw1&0xf != 15` 区分，`clz r5,r5` 直接把 r5 移成 0）；Thumb 的 `SXTAB/UXTAB/SXTAH` 只做扩展不加 `Rn`，且 `hw1` 低半字节不是 15 时会被误判成移位；Thumb 的 `SMLABB/SMULxy` 整组没实现（`op=1`）；ARM 模式没有 `SDIV/UDIV`（`sdiv` 掉进数据处理分支后把 pc 写坏，跳到 0 号地址死循环）、没有 `SMLAxy`、没有「扩展并相加」`UXTAB/SXTAH`。两个容易搞反的编码：Thumb 寄存器移位里 `hw1` 低半字节是**被移位的值**、`hw2` 低半字节是**移位量**（`lsl.w r0, r0, r1` → `0xfa00 0xf001`；曾按反的写法改，结果跑分王草地整块消失，`pixels` 从 60.8M 掉到 35.7M）；RBIT 编码在 `0xfa9x` 且 `hw2[7:4]=0xa`，CLZ 是 `0xfabx` + `hw2[7:4]=8`。验证 3D 场景别只看抓图脚本跑完：可直接 `node` 起引擎、等 45 个完整帧后把画布存 PNG 对比（草地/恐龙是否还在、`gles.stats.pixels` 是否回到 60.8M 量级）。
 - **覆盖率基线**：585 个类 / 14735 个方法键（`npm run docs:coverage`，第一百零八轮后未变）。
-- **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch。
+- **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32。
 
 ## 下一步（按优先级）
 
-1. **软件光栅器**：雾已改为按视点到顶点的距离（`hypot(x,y,z)`，GL_EXP/GL_EXP2/GL_LINEAR 共用同一份距离），光栅化热路径也做了重写：边函数逐行增量、按行解出 `w_i >= 0` 的 x 区间、顶点属性在屏幕空间对 x 线性因而逐像素累加、贴图采样内联并去掉每像素除法。全屏贴图+雾的填充从 ~165ms 降到 ~80ms（720×1520，单向重绘），但**整页帧率只快了约 8%**（抓图 5:55 → 5:27）：3D 页每帧约 6s 里 GL 只占不到一成，瓶颈已在原生解释器（MS3D 骨骼动画的矩阵/三角函数运算），所以继续提速要走第 4 项，不要再优化 `fillTriangle`。
-2. **ARM32 系统化回归**：`tests/native-arm32.mjs`，用 `qemu-arm-static` 给真实机器码夹具取真值，覆盖更多 Thumb/ARM 指令与 ABI 边界。
-3. **AArch64 SIMD 补全**：SABA/SABD/SADALP、CMEQ/CMGT/CMHI、TBL/TBX、SDOT/UDOT、LD1/ST1 等；真实 APK 用到会抛「未实现的 AArch64 指令」。同时补 x86 的 SSE/AVX（`movups/movaps/xorps/paddd` 等）。
-4. **原生解释器性能**：360 跑分王 CPU 整数单项约 190s，8 项合计 20 分钟以上；优化取指/访存热路径或做轻量热点 JIT/缓存。
-5. **x87 精度**：当前用 JS double 模拟 80 位扩展精度，累加型基准有舍入差异。
-6. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`；Markor 日志里 `android.database.DataSetObservable.notifyChanged()`、`ThreadPoolExecutor.<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V` 仍未绑定。
-7. **模拟器门面接入原生 APK**：如要让浏览器端也能运行含 `lib/` 的 APK，需要放开 `loadFromZip` 的原生库限制，并把 `NativeRuntime` 的加载路径接到浏览器可用的 `.so` 来源；需同时评估包体与性能。
-8. **截图回归门禁**：把 `tools/image-diff.mjs` 接进冒烟，对 360 跑分王等关键页面做像素阈值比较，避免布局/主题回退。
-9. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步。
-10. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。
+1. **软件光栅器**：光栅化热路径已重写（见「当前状态」），雾按固定管线的 `|z_eye|`（不要改成径向距离，会让草地整块雾化）。3D 页每帧约 6s 里 GL 只占不到一成，瓶颈已在原生解释器（MS3D 骨骼动画的矩阵/三角函数运算），所以继续提速要走第 3 项，不要再优化 `fillTriangle`。
+2. **AArch64 SIMD 补全**：SABA/SABD/SADALP、CMEQ/CMGT/CMHI、TBL/TBX、SDOT/UDOT、LD1/ST1 等；真实 APK 用到会抛「未实现的 AArch64 指令」。同时补 x86 的 SSE/AVX（`movups/movaps/xorps/paddd` 等）。
+3. **原生解释器性能**：360 跑分王 CPU 整数单项约 190s，8 项合计 20 分钟以上；优化取指/访存热路径或做轻量热点 JIT/缓存。3D 页每帧约 6s 也卡在这里（GL 只占不到一成）。
+4. **x87 精度**：当前用 JS double 模拟 80 位扩展精度，累加型基准有舍入差异。
+5. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`；Markor 日志里 `android.database.DataSetObservable.notifyChanged()`、`ThreadPoolExecutor.<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V` 仍未绑定。
+6. **模拟器门面接入原生 APK**：如要让浏览器端也能运行含 `lib/` 的 APK，需要放开 `loadFromZip` 的原生库限制，并把 `NativeRuntime` 的加载路径接到浏览器可用的 `.so` 来源；需同时评估包体与性能。
+7. **截图回归门禁**：把 `tools/image-diff.mjs` 接进冒烟，对 360 跑分王等关键页面做像素阈值比较，避免布局/主题回退。
+8. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步。
+9. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。
 
 ## 已知限制与排错
 
