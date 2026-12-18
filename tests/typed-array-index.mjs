@@ -150,3 +150,40 @@ const colorTa = obtainColors({}, [colorAttrSet, [0x7f060001, 0x7f060002]], color
 assert.equal(colorTa.$peer.getColor(0, 0xff000000), 0xff112233, '颜色资源必须解成 ARGB');
 assert.equal(colorTa.$peer.getColor(1, 0), 0xff445566, '字面颜色值原样返回');
 console.log('typed array getColor OK', { resolved: '0xff112233' });
+
+/*
+ * TypedArray.getFloat 的 IEEE754 解码回归。
+ *
+ * AXML 里 dataType=FLOAT 的属性，`data` 存的是位模式（2.0f → 0x40000000）。
+ * 宿主曾把 data 直接当数值塞进 TypedArray，ConstraintLayout 的
+ * `layout_constraintVertical_weight` 于是变成 1.07e9，引导页的 2:5:3
+ * 垂直链权重整体失效（标题被压成 19px 高，只剩字形顶部）。
+ */
+const floatVm = new JavaVM({});
+registerFrameworkNativeClasses(floatVm);
+floatVm.resources = {
+  table: {
+    getEntry: () => null,
+    getStyleAttributes: () => new Map(),
+    resolve: () => null,
+  },
+  resolve: () => null,
+};
+floatVm.themeAttributes = {};
+const floatContextDef = floatVm.registry.resolve('Landroid/content/Context;').nativeDef;
+const obtainFloat = floatContextDef.methods.get('obtainStyledAttributes(Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;');
+const floatAttrSet = {
+  $attrNode: {
+    attrs: [
+      // layout_constraintVertical_weight="2.5" 的真实编码
+      { resId: 0x7f0a0001, name: 'weight', dataType: 0x04, data: 0x40200000, value: 2.5 },
+      { resId: 0x7f0a0002, name: 'intValue', dataType: 0x10, data: 7 },
+    ],
+  },
+};
+const floatTa = obtainFloat({}, [floatAttrSet, [0x7f0a0001, 0x7f0a0002]], floatVm);
+assert.equal(floatTa.$peer.getFloat(0, 0), 2.5, 'FLOAT 属性必须按 IEEE754 解出 2.5，而不是 0x40200000');
+assert.equal(floatTa.$peer.getFloat(1, 0), 7, '整数属性用 getFloat 读也应按数值返回');
+assert.equal(floatTa.$peer.getFloat(2, -1), -1, '缺失属性返回默认值');
+console.log('typed array getFloat OK', { weight: 2.5 });
+

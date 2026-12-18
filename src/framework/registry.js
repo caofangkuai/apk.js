@@ -43898,7 +43898,14 @@ function attributeValueFor(attributeSet, attrId, table = null) {
   if (dataType === 0x05) return attr.value?.dimension !== undefined ? attr.value : (attr.rawValue ?? attr.value);
   if (dataType === 0x10 || dataType === 0x11) return attr.data | 0;
   if (dataType === 0x12) return (attr.data | 0) !== 0;
-  if (dataType === 0x04) return Number(attr.data) || 0;
+  // FLOAT 的 data 是 IEEE754 位模式（2.0f 存成 0x40000000），必须用
+  // attr.value（AXML 解析时已按位解码）或手动还原成浮点数。直接把 data
+  // 当数值交给 TypedArray，会让 ConstraintLayout 的
+  // layout_constraintVertical_weight 变成 1.07e9，链式权重整体失效。
+  if (dataType === 0x04) {
+    if (typeof attr.value === 'number') return attr.value;
+    return floatBitsToNumber(attr.data | 0);
+  }
   return attr.value ?? attr.data;
 }
 
