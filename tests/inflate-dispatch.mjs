@@ -27,6 +27,10 @@ assert.ok(
   /'android\.widget\.RadioGroup': RadioGroup/.test(source),
   'RadioGroup 必须映射为 ViewGroup 子类，否则子控件不会 inflate',
 );
+assert.ok(
+  source.includes('LayoutParams 生成失败'),
+  'LayoutParams 生成失败必须留痕：静默吞掉会让「0dp 变 0 宽」这类问题无从定位',
+);
 
 // 行为断言：按「已声明才派发」的规则选出正确的重载
 const pickOverload = (declared, params) => {

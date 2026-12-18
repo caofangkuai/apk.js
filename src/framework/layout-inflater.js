@@ -463,8 +463,15 @@ export class LayoutInflater {
       child.$layoutParamsAttrSet = attrSet;
       const coerced = coerceLayoutParams(object);
       if (coerced) child.layoutParams = coerced;
-    } catch {
-      // 保留 applyAttributes 生成的通用宽高参数
+    } catch (error) {
+      // 保留 applyAttributes 生成的通用宽高参数，但失败原因必须留痕：
+      // 自定义 ViewGroup 的 LayoutParams 生成失败会让约束字段全丢（0dp 变 0 宽），
+      // 静默吞掉事后完全无从定位（Markor 的 AppIntro 页就是这么查了两轮）。
+      try {
+        vm.log?.('debug', 'inflate', `LayoutParams 生成失败 ${child?.$descriptor ?? '?'}: ${error?.message ?? error}`);
+      } catch {
+        // 日志失败不影响挂载流程。
+      }
     }
   }
 
