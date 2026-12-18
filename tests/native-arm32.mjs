@@ -292,6 +292,54 @@ function runHalfwordProgram(halfwords) {
   assert.equal(r3, 0, `CBNZ（0xbb，大偏移）分支不符：实际 ${r3}，期望 0`);
 }
 
+/* ------------------------------------------------------------------ */
+/* 杂项控制（NOP.W / DSB·DMB·ISB / MRS / MSR）夹具                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * clang（cortex-a15，-mthumb / -marm）编译的同一份 C 的内联汇编：
+ *   fx_nop(a)     nop.w + dmb sy + isb sy 后返回 a+7（屏障/NOP 不得改状态）
+ *   fx_mrs()      先 msr APSR_nzcvq,#0xf0000000，再 mrs APSR → 15
+ *   fx_msr(a)     msr APSR_nzcvq, Rn 后 mrs APSR → a>>>28
+ *   fx_apsr_g(a)  写 APSR_g（mask=4）不得动 N/Z/C/V，所以仍是 15+a
+ *                （Thumb 里编译器会插一条 movs 清 N，故期望 7+a）
+ *
+ * 这两组编码以前都被解错：
+ *   - Thumb-32 的 11110/bit15 空间整块按「条件 B.W T3」处理，NOP.W
+ *     （0xF3AF 8000）被算成一条 +0x2f000 的跳转，MRS（0xF3EF 8000）同理，
+ *     连 Thumb 的 dmb/isb 也走不到（杂项控制代码在 `if (true)` 之后，是死代码）；
+ *   - ARM 的 DMB（0xF57FF05F）落进加载/存储解码，被当成 LDR 读 0 号地址并把
+ *     pc 写飞；NOP（0xE320F000）与 MSR 都被当成 TEQ 执行、改掉标志位。
+ */
+const MISC_THUMB_BLOB = '0730aff30080bff35f8fbff36f8f70474ff0704080f30088eff300804fea1070704780f30088eff300804fea107070474ff0704181f30088002181f30084eff3008100eb11707047';
+const MISC_ARM_BLOB = '070080e200f020e35ff07ff56ff07ff51eff2fe10f02a0e300f028e100000fe1200ea0e11eff2fe100f028e100000fe1200ea0e11eff2fe10f12a0e301f028e10010a0e301f024e100100fe1210e80e01eff2fe1';
+
+for (const variant of [
+  { label: 'thumb', blob: MISC_THUMB_BLOB, thumb: true, syms: { nop: 0x0, mrs: 0x10, msr: 0x22, g: 0x30 } },
+  { label: 'arm', blob: MISC_ARM_BLOB, thumb: false, syms: { nop: 0x0, mrs: 0x14, msr: 0x28, g: 0x38 } },
+]) {
+  const runtime = new NativeRuntime(null, { maxInstructions: 5000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(variant.blob));
+  const entry = (offset) => (variant.thumb ? ((CODE_ADDR + offset) | 1) >>> 0 : (CODE_ADDR + offset) >>> 0);
+  const call = (name, args = []) => runtime
+    .callNative(MACHINE.ARM, entry(variant.syms[name]), args.map((value) => ({ size: 1, value: value >>> 0 })), 'I')
+    .r0 >>> 0;
+  assert.equal(call('nop', [5]), 12, `${variant.label} NOP.W/dmb/isb 必须无副作用`);
+  assert.equal(call('mrs'), 15, `${variant.label} msr APSR_nzcvq + mrs APSR 应读回 0xf`);
+  assert.equal(call('msr', [0x30000000]), 3, `${variant.label} msr APSR_nzcvq 应按 Rn 写 N/Z/C/V`);
+  assert.equal(
+    call('g', [5]),
+    variant.thumb ? 12 : 20,
+    `${variant.label} msr APSR_g（非 f 位）不应改写标志`,
+  );
+}
+
+{
+  // Thumb-16 的 NOP（0xbf00，Format 13 hints）是编译器对齐填充的常客。
+  const value = runHalfwordProgram([0xbf00, 0x2001, 0x4770]).r0 >>> 0;
+  assert.equal(value, 1, `Thumb-16 NOP（0xbf00）必须是空操作：实际 ${value}`);
+}
+
 {
   // 死循环必须被 maxInstructions 拦住。run() 现在每 1024 条指令才查一次上限
   // （省掉每条指令两次属性访问），这里钉住「放宽检查频率后仍然会抛」。

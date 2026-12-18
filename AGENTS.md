@@ -58,6 +58,7 @@ npm run smoke:gate            # 冒烟 + 视觉回归（对比 screenshots/smoke
 npm run shots:check           # 截图视觉回归（对比 screenshots/apps 里仓库自带截图）
 npm run render -- apks/ranfen.apk demo        # 输出到 image-debug/
 npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
+node tools/bench-native.mjs                   # 原生解释器吞吐（3D 页，ns/指令，可复现）
 ```
 
 ## 每轮硬流程
@@ -152,12 +153,13 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
   - `android.os.FileObserver(Named)`（记录路径，启动/停止监听为空操作）与 `android.text.format.DateUtils.formatDateTime(Context,JI)`（按 flags 输出本地时间）已补齐，`tests/format.mjs` 有断言。
   - 引导页已完整修复并出图：`跳过` 按钮 `visibility=4` 是应用主动 `setSkipButtonEnabled(false)`（`isSkipButtonEnabled=0`），`完成` 只在最后一页显示、第一页只显示右箭头——与 AppIntro 语义一致，不是缺陷。插图不显示只是调试脚本没装 `__APKJS_IMAGE_LOADER`，装上后 `res/uC.jpg` 正常出图。真正的原因是解释器 `neg-float` 把 IEEE754 位模式当整数取负（0.4f → -11.2f，见下一条），修好后 `ou.xml` 的 2:5:3 垂直链解出 258/646/388，标题、插图、描述都落在正确位置。
   - **解释器 `neg-float`/`neg-double` 的位模式**（ConstraintLayout 链权重错乱的根因）：`neg-float` 以前是 `-value`，把 float 位模式当整数取负——0.4f(0x3ecccccd) 变成 -11.2f(0xc1333333)，`ArrayRow.createRowEqualMatchDimensions` 里所有负系数被污染；`neg-double` 同理应翻转 64 位 BigInt 的符号位。现在 `neg-float` 用 `value ^ 0x80000000`、`neg-double` 用 `value ^ (1n << 63n)`，回归在 `tests/interpreter-unary.mjs`（1.0f/0.4f/-1.0f/1.0d，已接入 `test:all`）。
+- **Thumb-32 / ARM 杂项控制指令解码修复**：`stepThumb32` 的 `11110…`＋`hw2 bit15=1` 整块以前包在 `if (true)` 里一律按「条件 B.W T3」执行，后面的 NOP.W/MRS/MSR/DSB·DMB·ISB 处理全是死代码——NOP.W（`0xF3AF 8000`）被算成 +0x2f000 的跳转、MRS 同理，pc 直接飞出代码段（clang 夹具实测跳到 0x20047800 后死循环）。现在先按 hw1 bits9:6 分流：`<0xe` 才是条件分支，`111x` 是杂项控制，再按 0xF3AF/0xF3EF/0xF380/0xF3BF 分派；MSR 的 mask 取 hw2 bits11:8，只有 f 位（mask&8）才写 N/Z/C/V（以前只看 bit15，连 `msr APSR_g` 都会清标志）。ARM 模式同样三处错：DMB（`0xF57FF05F`）落进加载/存储解码被当成 LDR 读 0 号地址、NOP hint（`0xE320F000`）与 MSR 都被当成 TEQ 改标志。现在 `(word & 0xffffff00)>>>0 === 0xf57ff000` 认屏障、`(word & 0x0fb0f000) === 0x0120f000/0x0320f000` 认 MSR 寄存器/立即数。回归：`tests/native-arm32.mjs` 的「杂项控制」夹具（clang 编译的 `nop.w+dmb+isb`、`msr/mrs APSR`、`msr APSR_g` 四个函数，Thumb 与 ARM 两套编码各跑一遍）＋ Thumb-16 `nop`（0xbf00）。
 - **覆盖率基线**：589 个类 / 14771 个方法键（`npm run docs:coverage`）。
 - **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、text-measure、image-diff、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32、native-arm64-simd、native-x86-sse、native-x86-avx。
 
 ## 下一步（按优先级）
 
-1. **原生解释器继续提速**：分派地板已经压到 25ns/指令（见「当前状态」），3D 页每帧 1.25s 里解释器仍占约 86%，GL 只有约 0.2s——**不要再优化 `fillTriangle`**。`addWithCarry` 返回的对象已确认被 V8 标量替换（`nop` 与 `adds r0,#1` 的地板同为 25ns），继续抠单条指令收益有限；下一步要靠按 pc 缓存译码结果（threaded dispatch）或对热点基本块做轻量 JIT，才能再有倍数级收益。
+1. **原生解释器继续提速**：3D 页（10s 窗口）目前 29M 指令/s、约 34.5ns/指令，其中 `run()` 自己的取指+分派约占一半，VFP（36%）与 Thumb-32（28%）分派占另一半；**不要再优化 `fillTriangle`**。可复现的定量基准是仓库里的 `node tools/bench-native.mjs`（跑 360 跑分王 3D 页，累计固定 1.5 亿条指令后停，输出纯解释器 ns/指令；`BUDGET` 可调，同一台机器多次运行差异 <1%），比按墙上时间截断的跑法稳定得多。已经验证「把取指内联进 `run()`」在微循环里有 10% 收益、但在真实 3D 负载上反而慢 3%（代码变长、分支变多），已回退——单点微优化基本到头，下一步要靠按 pc 缓存译码结果（threaded dispatch）或对热点基本块做轻量 JIT 才能有倍数级收益。顺手发现的正确性缺陷见「当前状态」里的杂项控制指令修复。
 2. **x86 其余 SIMD**：AVX（VEX）与 AVX2 常用子集已补（见「当前状态」），还缺 gather（`vpgatherdd`）、`vperm2i128` 以外的跨 lane 整形（`vpermd` 已补）、AVX512，以及 `vpsllvq/vpsravq` 的 64 位变体；遇到真实 `.so` 用到再按夹具补。
 3. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`（APK 未入库，可从 GitHub Releases 下载）。Markor（v2026.10.0，`/tmp` 下载验证，未入库）主界面与「关于」引导页均已完整出图（底栏标签/图标、引导页标题/插图/描述/箭头都正常），`跳过` 按钮隐藏是应用主动关闭，不是缺陷。
 4. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步，并确认 `npm run shots:check` 仍通过。当前 15 张（第 111 轮给 devinfo 补了「内存」「网络」两页：内存页读 ActivityManager/存储统计，网络页读 Wi-Fi 信息，都是新宿主路径）。再扩时优先 Fossify Calculator 的历史记录，避开需要 ViewPager 平滑滚动的页面（见「Tested apps 截图」里的说明），也避开 devinfo 的「系统」页——整页空白（`/proc`、Build 版本字段还没补全）。

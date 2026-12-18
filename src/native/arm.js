@@ -1158,36 +1158,39 @@ export class ArmCpu {
   stepThumb32(hw1, hw2, word, pc, nextPc) {
     // 分支、表格跳转、杂项控制 (hw1 11110... 且 hw2 bit15=1)
     if ((hw1 & 0xf800) === 0xf000 && (hw2 & 0x8000) !== 0) {
-      if (true) {
-        // B.W / BL / BLX / 条件 B.W
-        if (hw2 & 0x4000) {
-          // BL / BLX
-          const isBlx = (hw2 & 0x1000) === 0;
-          const S = (hw1 >> 10) & 1;
-          const imm10 = hw1 & 0x3ff;
-          const J1 = (hw2 >> 13) & 1;
-          const J2 = (hw2 >> 11) & 1;
-          const imm11 = hw2 & 0x7ff;
-          const I1 = (~(J1 ^ S)) & 1;
-          const I2 = (~(J2 ^ S)) & 1;
-          let off = (S << 24) | (I1 << 23) | (I2 << 22) | (imm10 << 12) | (imm11 << 1);
-          if (S) off |= 0xfe000000;
-          off |= 0;
-          if (isBlx) {
-            this.r[14] = (nextPc | 1) >>> 0;
-            const target = ((((pc + 4) & ~3) + off) & ~3) >>> 0;
-            this.thumb = false;
-            this.branchDirect(target);
-          } else {
-            this.r[14] = (nextPc | 1) >>> 0;
-            this.branchDirect((pc + 4 + off) >>> 0);
-          }
-          return;
+      // hw1 的 bits9:6 在普通分支里是条件码，取值 111x 时不是分支而是杂项控制
+      // （NOP.W/hints、MRS、MSR、DSB/DMB/ISB/CLREX、CPS）。这里必须先按条件码
+      // 分流：以前整块都按「条件 B.W T3」处理，NOP.W 的 0xF3AF 8000 会被算成
+      // 一条 +0x2f000 的跳转，MRS（0xF3EF 8000）同理，pc 直接飞出代码段。
+      if ((hw2 & 0x4000) !== 0) {
+        // BL / BLX（hw2 bits15:14=11；bit12=0 是 BLX）
+        const isBlx = (hw2 & 0x1000) === 0;
+        const S = (hw1 >> 10) & 1;
+        const imm10 = hw1 & 0x3ff;
+        const J1 = (hw2 >> 13) & 1;
+        const J2 = (hw2 >> 11) & 1;
+        const imm11 = hw2 & 0x7ff;
+        const I1 = (~(J1 ^ S)) & 1;
+        const I2 = (~(J2 ^ S)) & 1;
+        let off = (S << 24) | (I1 << 23) | (I2 << 22) | (imm10 << 12) | (imm11 << 1);
+        if (S) off |= 0xfe000000;
+        off |= 0;
+        if (isBlx) {
+          this.r[14] = (nextPc | 1) >>> 0;
+          const target = ((((pc + 4) & ~3) + off) & ~3) >>> 0;
+          this.thumb = false;
+          this.branchDirect(target);
+        } else {
+          this.r[14] = (nextPc | 1) >>> 0;
+          this.branchDirect((pc + 4 + off) >>> 0);
         }
-        if ((hw2 & 0x1000) === 0) {
+        return;
+      }
+      if ((hw2 & 0x1000) === 0) {
+        const cond = (hw1 >> 6) & 0xf;
+        if (cond < 0xe) {
           // 条件 B.W T3
-          const cond = (hw1 >> 6) & 0xf;
-          if (cond === 0xe || this.itstate || this.condTrue(cond)) {
+          if (this.itstate || this.condTrue(cond)) {
             const S = (hw1 >> 10) & 1;
             const imm6 = hw1 & 0x3f;
             const J1 = (hw2 >> 13) & 1;
@@ -1200,57 +1203,57 @@ export class ArmCpu {
           }
           return;
         }
-        // B.W T4 (unconditional)
-        const S = (hw1 >> 10) & 1;
-        const imm10 = hw1 & 0x3ff;
-        const J1 = (hw2 >> 13) & 1;
-        const J2 = (hw2 >> 11) & 1;
-        const imm11 = hw2 & 0x7ff;
-        const I1 = (~(J1 ^ S)) & 1;
-        const I2 = (~(J2 ^ S)) & 1;
-        let off = (S << 24) | (I1 << 23) | (I2 << 22) | (imm10 << 12) | (imm11 << 1);
-        if (S) off |= 0xfe000000;
-        off |= 0;
-        this.branchDirect((pc + 4 + off) >>> 0);
-        return;
-      }
-      // 杂项控制（MRS / MSR / hints / barriers）
-      if (hw1 === 0xf3af) {
-        // NOP.W / hints
-        return;
-      }
-      if (hw1 === 0xf3ef) {
-        // MRS Rd, APSR/PRIMASK 等
-        const rd = (hw2 >> 8) & 0xf;
-        const sysm = hw2 & 0xff;
-        let value = 0;
-        if (sysm === 0) {
-          value = (this.n << 31) | (this.z << 30) | (this.c << 29) | (this.v << 28);
+        // 杂项控制（MRS / MSR / hints / barriers）
+        if (hw1 === 0xf3af) {
+          // NOP.W / hints（YIELD/WFE/WFI/SEV 在解释器里都是空操作）
+          return;
         }
-        this.writeReg(rd, value >>> 0);
-        return;
-      }
-      if ((hw1 & 0xfff0) === 0xf380) {
-        // MSR
-        const rn = hw1 & 0xf;
-        const value = this.readReg(rn);
-        if (hw2 & 0x8000) {
-          this.n = (value >>> 31) & 1;
-          this.z = (value >>> 30) & 1;
-          this.c = (value >>> 29) & 1;
-          this.v = (value >>> 28) & 1;
+        if (hw1 === 0xf3ef) {
+          // MRS Rd, APSR/PRIMASK 等
+          const rd = (hw2 >> 8) & 0xf;
+          const sysm = hw2 & 0xff;
+          let value = 0;
+          if (sysm === 0) {
+            value = (this.n << 31) | (this.z << 30) | (this.c << 29) | (this.v << 28);
+          }
+          this.writeReg(rd, value >>> 0);
+          return;
         }
-        return;
+        if ((hw1 & 0xfff0) === 0xf380) {
+          // MSR：mask 在 hw2 bits11:8，只有 f（APSR_nzcvq）位对应我们建模的标志
+          const rn = hw1 & 0xf;
+          const value = this.readReg(rn);
+          if (((hw2 >>> 8) & 0xf) & 0x8) {
+            this.n = (value >>> 31) & 1;
+            this.z = (value >>> 30) & 1;
+            this.c = (value >>> 29) & 1;
+            this.v = (value >>> 28) & 1;
+          }
+          return;
+        }
+        if (hw1 === 0xf3bf) {
+          // DSB / DMB / ISB / CLREX：解释器没有乱序/多核，屏障与清除独占都无可见效果
+          return;
+        }
+        if ((hw1 & 0xfff0) === 0xf360) {
+          // 其他杂项（cps 等）忽略
+          return;
+        }
+        this.throwFault(`未知 Thumb-32 控制指令 0x${word.toString(16)}`, pc);
       }
-      if (hw1 === 0xf3bf) {
-        // DSB / DMB / ISB / CLREX
-        return;
-      }
-      if ((hw1 & 0xfff0) === 0xf360) {
-        // 其他杂项（cps 等）忽略
-        return;
-      }
-      this.throwFault(`未知 Thumb-32 控制指令 0x${word.toString(16)}`, pc);
+      // B.W T4 (unconditional)
+      const S = (hw1 >> 10) & 1;
+      const imm10 = hw1 & 0x3ff;
+      const J1 = (hw2 >> 13) & 1;
+      const J2 = (hw2 >> 11) & 1;
+      const imm11 = hw2 & 0x7ff;
+      const I1 = (~(J1 ^ S)) & 1;
+      const I2 = (~(J2 ^ S)) & 1;
+      let off = (S << 24) | (I1 << 23) | (I2 << 22) | (imm10 << 12) | (imm11 << 1);
+      if (S) off |= 0xfe000000;
+      off |= 0;
+      this.branchDirect((pc + 4 + off) >>> 0);
+      return;
     }
 
     // VFP / coprocessor：word 与 ARM 对应编码一致
@@ -1768,6 +1771,28 @@ export class ArmCpu {
     const op27_24 = (word >>> 24) & 0xf;
     if ((op27_24 === 0xc || op27_24 === 0xd || op27_24 === 0xe) && (((word >> 8) & 0xf) === 0xa || ((word >> 8) & 0xf) === 0xb)) {
       this.execVfpWord(word, pc);
+      return;
+    }
+
+    // 内存屏障 DSB/DMB/ISB 与 CLREX（cond=1111 的无条件空间）。解释器单线程
+    // 顺序执行，屏障没有可见效果；但必须先认出来，否则 DMB（0xF57FF05F）
+    // 会落进加载/存储解码，被当成一条用垃圾地址的 LDR，把 pc 写飞。
+    if (((word & 0xffffff00) >>> 0) === 0xf57ff000) return;
+
+    // MSR（寄存器 / 立即数）与 NOP 等 hint。它们在「数据运算」空间里与
+    // TEQ/TST 共用 opcode 9/11，区别是 S=0；NOP hint（0xE320F000）就是
+    // MSR 立即数 mask=0 的编码。以前它们被当成 TEQ 执行并改写标志位。
+    if ((word & 0x0fb0f000) === 0x0120f000 || (word & 0x0fb0f000) === 0x0320f000) {
+      const isImm = (word & 0x02000000) !== 0;
+      const mask = (word >>> 16) & 0xf;
+      const value = isImm ? this.armExpandImm(word & 0xfff, this.c) : this.readReg(word & 0xf);
+      // bit22 是 R 位（0=CPSR，1=SPSR）；只有写 APSR 的 f 位才映射到我们的标志。
+      if ((mask & 0x8) !== 0 && (word & 0x00400000) === 0) {
+        this.n = (value >>> 31) & 1;
+        this.z = (value >>> 30) & 1;
+        this.c = (value >>> 29) & 1;
+        this.v = (value >>> 28) & 1;
+      }
       return;
     }
 
