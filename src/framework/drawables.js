@@ -816,6 +816,14 @@ function drawPeer(ctx, peer, rect, options) {
     const state = peer.state?.$data || peer.state || options.state;
     return drawDrawable(ctx, peer.resource, rect, { ...options, vm, peer, state });
   }
+  // 宿主直接物化的 Drawable peer（type/xml/bitmap 挂在 peer 自己身上，
+  // 例如 ImageView.setImageDrawable 收到的 Java 侧 Drawable）：按资源 drawable 画。
+  // 带 kind 的 peer 有各自的绘制器（gradient/ripple/state…），不要抢。
+  if (!peer.kind && isResourceDrawable(peer)) {
+    const tint = tintColorOf(peer, options);
+    const resource = tint === null || tint === undefined ? peer : { ...peer, tint };
+    return drawDrawable(ctx, resource, rect, { ...options, vm });
+  }
   const kind = peer.kind || 'base';
   const drawer = PEER_DRAWERS[kind];
   if (drawer) return drawer(ctx, peer, rect, { ...options, vm });

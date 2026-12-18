@@ -1173,6 +1173,11 @@ function applyViewThemeOverlay(vm, node) {
   const store = vm.themeAttributes || (vm.themeAttributes = {});
   const saved = { ...store };
   const savedRefs = store.$attrReferences ? { ...store.$attrReferences } : null;
+  // 只记录 overlay 样式真正声明的属性：其余属性必须继续跟随全局主题。
+  // 以前把整个 store 拷贝成视图私有主题，主题后续切到深色（values-night /
+  // 再次 applyStyle）时，这些早先 inflate 的视图仍然停在浅色默认值。
+  const overlayKeys = new Set();
+  const overlayRefs = {};
   const seen = new Set();
   const apply = (id) => {
     id = id >>> 0;
@@ -1191,14 +1196,19 @@ function applyViewThemeOverlay(vm, node) {
       if (value && typeof value === 'object' && 'reference' in value) {
         store.$attrReferences ||= {};
         store.$attrReferences[key] = value.reference >>> 0;
+        overlayRefs[key] = value.reference >>> 0;
         const resolved = table.resolve(value.reference);
         value = resolved === null || resolved === undefined ? value.reference : resolved;
       }
       store[key] = value;
+      overlayKeys.add(key);
     }
   };
   apply(styleId);
-  const attributes = { ...store, $attrReferences: store.$attrReferences ? { ...store.$attrReferences } : undefined };
+  // 视图主题 = overlay 声明值 + 原型链上的全局主题：全局主题刷新后自动跟随。
+  const attributes = Object.create(store);
+  for (const key of overlayKeys) attributes[key] = store[key];
+  attributes.$attrReferences = Object.assign(Object.create(store.$attrReferences || null), overlayRefs);
   return {
     attributes,
     restore: () => {

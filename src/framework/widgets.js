@@ -983,18 +983,35 @@ export class ImageView extends View {
       if (size) return size;
     }
     if (drawable.$peer || (!drawable.type && (this.$vm || this.vm))) {
-      const vm = this.$vm || this.vm;
-      if (!vm?.invokeByName) return null;
-      try {
-        const width = Number(vm.invokeByName('getIntrinsicWidth', '()I', drawable, []));
-        const height = Number(vm.invokeByName('getIntrinsicHeight', '()I', drawable, []));
-        if (width > 0 && height > 0) return { width, height };
-      } catch (_) {}
       const peer = drawable.$peer;
+      // Java 侧 Drawable 对象（DrawableCompat.wrap / ConstantState.newDrawable 等）
+      // 真正的宿主描述（bitmap/vector）挂在 peer.resource 上，先按它量；
+      // 否则矢量图标拿不到固有尺寸，ImageView 会直接跳过绘制。
+      const resource = peer?.resource;
+      if (resource && typeof resource === 'object') {
+        if (resource.type === 'bitmap' && resource.bitmap?.width) {
+          return { width: resource.bitmap.width, height: resource.bitmap.height };
+        }
+        if (resource.type === 'xml' && resource.xml?.name === 'vector') {
+          const size = vectorIntrinsicSize(resource);
+          if (size) return size;
+        }
+      }
+      if (peer?.intrinsicWidth > 0 && peer?.intrinsicHeight > 0) {
+        return { width: peer.intrinsicWidth, height: peer.intrinsicHeight };
+      }
+      const vm = this.$vm || this.vm;
+      if (vm?.invokeByName) {
+        try {
+          const width = Number(vm.invokeByName('getIntrinsicWidth', '()I', drawable, []));
+          const height = Number(vm.invokeByName('getIntrinsicHeight', '()I', drawable, []));
+          if (width > 0 && height > 0) return { width, height };
+        } catch (_) {}
+      }
       if (peer?.image?.width) return { width: peer.image.width, height: peer.image.height };
     }
-    if (drawable.$peer?.root || drawable.xml) {
-      const root = drawable.$peer?.root || drawable.xml;
+    const root = drawable.$peer?.root || drawable.$peer?.xml || drawable.xml;
+    if (root) {
       const size = vectorIntrinsicSize({ xml: root });
       if (size) return size;
     }
@@ -1113,14 +1130,19 @@ export class ImageView extends View {
       ctx.clip();
     }
     const target = { left: rect.left, top: rect.top, right: rect.left + rect.width, bottom: rect.top + rect.height };
+    // setImageTintList 的着色（Material 的 itemIconTint 等）按当前视图状态取色：
+    // 矢量图标和位图都要渲染成主题色，否则深色底上图标不可见。
+    const tint = this.imageTintList
+      ? resolveStateListColor(this.imageTintList, viewStateSet(this))
+      : undefined;
     if (drawable.type === 'bitmap' && drawable.bitmap?.image) {
       ctx.drawImage(drawable.bitmap.image, rect.left, rect.top, rect.width, rect.height);
     } else if (drawable.type === 'xml' && drawable.xml?.name === 'vector') {
-      canvas.drawVector(drawable, rect.left, rect.top, rect.width, rect.height);
+      canvas.drawVector(tint !== undefined ? { ...drawable, tint } : drawable, rect.left, rect.top, rect.width, rect.height);
     } else {
       const vm = this.$vm || this.vm;
       if (drawable.$dexClass) drawDexDrawableCentered(ctx, drawable, target, vm, this);
-      else drawDrawable(ctx, drawable, target, { vm, state: this.drawableStateMap(), stateSet: this.drawableState() });
+      else drawDrawable(ctx, drawable, target, { vm, state: this.drawableStateMap(), stateSet: this.drawableState(), tint });
     }
     if (this.colorFilter) applyImageViewColorFilter(ctx, target, this.colorFilter);
     ctx.restore();

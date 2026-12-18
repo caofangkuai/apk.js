@@ -42302,6 +42302,33 @@ function themeKeyHash(names) {
   return hash >>> 0;
 }
 
+/** 深色主题下 Material 语义色的默认值（DayNight 主题未显式声明时使用）。 */
+const NIGHT_THEME_COLORS = {
+  colorSurface: 0xff121212 >>> 0,
+  colorOnSurface: 0xffffffff >>> 0,
+  colorBackground: 0xff121212 >>> 0,
+  colorOnBackground: 0xffffffff >>> 0,
+  colorSurfaceVariant: 0xff49454f >>> 0,
+  colorOnSurfaceVariant: 0xffcac4d0 >>> 0,
+  textColorPrimary: 0xffffffff >>> 0,
+  textColorSecondary: 0xb3ffffff >>> 0,
+  textColorTertiary: 0x80ffffff >>> 0,
+  windowBackground: 0xff121212 >>> 0,
+  isLightTheme: false,
+};
+
+/** 主题底色是否为深色：优先用样式里的 isLightTheme，其次看窗口背景亮度。 */
+function themeStoreIsDark(store) {
+  if (!store) return false;
+  if (typeof store.isLightTheme === 'boolean') return !store.isLightTheme;
+  const background = typeof store.windowBackground === 'number' ? store.windowBackground >>> 0 : null;
+  if (background === null || (background >>> 24) < 0x80) return false;
+  const luminance = (0.299 * ((background >> 16) & 0xff)
+    + 0.587 * ((background >> 8) & 0xff)
+    + 0.114 * (background & 0xff)) / 255;
+  return luminance < 0.5;
+}
+
 function themeStore(vm) {
   if (!vm) return DEFAULT_THEME_ATTRIBUTES;
   if (!vm.themeAttributes) {
@@ -42309,19 +42336,7 @@ function themeStore(vm) {
     const night = vm.nightMode !== null && vm.nightMode !== undefined
       ? !!vm.nightMode
       : (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches);
-    const colors = night ? {
-      colorSurface: 0xff121212 >>> 0,
-      colorOnSurface: 0xffffffff >>> 0,
-      colorBackground: 0xff121212 >>> 0,
-      colorOnBackground: 0xffffffff >>> 0,
-      colorSurfaceVariant: 0xff49454f >>> 0,
-      colorOnSurfaceVariant: 0xffcac4d0 >>> 0,
-      textColorPrimary: 0xffffffff >>> 0,
-      textColorSecondary: 0xb3ffffff >>> 0,
-      textColorTertiary: 0x80ffffff >>> 0,
-      windowBackground: 0xff121212 >>> 0,
-      isLightTheme: false,
-    } : { isLightTheme: true };
+    const colors = night ? NIGHT_THEME_COLORS : { isLightTheme: true };
     vm.themeAttributes = { ...DEFAULT_THEME_ATTRIBUTES, ...colors, actionBarSize: Math.round(56 * density) };
   }
   return vm.themeAttributes;
@@ -42428,6 +42443,7 @@ export function loadThemeFromStyleId(vm, styleId) {
   store.$styleId = styleId;
   let changed = false;
   const seen = new Set();
+  const explicitKeys = new Set();
   const apply = (id) => {
     id = id >>> 0;
     if (seen.has(id)) return;
@@ -42463,6 +42479,7 @@ export function loadThemeFromStyleId(vm, styleId) {
         if (frameworkKey === 'actionBarSize') value = DEFAULT_THEME_ATTRIBUTES.actionBarSize;
       }
       store[key] = value;
+      explicitKeys.add(key);
     }
   };
   apply(styleId);
@@ -42475,6 +42492,14 @@ export function loadThemeFromStyleId(vm, styleId) {
   if (store.colorOnBackground === undefined) store.colorOnBackground = store.colorOnSurface;
   if (store.colorOnPrimary === undefined) store.colorOnPrimary = 0xffffffff;
   if (store.colorOnSecondary === undefined) store.colorOnSecondary = 0xffffffff;
+  // DayNight 主题在 values-night 里只改 windowBackground/isLightTheme 这类属性，
+  // Material 语义色（colorSurface/colorOnSurface 等）往往没写进样式；
+  // 主题判定为深色时把未显式声明的颜色换成深色默认值，否则深底上还是浅色文字/图标。
+  if (themeStoreIsDark(store)) {
+    for (const [key, value] of Object.entries(NIGHT_THEME_COLORS)) {
+      if (!explicitKeys.has(key)) store[key] = value;
+    }
+  }
   return changed;
 }
 
@@ -42888,6 +42913,17 @@ function makeTypedArrayPeer(vm, values, present = null, attrIds = null) {
             const resolvedRef = vm.resources?.resolve?.(refId >>> 0);
             if (typeof resolvedRef === 'number') return resolvedRef >>> 0;
           }
+          return undefined;
+        }
+        // 颜色资源（@color/xxx）必须解到 ARGB 再返回：AOSP 的
+        // TypedArray.getColor 会把引用链解析成最终颜色，应用会把结果存进
+        // TextView.textColor / ColorStateList，之后按位当颜色用；
+        // 直接返回资源 id（如 0x7f0603f5）会被渲染成半透明蓝。
+        if (entry?.typeName === 'color') {
+          const mapped = vm.resources?.resolveColorValue?.(numeric);
+          if (typeof mapped === 'number') return mapped >>> 0;
+          const list = vm.resources?.getColorStateList?.(numeric);
+          if (typeof list?.color === 'number') return list.color >>> 0;
           return undefined;
         }
         // 系统资源（0x01xxxxxx）不在 APK 的 arsc 里，getEntry 查不到，

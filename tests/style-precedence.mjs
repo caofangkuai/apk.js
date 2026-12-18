@@ -116,3 +116,56 @@ assert.equal(colorOfStyle(0x7f120232, 0x7f0400b4), 0x8a000000, 'colorControlNorm
 assert.equal(colorOfStyle(0x7f120240, 0x7f0400b4), 0x8a000000, '样式里直接引用系统 attr 也要解到颜色');
 assert.equal(colorOfStyle(0x7f120250, 0x7f0400b5), 0xff01946f, '普通颜色整数不能被误当 attr 解引用');
 console.log('theme color chain OK');
+
+/*
+ * 深色主题的 Material 语义色兜底回归。
+ *
+ * DayNight 主题在 values-night 里通常只声明确实想改的少量属性（windowBackground、
+ * isLightTheme…），colorSurface/colorOnSurface/textColorPrimary 这些 Material
+ * 语义色常常没写进样式。宿主曾保留浅色默认值，深色底上文字/插图仍是黑色
+ * （Markor 主界面空状态的 ¯\_(ツ)_/¯ 整块看不见）。
+ */
+const { loadThemeFromStyleId } = await import('../src/framework/registry.js');
+const makeDarkVm = (styleAttributes) => {
+  const vm = new JavaVM({});
+  registerFrameworkNativeClasses(vm);
+  vm.nightMode = false;
+  const styleId = 0x7f130020;
+  const entries = new Map([
+    [styleId, { key: 'Theme.Markor', bag: { parent: 0 } }],
+    [0x7f040001, { key: 'isLightTheme', typeName: 'attr' }],
+    [0x7f040002, { key: 'colorOnSurface', typeName: 'attr' }],
+    [0x01010054, { key: 'windowBackground', typeName: 'attr' }],
+  ]);
+  const styles = new Map([[styleId, styleAttributes]]);
+  vm.resources = {
+    table: {
+      getEntry: (id) => entries.get(id >>> 0) || null,
+      getStyleAttributes: (id) => styles.get(id >>> 0) || new Map(),
+      resolve: () => null,
+    },
+    resolve: () => null,
+    displayMetrics: { density: 2 },
+  };
+  return { vm, styleId };
+};
+
+const dark = makeDarkVm(new Map([
+  [0x7f040001, false],
+  [0x01010054, 0xff212121 >>> 0],
+]));
+assert.equal(loadThemeFromStyleId(dark.vm, dark.styleId), true, '深色主题应被应用');
+assert.equal(dark.vm.themeAttributes.windowBackground, 0xff212121, '主题自己的窗口底色保留');
+assert.equal(dark.vm.themeAttributes.isLightTheme, false, 'isLightTheme=false 生效');
+assert.equal(dark.vm.themeAttributes.colorOnSurface, 0xffffffff, '未声明的 colorOnSurface 应回落到深色默认值');
+assert.equal(dark.vm.themeAttributes.textColorPrimary, 0xffffffff, '未声明的 textColorPrimary 应回落到深色默认值');
+assert.equal(dark.vm.themeAttributes.colorSurface, 0xff121212, '未声明的 colorSurface 应回落到深色默认值');
+
+const explicitDark = makeDarkVm(new Map([
+  [0x7f040001, false],
+  [0x7f040002, 0xff00ff00 >>> 0],
+]));
+loadThemeFromStyleId(explicitDark.vm, explicitDark.styleId);
+assert.equal(explicitDark.vm.themeAttributes.colorOnSurface, 0xff00ff00, '主题显式声明的颜色不能被深色兜底覆盖');
+assert.equal(explicitDark.vm.themeAttributes.textColorPrimary, 0xffffffff, '其它未声明颜色仍走深色默认值');
+console.log('dark theme semantic colors OK');

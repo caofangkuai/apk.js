@@ -110,3 +110,43 @@ assert.ok(source.includes('getIndexCount: () => (idList ? presentIndices.length 
 assert.ok(source.includes('return presentIndices[i] ?? -1;'), 'getIndex 应返回 styleable 下标');
 
 console.log('typed array getIndex OK', { count: peer.getIndexCount(), indices: [0, 2, 3] });
+
+/*
+ * TypedArray.getColor 的颜色资源解析回归。
+ *
+ * AOSP 的 getColor 会把 `@color/xxx` 引用链解析成最终 ARGB。宿主曾直接返回
+ * 资源 id（例如 0x7f0603f5），应用把它存进 TextView.textColor 后按位当颜色，
+ * 渲染成「半透明蓝」——Markor 底栏标签在深色底上几乎不可见。
+ */
+const colorEntries = new Map([
+  [0x7f060001, { key: 'brand', typeName: 'color', value: 0xff112233 }],
+  [0x7f060002, { key: 'plain', typeName: 'color', value: 0xff445566 }],
+]);
+const colorVm = new JavaVM({});
+registerFrameworkNativeClasses(colorVm);
+colorVm.resources = {
+  table: {
+    getEntry: (id) => colorEntries.get(id >>> 0) || null,
+    getStyleAttributes: () => new Map(),
+    resolve: () => null,
+    resolveColorValue: (id) => (id >>> 0) === 0x7f060001 ? 0xff112233 : null,
+  },
+  resolve: () => null,
+  resolveColorValue: (id) => (id >>> 0) === 0x7f060001 ? 0xff112233 : null,
+  getColorStateList: () => null,
+};
+colorVm.themeAttributes = {};
+const colorContextDef = colorVm.registry.resolve('Landroid/content/Context;').nativeDef;
+const obtainColors = colorContextDef.methods.get('obtainStyledAttributes(Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;');
+const colorAttrSet = {
+  $attrNode: {
+    attrs: [
+      { resId: 0x7f060001, name: 'brand', dataType: 0x01, data: 0x7f060001 },
+      { resId: 0x7f060002, name: 'plain', dataType: 0x1c, data: 0xff445566 },
+    ],
+  },
+};
+const colorTa = obtainColors({}, [colorAttrSet, [0x7f060001, 0x7f060002]], colorVm);
+assert.equal(colorTa.$peer.getColor(0, 0xff000000), 0xff112233, '颜色资源必须解成 ARGB');
+assert.equal(colorTa.$peer.getColor(1, 0), 0xff445566, '字面颜色值原样返回');
+console.log('typed array getColor OK', { resolved: '0xff112233' });

@@ -91,3 +91,53 @@ assert.equal(pickOverload(new Set(), null), null, '都没声明时应回落到�
 }
 
 console.log('inflate addView dispatch OK', { overloads: ['2-arg', '3-arg'] });
+
+/*
+ * 视图级主题（android:theme）必须是「overlay 声明值 + 全局主题」，不能是快照拷贝。
+ *
+ * 之前 inflate 时把整个主题 store 拷成视图私有主题，主题随后切到 values-night
+ * （或再次 applyStyle）时，早先 inflate 的视图仍停在浅色默认值：Markor 主界面
+ * 的空状态插图/底栏标签在深色底上仍用 de000000 黑色。
+ */
+{
+  const themeAttr = 0x01010054; // android:windowBackground
+  const textAttr = 0x01010036; // android:textColorPrimary
+  const styleId = 0x7f130001;
+  const styles = new Map([
+    [styleId, new Map([[themeAttr, 0xff112233 >>> 0]])],
+  ]);
+  const resources = {
+    density: 2,
+    table: {
+      getEntry: (id) => {
+        if ((id >>> 0) === styleId) return { key: 'ThemeOverlay.Test', bag: { parent: 0 } };
+        if ((id >>> 0) === themeAttr) return { key: 'windowBackground' };
+        if ((id >>> 0) === textAttr) return { key: 'textColorPrimary' };
+        return null;
+      },
+      getStyleAttributes: (id) => styles.get(id >>> 0) || new Map(),
+      resolve: (id) => ((id >>> 0) === themeAttr ? null : null),
+    },
+    resolve: () => null,
+  };
+  const vm = new JavaVM({});
+  vm.resources = resources;
+  vm.themeAttributes = { windowBackground: 0xffffffff >>> 0, textColorPrimary: 0xff000000 >>> 0 };
+  const inflater = new LayoutInflater({ vm, getResources: () => resources });
+  const view = inflater.inflateNode({
+    type: 'element',
+    name: 'View',
+    attrs: [{ name: 'theme', data: styleId >>> 0 }],
+    children: [],
+  }, null);
+  assert.ok(view, '应能 inflate 带 android:theme 的节点');
+  assert.equal(view.$themeAttributes.windowBackground, 0xff112233, 'overlay 声明的属性取 overlay 值');
+  assert.equal(view.$themeAttributes.textColorPrimary, 0xff000000, 'overlay 未声明的属性继承全局主题');
+  vm.themeAttributes.textColorPrimary = 0xffffffff;
+  assert.equal(view.$themeAttributes.textColorPrimary, 0xffffffff, '全局主题刷新后视图主题必须同步跟随');
+  assert.equal(view.$themeAttributes.windowBackground, 0xff112233, 'overlay 自己声明的属性保持不变');
+  assert.ok(
+    source.includes('const attributes = Object.create(store);'),
+    '视图主题应以全局 store 为原型，而不是整份拷贝',
+  );
+}
