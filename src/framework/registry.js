@@ -4789,6 +4789,29 @@ export function nativeClass(descriptor, options) {
   return new NativeClassDef(descriptor, options);
 }
 
+/**
+ * DateUtils.formatDateTime 的近似实现：按 flags 组装本地时间文本。
+ *
+ * 真机走 ICU 的 DateIntervalFormat；模拟器只需要稳定可读的输出（文件列表的
+ * 「最后修改时间」）。FORMAT_NUMERIC_DATE 用 yyyy/M/d，其余用中文年月日。
+ */
+function formatLocalDateTime(millis, flags) {
+  const value = Number(millis);
+  const date = new Date(Number.isFinite(value) ? value : 0);
+  const pad = (n) => String(n).padStart(2, '0');
+  const showTime = (flags & 0x1) !== 0;
+  const showDate = (flags & 0x10) !== 0;
+  const noYear = (flags & 0x8) !== 0;
+  const numeric = (flags & 0x20000) !== 0;
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const day = numeric
+    ? `${noYear ? '' : `${date.getFullYear()}/`}${date.getMonth() + 1}/${date.getDate()}`
+    : `${noYear ? '' : `${date.getFullYear()}年`}${date.getMonth() + 1}月${date.getDate()}日`;
+  if (showTime && showDate) return `${day} ${time}`;
+  if (showTime) return time;
+  return day;
+}
+
 export function registerFrameworkNativeClasses(vm) {
   const definitions = buildFrameworkDefinitions(vm);
   for (const def of definitions) vm.registry.registerNative(def);
@@ -33325,6 +33348,43 @@ let NOTIFICATION_SERVICE_IPC = null;
         'zenModeToInterruptionFilter(I)I': (_self, [mode]) => zenModeToInterruptionFilter(mode),
         'zenModeFromInterruptionFilter(II)I': (_self, [previous, filter]) =>
           zenModeFromInterruptionFilter(previous, filter),
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef('Landroid/os/FileObserver;', {
+      super: 'Ljava/lang/Object;',
+      ctor: class FileObserverPeer {
+        constructor() {
+          this.path = '';
+          this.mask = 0;
+        }
+      },
+      methods: {
+        // 模拟器没有 inotify：记录路径即可，监听/停止都是空操作，
+        // 应用（如 Markor 文件浏览器）不会因此崩在「未绑定方法」上。
+        '<init>(Ljava/lang/String;I)V': (self, [path, mask]) => {
+          self.path = jsString(path);
+          self.mask = mask | 0;
+        },
+        '<init>(Ljava/io/File;I)V': (self, [file, mask]) => {
+          self.path = file?.$peer?.path ?? jsString(file);
+          self.mask = mask | 0;
+        },
+        'startWatching()V': () => undefined,
+        'stopWatching()V': () => undefined,
+        'onEvent(ILjava/lang/String;)V': () => undefined,
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef('Landroid/text/format/DateUtils;', {
+      super: 'Ljava/lang/Object;',
+      staticMethods: {
+        'formatDateTime(Landroid/content/Context;JI)Ljava/lang/String;': (_self, [_context, millis, flags]) =>
+          formatLocalDateTime(millis, flags),
       },
     })
   );
