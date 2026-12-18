@@ -7117,7 +7117,7 @@ export function buildFrameworkDefinitions(vm) {
           }
           return self.getDimensionPixelSize?.(index | 0, -1) ?? -1;
         },
-        'getIndex(I)I': (self, [index]) => typedArrayAttrId(self, index | 0),
+        'getIndex(I)I': (self, [index]) => self.getIndex?.(index | 0) ?? typedArrayAttrId(self, index | 0),
         'getResources()Landroid/content/res/Resources;': (self, _args, vm) => self.$vm?.resources ?? vm.resources,
         'getFraction(IIIF)F': (self, [index, base, pBase, fallback]) => (
           self.getFraction?.(index | 0, base | 0, pBase | 0, Number(fallback) || 0) ?? (Number(fallback) || 0)
@@ -20912,7 +20912,12 @@ function vmShowChild(self, index) {
         },
         'resolveLayoutDirection(I)V': (self, [layoutDirection]) => {
           const params = self.object.$layoutParams || {};
-          params.resolvedLayoutDirection = layoutDirection | 0;
+          const direction = layoutDirection | 0;
+          if (direction !== 0 && direction !== 1) return;
+          params.resolvedLayoutDirection = direction;
+          // AOSP 的 resolveLayoutDirection 会直接 setLayoutDirection(layoutDirection)，
+          // 也就是说解析结果覆盖旧值；之后 getLayoutDirection() 读到 LTR/RTL。
+          params.layoutDirection = direction;
           if (params.marginsRelative) {
             const start = params.startMargin ?? params.leftMargin ?? 0;
             const end = params.endMargin ?? params.rightMargin ?? 0;
@@ -42634,11 +42639,12 @@ function componentNameKey(component) {
   return `${pkg}/${cls}`;
 }
 
-/** 从 TypedArray 提取 theme 属性引用：每个下标对应 attr id 或 0。 */
+/** 从 TypedArray 提取 theme 属性引用：返回与 styleable 等长的数组，按下标放 attr id 或 0。 */
 function typedArrayThemeAttrs(self) {
-  const count = self.getIndexCount?.() ?? 0;
-  const result = new Array(count).fill(0);
-  for (let index = 0; index < count; index++) {
+  // AOSP 实现遍历的是 length()（styleable 数组长度），返回数组也按下标对应。
+  const length = self.length?.() ?? self.values?.size ?? 0;
+  const result = new Array(length).fill(0);
+  for (let index = 0; index < length; index++) {
     const attrId = typedArrayAttrId(self, index);
     const value = attrId === undefined ? undefined : self.values?.get?.(attrId);
     if (typeof value === 'number' && (value & 0xff000000) === 0x01000000) result[index] = value >>> 0;
@@ -42672,6 +42678,20 @@ function makeTypedArrayPeer(vm, values, present = null, attrIds = null) {
   // TypedArray 访问器既可能收到数组下标（0..size-1），也可能收到 attr id
   // （ConstraintLayout 的典型写法：`a.getIndex(i)` 后把 attr id 传回访问器）。
   // 先按下标取；下标越界/该位置缺失时按 attr id 直接识别，避免把 id 当越界下标。
+  const idList = Array.isArray(attrIds)
+    ? attrIds
+    : (attrIds && typeof attrIds.get === 'function' ? [...attrIds.values()] : null);
+  // AOSP 的 getIndexCount/getIndex 返回的是「有值的属性个数」和它们在
+  // styleable 数组里的**下标**（R.styleable.X_foo 常量就是下标，不是 attr id）。
+  // 应用普遍写 `for (i < a.getIndexCount()) { if (a.getIndex(i) == R.styleable.X_foo) ... }`，
+  // 这里必须按下标语义实现，否则所有自定义属性都会被当成「未设置」。
+  const presentIndices = [];
+  if (idList) {
+    for (let i = 0; i < idList.length; i += 1) {
+      const attrId = idList[i] >>> 0;
+      if (presentSet ? presentSet.has(attrId) : values.has(attrId)) presentIndices.push(i);
+    }
+  }
   const indexAttrId = (index) => {
     const raw = Number(index);
     if (!Number.isFinite(raw)) return undefined;
@@ -42679,7 +42699,7 @@ function makeTypedArrayPeer(vm, values, present = null, attrIds = null) {
     if (!attrIds) {
       return [...values.keys()][asIndex];
     }
-    const list = Array.isArray(attrIds) ? attrIds : (typeof attrIds.get === 'function' ? [...attrIds.values()] : null);
+    const list = idList;
     if (!list) return undefined;
     if (asIndex >= 0 && asIndex < list.length && list[asIndex] !== undefined) return list[asIndex] >>> 0;
     const asId = raw >>> 0;
@@ -42703,7 +42723,14 @@ function makeTypedArrayPeer(vm, values, present = null, attrIds = null) {
     present: presentSet,
     $vm: vm,
     index: 0,
-    getIndexCount: () => values.size,
+    length: () => (idList ? idList.length : values.size),
+    getIndexCount: () => (idList ? presentIndices.length : values.size),
+    /** AOSP：返回第 at 个「有值属性」在 styleable 数组里的下标。 */
+    getIndex: (at) => {
+      const i = at | 0;
+      if (!idList) return i;
+      return presentIndices[i] ?? -1;
+    },
     hasValue: (index) => lookup(index) !== undefined && isPresent(index),
     getValue: (index, out) => {
       const value = lookup(index);

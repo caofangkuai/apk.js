@@ -1685,6 +1685,7 @@ export class View {
   measure(widthSpec, heightSpec) {
     measureDepth++;
     try {
+      this.resolveLayoutParamsDirection();
       if (this.measureWithDex(widthSpec, heightSpec)) {
         this.applyMinimumMeasuredSize(widthSpec, heightSpec);
         return;
@@ -1720,6 +1721,29 @@ export class View {
           MeasureSpec.makeMeasureSpec(target, MeasureSpec.EXACTLY),
         );
       }
+    }
+  }
+
+  /**
+   * AOSP 的 `View.measure()` 每次都会先 `resolveRtlPropertiesIfNeeded()`，
+   * 其中 `resolveLayoutParams()` 会把布局方向传给 LayoutParams。
+   * ConstraintLayout 的 `LayoutParams.resolveLayoutDirection()` 负责把
+   * start/end 约束映射成 left/right；不调用它，只写了 startToStart/endToEnd
+   * 的控件（0dp + 左右约束）会被 solver 算成 0 宽。
+   */
+  resolveLayoutParamsDirection() {
+    const object = this.$layoutParamsObject;
+    if (!object || !object.$fields) return;
+    const vm = this.vm || this.$vm;
+    if (!vm || typeof vm.invokeByName !== 'function') return;
+    const direction = this.getLayoutDirection();
+    if (this.$resolvedLayoutParamsDirection === direction && this.$resolvedLayoutParamsObject === object) return;
+    this.$resolvedLayoutParamsDirection = direction;
+    this.$resolvedLayoutParamsObject = object;
+    try {
+      vm.invokeByName('resolveLayoutDirection', '(I)V', object, [direction]);
+    } catch {
+      // 普通 LayoutParams 没有这个方法，忽略即可。
     }
   }
 

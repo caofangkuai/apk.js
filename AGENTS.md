@@ -72,7 +72,7 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 8. 更新本文件「当前状态」。
 9. `git add -A && git commit && git push origin main`。
 
-## 当前状态（截至 2026-12-17）
+## 当前状态（截至 2026-12-18）
 
 - **测试用 APK 已入库**：`apks/devinfo.apk`（Device Info HW 5.4.1）、`apks/ranfen.apk`（360 跑分王）、`apks/fossify-notes.apk`（1.7.0）、`apks/fossify-calculator.apk`（1.4.0）、`apks/fossify-clock.apk`（1.6.0）；另有 `samples/hello-dex.apk`。优先用 `apks/`，不要依赖 `/tmp`。
 - **入口迁移**：根目录 `apk.js` / `android-framework.js` 已移到 `src/entries/`，`webpack.config.js`、`tests/api.mjs`、`tests/hooks.mjs` 已同步；云端根目录不再有这两个文件。
@@ -132,6 +132,10 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
   - **AVX2 子集**（`tests/native-x86-avx.mjs` 第二段）：`vpermps/vpermd`（索引在 `vvvv`，`dst[i] = rm[src1[i] & (lanes-1)]`）、`vperm2f128`（imm 低 4 位选低半、高 4 位选高半，bit3/bit7 置零）、`vpsllvd/vpsrlvd/vpsravd`、`vpbroadcastb/w/q`、`vpmaddwd`、`vcvtdq2ps/vcvtps2dq/vcvttps2dq`、`vinsertf128/vextractf128`。
     - **踩过的坑**：`vpsllvd/vpsrlvd/vpsravd` 不是标量移位——计数 ≥ 32 时结果是 **0**（算术右移是符号填充），按 `count & 31` 写会把 `70<<33` 算成 `70<<1`（夹具里正好有 33）。
     - `vcvtps2dq` 用就近取偶（MXCSR 默认），`Math.round` 是「.5 向 +∞」会差一位；越界/NaN 写 `0x80000000`。回归里有 `3.5→4`、`-4.5→-4`、`2147483648.0→0x80000000`。
+- **TypedArray 的 getIndex 语义 + LayoutParams 方向解析（Markor 引导页 0 宽的根因）**：
+  - aapt 生成的 `R.styleable.X_foo` 常量是 **styleable 数组下标**，不是 attr id；AOSP 的 `getIndexCount()` 是「有值属性个数」、`getIndex(at)` 是第 at 个有值属性的**下标**（`extractThemeAttrs()` 也按 `length()` 下表）。宿主以前把 `getIndex` 直接返回 attr id、`getIndexCount` 返回数组全长，应用写的 `if (a.getIndex(i) == R.styleable.X_foo)` 永远不成立，所有自定义属性都被当成「未设置」（ConstraintLayout 的 `startToStart/endToEnd` 全 UNSET）。现在 `makeTypedArrayPeer` 维护 `presentIndices`，`length()` 返回 styleable 长度；`tests/typed-array-index.mjs` 有真实 TypedArray 的行为断言。
+  - `View.measure()` 按 AOSP 先派发 `resolveLayoutParamsDirection()` → `LayoutParams.resolveLayoutDirection(getLayoutDirection())`。ConstraintLayout 的 `LayoutParams` 靠这次调用把 start/end 约束解析成 left/right；漏掉它，`0dp + start/end` 的控件会被 solver 算成 0 宽（约束字段本身已经是 0 也没用）。`MarginLayoutParams.resolveLayoutDirection` 按 AOSP 语义直接用传入方向覆盖（非法值忽略）。
+  - 修复后 Markor 首屏 AppIntro 整页 720x1520：pager、三张幻灯片、跳过/完成按钮（左下/右下）、页码与右箭头都正常，能点「跳过」。回归在 `tests/framework-state.mjs`（探针 LayoutParams 的派发/去重 + MarginLayoutParams 方向固化）。
 - **覆盖率基线**：587 个类 / 14765 个方法键（`npm run docs:coverage`）。
 - **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、text-measure、image-diff、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32、native-arm64-simd、native-x86-sse、native-x86-avx。
 
@@ -139,12 +143,7 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
 
 1. **原生解释器继续提速**：分派地板已经压到 25ns/指令（见「当前状态」），3D 页每帧 1.25s 里解释器仍占约 86%，GL 只有约 0.2s——**不要再优化 `fillTriangle`**。`addWithCarry` 返回的对象已确认被 V8 标量替换（`nop` 与 `adds r0,#1` 的地板同为 25ns），继续抠单条指令收益有限；下一步要靠按 pc 缓存译码结果（threaded dispatch）或对热点基本块做轻量 JIT，才能再有倍数级收益。
 2. **x86 其余 SIMD**：AVX（VEX）与 AVX2 常用子集已补（见「当前状态」），还缺 gather（`vpgatherdd`）、`vperm2i128` 以外的跨 lane 整形（`vpermd` 已补）、AVX512，以及 `vpsllvq/vpsravq` 的 64 位变体；遇到真实 `.so` 用到再按夹具补。
-3. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`（APK 未入库，可从 GitHub Releases 下载）。Markor（v2026.10.0）首屏是 AppIntro 引导页，整页 0 宽，已定位（别再重复这些无效假设）：
-   - 视图树是完整的：`DecorView → FitWindowsFrameLayout → ContentFrameLayout → ConstraintLayout → AppIntroViewPager → 3×(ConstraintLayout 幻灯片)`，`View.measureWithDex` **确实**会派发 DEX 的 `onMeasure`，手工用 `EXACTLY 720/1520` 调 `ConstraintLayout.onMeasure` 能把自身量成 720x1520，所以「没派发」不是原因。
-   - 自定义属性解析也是好的：`obtainStyledAttributes(AttributeSet, int[])` 命中数正常，用 `vm.instantiate('Landroidx/constraintlayout/widget/ConstraintLayout$LayoutParams;', [context, attrSet])` 造出来的对象 `leftToLeft=0 / topToTop=0`（=parent），约束有效。
-   - 真正的差异：**`addView(child)` 的路径没有 LayoutParams**。AppIntro 用代码把 pager/幻灯片加进去（不是走 `setContentView` 的 `mountChild`），只拿到 `generateDefaultLayoutParams()`，约束字段全是 UNSET（-1），solver 于是把 `layout_width="0dp"`（match_constraint）算成 0 → pager 0x1520、按钮全挤在 (0,0)、点「跳过」也点不到。
-   - 顺带发现：`LayoutInflater.inflate(res, root, false)`（root 非空但 attachToRoot=false）没按 AOSP 用 `root.generateLayoutParams(attrs)` 生成 params（只有 `mountChild` 里做）；已验证 Markor **主界面**布局那批子控件走 `generateLayoutParams` 是正常的（日志 `[lp] generated ... ConstraintLayout`）；这条改动对 AppIntro 无效（它是纯 `addView` 路径），且没有可观测收益与合适夹具，已回滚。下一步要么在宿主 `ViewGroup.addView` 里按「子视图记录过的 inflate AttributeSet + 新父类」重算 LayoutParams，要么继续查 AppIntro 为什么用 `generateDefaultLayoutParams`。
-   - **本轮新增证据（别再重复试）**：`isViewGroupLike`（不靠 `instanceof ViewGroup`）、`inflate(root,false)` 补 params、宿主 `addView` 按 `$applyLayoutParams` 重算这三条都试过，Markor 的树**逐字节没变**（AppIntro 视图不是走这条路 inflate 的），已全部回滚。真正可疑的是参数转换：pager 的 `$layoutParamsObject` 存在（72 字段）、`$layoutParamsAttrSet` 也在，但约束全 -1；而用**同一个** attrSet 手工 `vm.instantiate('…ConstraintLayout$LayoutParams;', [vm.contextObject, attrSet])` 得到 `leftToLeft=0/topToTop=0`。也就是说 `generateLayoutParamsFromParent` 里 `vm.executeMethod(method, parent.$javaObject, [attrSet])` 这条路径产出的对象不对（探针里它还会抛异常，被那个 `catch` 吞了）。下一步：先把这个 catch 的异常打出来（本轮已给 `applyParentLayoutParams` 的 catch 加了 `vm.log('debug','inflate','LayoutParams 生成失败 …')`），再看是 AttributeSet 参数转换丢了 `$nativeClass`，还是 `R$styleable` 静态数组在 inflate 期还没初始化（`<clinit>` 没跑 → 全 0 → 查不到任意 attr → 全部 UNSET）。
+3. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`（APK 未入库，可从 GitHub Releases 下载）。Markor（v2026.10.0，`/tmp` 下载验证，未入库）首屏已修好：根因是 TypedArray 的 `getIndex/getIndexCount` 语义与 `View.measure` 的 `resolveLayoutDirection` 派发（见「当前状态」），AppIntro 页 720x1520、按钮可点；后续可继续查主界面（ViewPager2 + FragmentStateAdapter）的列表加载。
 4. **扩展截图集**：在 `screenshots/apps.json` 中给各 app 增加更多页面/交互步骤，重跑 `tools/capture-screenshots.mjs`；保持 README 表格与图片同步，并确认 `npm run shots:check` 仍通过。当前 15 张（第 111 轮给 devinfo 补了「内存」「网络」两页：内存页读 ActivityManager/存储统计，网络页读 Wi-Fi 信息，都是新宿主路径）。再扩时优先 Fossify Calculator 的历史记录，避开需要 ViewPager 平滑滚动的页面（见「Tested apps 截图」里的说明），也避开 devinfo 的「系统」页——整页空白（`/proc`、Build 版本字段还没补全）。
 5. **设备/宿主继续补齐**：Framework 覆盖仍有限，按真实 APK 冒烟的未绑定/异常日志逐个补通用宿主方法，不要加无意义 stub。设备信息优先取 `navigator.*`，回退固定值。已知待补：ViewPager 的 `smoothScrollTo` 在冻结 `performance.now` 时动画不推进（截图工具因此放弃 Clock 标签页）；`EditText.getText()` 已改为绑定视图的 Editable（见「当前状态」）。
 

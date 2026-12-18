@@ -229,7 +229,15 @@ function generateLayoutParamsFromParent(vm, parent, attrSet) {
     const parentObject = parent.$javaObject || viewObject(vm, parent);
     const object = vm.executeMethod(method, parentObject, [attrSet]);
     return object?.$fields?.size ? object : null;
-  } catch {
+  } catch (error) {
+    // 父容器自己的 generateLayoutParams 失败时，下一步会退回按子视图类型
+    // 生成 LayoutParams；但原因必须留痕，否则自定义约束（0dp + start/end）
+    // 会静默退化成 UNSET。
+    try {
+      vm.log?.('debug', 'inflate', `generateLayoutParams 失败 ${parent.$descriptor}: ${error?.message ?? error}`);
+    } catch {
+      // 日志失败不影响回退流程。
+    }
     return null;
   }
 }

@@ -6360,6 +6360,7 @@ assert.equal(cfg.locales, null);
   call(TA, '<init>(Landroid/content/res/Resources;)V', typedArray, [{ $peer: {} }]);
   typedArray.values = new Map([[0, 0x01010000], [1, 0xff112233]]);
   typedArray.attrIds = null;
+  typedArray.length = () => 2;
   typedArray.getIndexCount = () => 2;
   typedArray.hasValue = (index) => index === 0 || index === 1;
   typedArray.getString = (index) => (index === 1 ? 'hello' : null);
@@ -9315,6 +9316,67 @@ assert.equal(cfg.locales, null);
   const byShortName = vm.getSystemService('telephony');
   assert.equal(byShortName.$nativeClass, 'Landroid/telephony/TelephonyManager;');
   assert.equal(vm.getSystemService('definitely_not_a_service'), null, '未知服务返回 null');
+}
+
+/*
+ * View.measure → LayoutParams.resolveLayoutDirection 派发。
+ *
+ * AOSP 的 View.measure() 会先 resolveRtlPropertiesIfNeeded()，其中
+ * resolveLayoutParams() 把布局方向交给 LayoutParams。ConstraintLayout 的
+ * LayoutParams.resolveLayoutDirection() 依赖这次调用把 start/end 约束
+ * 解析成 left/right；漏掉它，0dp + start/end 的控件会被 solver 算成 0 宽
+ * （Markor 引导页整页 0 宽）。这里用真实的宿主 View + 探针 LayoutParams
+ * 验证派发与去重。
+ */
+{
+  const PROBE = 'Ltest/ProbeLayoutParams;';
+  vm.registry.registerNative(new NativeClassDef(PROBE, {
+    super: 'Landroid/view/ViewGroup$LayoutParams;',
+    methods: {
+      'resolveLayoutDirection(I)V': (self, [direction]) => {
+        self.resolved = direction | 0;
+        self.calls = (self.calls || 0) + 1;
+      },
+    },
+  }));
+  const view = new View(null);
+  view.vm = vm;
+  const probe = vm.allocateRawObject(PROBE);
+  view.$layoutParamsObject = probe;
+  view.setLayoutDirection(0);
+  view.resolveLayoutParamsDirection();
+  assert.equal(probe.$peer.resolved, 0, '方向应传给 LayoutParams');
+  assert.equal(probe.$peer.calls, 1);
+  view.resolveLayoutParamsDirection();
+  assert.equal(probe.$peer.calls, 1, '同一方向不重复派发');
+  view.setLayoutDirection(1);
+  view.resolveLayoutParamsDirection();
+  assert.equal(probe.$peer.resolved, 1, '方向变化后重新解析');
+  assert.equal(probe.$peer.calls, 2);
+
+  // 没有 LayoutParams 或普通 JS 参数对象时静默跳过（不能抛异常打断 measure）。
+  const bare = new View(null);
+  bare.vm = vm;
+  bare.resolveLayoutParamsDirection();
+  bare.$layoutParamsObject = { width: 1, height: 1 };
+  bare.resolveLayoutParamsDirection();
+}
+
+/* MarginLayoutParams.resolveLayoutDirection 把 INHERIT 固化为 LTR/RTL */
+{
+  const MLP = 'Landroid/view/ViewGroup$MarginLayoutParams;';
+  const inherit = { object: { $layoutParams: { width: -2, height: -2 } } };
+  assert.equal(call(MLP, 'getLayoutDirection()I', inherit), -1, '默认是 INHERIT');
+  call(MLP, 'resolveLayoutDirection(I)V', inherit, [0]);
+  assert.equal(inherit.object.$layoutParams.resolvedLayoutDirection, 0);
+  assert.equal(call(MLP, 'getLayoutDirection()I', inherit), 0, '解析后 getLayoutDirection 读到 LTR');
+  assert.equal(call(MLP, 'isLayoutRtl()Z', inherit), 0);
+  call(MLP, 'resolveLayoutDirection(I)V', inherit, [1]);
+  assert.equal(call(MLP, 'getLayoutDirection()I', inherit), 1, 'AOSP：resolve 直接覆盖方向');
+  assert.equal(call(MLP, 'isLayoutRtl()Z', inherit), 1);
+  const rtl = { object: { $layoutParams: { width: -2, height: -2 } } };
+  call(MLP, 'resolveLayoutDirection(I)V', rtl, [7]);
+  assert.equal(call(MLP, 'getLayoutDirection()I', rtl), -1, '非法方向被忽略');
 }
 
 console.log('framework state OK');

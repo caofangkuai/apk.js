@@ -8,6 +8,8 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { JavaVM } from '../src/runtime/vm.js';
+import { registerFrameworkNativeClasses } from '../src/framework/registry.js';
 
 const source = fs.readFileSync(new URL('../src/framework/registry.js', import.meta.url), 'utf8');
 
@@ -39,3 +41,72 @@ assert.equal(oldResolve(1), 0x01010003, '旧实现：index=1 会错位到第三�
 assert.notEqual(oldResolve(1), resolveIndex(attrs, 1), '新旧语义在此场景下必须不同（说明修复确实生效）');
 
 console.log('typed array index OK', { attrs: attrs.length, shifted: 'fixed' });
+
+/*
+ * getIndexCount/getIndex 的 AOSP 语义回归。
+ *
+ * aapt 生成的 R.styleable.X_foo 常量是 **styleable 数组下标**（0、1、2…），
+ * 不是 attr id。应用普遍写：
+ *   for (int i = 0; i < a.getIndexCount(); i++) {
+ *       if (a.getIndex(i) == R.styleable.X_foo) ...;
+ *   }
+ * 所以 getIndexCount 必须返回「有值的属性个数」，getIndex(at) 返回第 at 个
+ * 有值属性在原始 styleable 数组里的下标。宿主曾把 getIndex 实现成
+ * 「下标 → attr id」，导致 ConstraintLayout 的 constraintStart/End 全部
+ * 被判成未设置（Markor 的引导页整页 0 宽）。
+ */
+const taVm = new JavaVM({});
+registerFrameworkNativeClasses(taVm);
+const entries = new Map([
+  [0x01010001, { key: 'alpha', typeName: 'attr' }],
+  [0x01010002, { key: 'beta', typeName: 'attr' }],
+  [0x01010003, { key: 'gamma', typeName: 'attr' }],
+  [0x01010004, { key: 'themed', typeName: 'attr' }],
+]);
+taVm.resources = {
+  table: {
+    getEntry: (id) => entries.get(id >>> 0) || null,
+    getStyleAttributes: () => new Map(),
+    resolve: () => null,
+  },
+  resolve: () => null,
+  resolveColorValue: () => null,
+};
+taVm.themeAttributes = {};
+
+const attrSet = {
+  $attrNode: {
+    attrs: [
+      // 省略 beta（下标 1），它必须表现为「没有值」
+      { resId: 0x01010001, name: 'alpha', dataType: 0x10, data: 7 },
+      { resId: 0x01010003, name: 'gamma', dataType: 0x10, data: 9 },
+      // 主题属性引用（系统 attr id），extractThemeAttrs 要按 styleable 下标返回
+      { resId: 0x01010004, name: 'themed', dataType: 0x01, data: 0x01010038 },
+    ],
+  },
+};
+const styleable = [0x01010001, 0x01010002, 0x01010003, 0x01010004];
+const contextDef = taVm.registry.resolve('Landroid/content/Context;').nativeDef;
+const obtain = contextDef.methods.get('obtainStyledAttributes(Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;');
+const typedArray = obtain({}, [attrSet, styleable], taVm);
+const peer = typedArray.$peer;
+
+assert.equal(peer.length(), 4, 'length() 是 styleable 数组长度');
+assert.equal(peer.getIndexCount(), 3, 'getIndexCount() 只数有值的属性');
+assert.deepEqual([0, 1, 2].map((at) => peer.getIndex(at)), [0, 2, 3], 'getIndex 返回 styleable 下标');
+assert.equal(peer.getInt(peer.getIndex(0), -1), 7);
+assert.equal(peer.getInt(peer.getIndex(1), -1), 9);
+assert.equal(peer.getInt(1, -5), -5, '缺失的属性按下标读回默认值');
+
+const taDef = taVm.registry.resolve('Landroid/content/res/TypedArray;').nativeDef;
+const themeAttrs = taDef.methods.get('extractThemeAttrs()[I')(peer, [], taVm);
+assert.equal(themeAttrs.$data.length, 4, 'extractThemeAttrs 返回与 styleable 等长的数组');
+assert.equal(themeAttrs.$data[3], 0x01010038, '主题属性引用按 styleable 下标落位');
+assert.equal(themeAttrs.$data[0], 0, '普通值不是主题引用');
+
+// 结构断言：getIndex 不能再直接退化成 attr id
+assert.ok(source.includes('getIndexCount: () => (idList ? presentIndices.length : values.size)'),
+  'getIndexCount 应按有值属性计数');
+assert.ok(source.includes('return presentIndices[i] ?? -1;'), 'getIndex 应返回 styleable 下标');
+
+console.log('typed array getIndex OK', { count: peer.getIndexCount(), indices: [0, 2, 3] });
