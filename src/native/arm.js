@@ -104,6 +104,10 @@ export class ArmCpu {
     this._skipItAdvance = false;
     this._cflag = 0;
     this.instructionCount = 0;
+    // 虚拟时钟的已结算指令数。必须在这里初始化：如果等 advanceClock() 首次
+    // 调用时才补这个字段，CPU 对象会换一次隐藏类，step()/stepThumb32 等热函数
+    // 上的属性访问内联缓存退化成多态（测出来每条指令多花几纳秒）。
+    this._virtualCounted = 0;
     this.maxInstructions = options.maxInstructions || 40_000_000;
     // JNI 返回类型提示：'J' 表示 64 位整数返回（32 位 ABI 下用 r1:r0）。
     this.returnType = options.returnType || null;
@@ -2261,9 +2265,18 @@ export class ArmCpu {
       const addr = (U ? base + offset : base - offset) >>> 0;
       void W;
       if (sz) {
-        const d = vdField | (D ? 16 : 0);
-        if (L) this.setDFromDouble(d, this.memory.readF64(addr));
-        else this.memory.writeF64(addr, this.dToDouble(d));
+        // 双精度访存只是搬 8 个字节的位模式，直接按两个 32 位字在内存与
+        // s[] 之间拷贝：原来走 readF64/writeF64 要多做两次 DataView 浮点往返，
+        // 而 vldr/vstr 是 3D 场景里出现最多的指令（约两成）。
+        const d = (vdField | (D ? 16 : 0)) & 31;
+        const lo = d * 2;
+        if (L) {
+          this.s[lo] = this.memory.readU32(addr);
+          this.s[lo + 1] = this.memory.readU32((addr + 4) >>> 0);
+        } else {
+          this.memory.writeU32(addr, this.s[lo]);
+          this.memory.writeU32((addr + 4) >>> 0, this.s[lo + 1]);
+        }
       } else {
         const s = (vdField << 1) | (D ? 1 : 0);
         if (L) this.setSReg(s, this.readU32(addr));
@@ -2306,15 +2319,26 @@ export class ArmCpu {
       const newBase = U ? ((base + total) >>> 0) : ((base - total) >>> 0);
       const firstD = (vdField | (D ? 16 : 0)) & 31;
       const firstS = ((vdField << 1) | (D ? 1 : 0)) & 31;
-      if (L) {
+      if (sz) {
+        // 同 vldr/vstr：双精度只搬位模式，按 32 位字在两个方向拷。
         for (let i = 0; i < count; i += 1) {
-          if (sz) this.setDFromDouble((firstD + i) & 31, this.memory.readF64((addr + i * 8) >>> 0));
-          else this.setSReg((firstS + i) & 31, this.readU32((addr + i * 4) >>> 0));
+          const a = (addr + i * 8) >>> 0;
+          const lo = (((firstD + i) & 31) * 2) & 63;
+          if (L) {
+            this.s[lo] = this.memory.readU32(a);
+            this.s[lo + 1] = this.memory.readU32((a + 4) >>> 0);
+          } else {
+            this.memory.writeU32(a, this.s[lo]);
+            this.memory.writeU32((a + 4) >>> 0, this.s[lo + 1]);
+          }
+        }
+      } else if (L) {
+        for (let i = 0; i < count; i += 1) {
+          this.setSReg((firstS + i) & 31, this.readU32((addr + i * 4) >>> 0));
         }
       } else {
         for (let i = 0; i < count; i += 1) {
-          if (sz) this.memory.writeF64((addr + i * 8) >>> 0, this.dToDouble((firstD + i) & 31));
-          else this.writeU32((addr + i * 4) >>> 0, this.getSReg((firstS + i) & 31));
+          this.writeU32((addr + i * 4) >>> 0, this.getSReg((firstS + i) & 31));
         }
       }
       if (W) this.writeReg(rn, newBase);

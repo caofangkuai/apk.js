@@ -94,6 +94,7 @@ export class X86Cpu {
     this.df = 0;
     this.if = 0;
     this.instructionCount = 0;
+    this._virtualCounted = 0;
     this.maxInstructions = options.maxInstructions || 40_000_000;
     // JNI 返回类型提示：'J' 表示 64 位整数返回（32 位 ABI 下用 EDX:EAX）。
     this.returnType = options.returnType || null;

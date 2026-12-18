@@ -14,6 +14,7 @@
 import assert from 'node:assert/strict';
 import { NativeRuntime } from '../src/native/runtime.js';
 import { ArmCpu } from '../src/native/arm.js';
+import { NativeMemory } from '../src/native/memory.js';
 import { f32Bits } from '../src/native/libc.js';
 import { MACHINE } from '../src/native/elf.js';
 
@@ -341,6 +342,56 @@ function runX87Extended() {
   assert.ok(Math.abs(accExt - 100000.00000000087) / 100000 < 2e-11, `80 位累加与真机相对误差过大：${accExt}`);
 }
 
+/**
+ * 稀疏内存总线的页表缓存。
+ *
+ * 解释器每执行一条访存指令都要在「取指页」和「数据页」之间来回切，原来的单槽
+ * 缓存因此次次失效、每步都退化成 Map.get。改成 64 槽直接映射后，必须保证
+ * 「同槽替换不丢数据」和「同槽不同页不串内容」。
+ */
+function runMemoryPageCache() {
+  const memory = new NativeMemory();
+  const PAGE = 1 << 16;
+  const BASE = 0x20000000;
+  const pages = 130; // 超过 64 槽，必然发生同槽替换
+  for (let i = 0; i < pages; i += 1) {
+    memory.writeU32(BASE + i * PAGE + 8, (0x1000 + i) >>> 0);
+  }
+  for (let i = pages - 1; i >= 0; i -= 1) {
+    assert.equal(memory.readU32(BASE + i * PAGE + 8), 0x1000 + i, `第 ${i} 页在被挤出缓存后仍应读到原值`);
+  }
+  // 页号相差 64 的整数倍会落到同一个槽：交替访问不能串页。
+  for (let round = 0; round < 3; round += 1) {
+    for (let i = 0; i < pages; i += 64) {
+      memory.writeU8(BASE + i * PAGE + 3, i & 0xff);
+      assert.equal(memory.readU8(BASE + i * PAGE + 3), i & 0xff, `同槽页 ${i} 不应读到别的页`);
+    }
+  }
+  assert.equal(memory.readU32(0x30000000), 0, '未映射页读 0');
+  const edge = 0x30000000 + PAGE - 2;
+  memory.writeU32(edge, 0xa1b2c3d4);
+  assert.equal(memory.readU32(edge), 0xa1b2c3d4, '跨页 32 位读写应一致');
+  assert.equal(memory.readU16(edge), 0xc3d4, '跨页半字应是小端低半字');
+  assert.equal(memory.readU8(edge), 0xd4, '跨页低字节');
+  assert.equal(memory.readU8(edge + 3), 0xa1, '跨页高字节应落在下一页');
+}
+
+/**
+ * 虚拟时钟的指令计数：CPU 构造时就要带 `_virtualCounted`（值为 0），
+ * 否则 advanceClock 首次结算会给对象补一个字段、换掉隐藏类，热函数里的
+ * 属性访问内联缓存退化成多态。
+ */
+function runClockAccounting() {
+  const runtime = createRuntime();
+  const cpu = new ArmCpu(runtime.memory, runtime, {});
+  assert.equal(cpu._virtualCounted, 0, 'CPU 构造时就应带虚拟时钟计数字段');
+  cpu.instructionCount = 250;
+  runtime.advanceClock(cpu);
+  assert.equal(runtime.virtualTimeNs, 250 * runtime.virtualNsPerInstruction, '按新增指令数推进虚拟时钟');
+  runtime.advanceClock(cpu);
+  assert.equal(runtime.virtualTimeNs, 250 * runtime.virtualNsPerInstruction, '没有新指令时不重复计费');
+}
+
 runX86_64();
 runX86();
 runArm32Return();
@@ -348,5 +399,7 @@ runArm32Vfp();
 runArm64();
 runArm32FloatLibm();
 runX87Extended();
+runMemoryPageCache();
+runClockAccounting();
 
 console.log('native-arch: ok');

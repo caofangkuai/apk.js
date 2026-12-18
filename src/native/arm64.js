@@ -120,6 +120,7 @@ export class Arm64Cpu {
     this.pc = 0;
     this.instrPc = 0;
     this.instructionCount = 0;
+    this._virtualCounted = 0;
     this.maxInstructions = options.maxInstructions || 40_000_000;
     // JNI 返回类型提示（仅用于校验 64 位返回语义）。
     this.returnType = options.returnType || null;
