@@ -199,26 +199,37 @@ async function pump(ms) {
 /**
  * 等软件 GL 画出 count 帧「完整场景」，再截图。
  *
- * 评测页的动画按帧推进（不按时间），所以必须按帧等；而页面刚起来时还会有一小段
- * 只画天空/地面的加载帧（画得很轻，一帧只有两三个 draw call），这些不算。
+ * 评测页的动画每画一帧就推进一步，所以只能按帧等；刚起页面时还有一段只画天空
+ * 的加载帧（每帧约 1.2k 三角形），必须跳过。判据用「单帧三角形增量 ≥ 2000」：
+ * draw call 数在加载帧和完整场景里都是 12，用它区分不出来（曾因此把加载帧也算
+ * 进去，不同负载下相位漂移 33%）。每次 render 后逐帧检查，不按 120ms 窗口估算。
  */
-async function waitGlFrames(engine, count, timeout, minDraws = 8) {
+async function waitGlFrames(engine, count, timeout, minTriangles = 2000) {
   const deadline = realDateNow() + timeout;
-  let frames = 0;
-  let lastDraws = engine.vm?.nativeRuntime?.gles?.stats?.drawCalls ?? 0;
+  let lastTriangles = null;
+  let ready = false;
+  let complete = 0;
   while (realDateNow() < deadline) {
-    await pump(120);
+    engine.screen.dirty = true;
+    engine.screen.render();
+    await wait(16);
     const gles = engine.vm?.nativeRuntime?.gles;
     if (!gles) continue;
-    const draws = gles.stats.drawCalls;
-    if (draws - lastDraws >= minDraws) frames += 1;
-    lastDraws = draws;
-    if (frames >= count) {
-      console.log(`  gl frames ${frames}（${gles.width}×${gles.height}，累计 ${gles.stats.frames}）`);
+    if (lastTriangles === null) lastTriangles = gles.stats.triangles;
+    const triangles = gles.stats.triangles - lastTriangles;
+    lastTriangles = gles.stats.triangles;
+    // 第一帧完整场景之前都是加载帧：跳过且不计入动画相位。
+    if (!ready) {
+      if (triangles >= minTriangles) ready = true;
+      continue;
+    }
+    complete += 1;
+    if (complete >= count) {
+      console.log(`  gl frames ${complete}（${gles.width}×${gles.height}，累计 ${gles.stats.frames}）`);
       return;
     }
   }
-  console.warn(`  等 GL 帧超时（目标 ${count}，实际 ${frames}）`);
+  console.warn(`  等 GL 帧超时（目标 ${count}，实际 ${complete}）`);
 }
 
 /**
@@ -361,8 +372,13 @@ async function captureApp(app) {
       } catch (error) {
         console.warn(`- ${app.id}/${page.slug}: 启动 ${page.activity} 失败 ${error?.message || error}`);
       }
-      await pump(page.settle ?? 1200);
-      if (page.frames) await waitGlFrames(engine, page.frames, page.framesTimeout ?? 300000);
+      // 按帧推进的评测页要用固定总帧数，先别用实时 settle 预热：
+      // 那段预热帧数会随机器负载变化，动画相位随之漂移。
+      if (page.frames) {
+        await waitGlFrames(engine, page.frames, page.framesTimeout ?? 300000, page.minTriangles ?? 2000);
+      } else {
+        await pump(page.settle ?? 1200);
+      }
     }
     for (const step of page.steps || []) {
       if (step.wait) { await pump(step.wait); continue; }
