@@ -1090,6 +1090,9 @@ function resolveThemeSize(themeValue, resources, density) {
         value = resolved;
         continue;
       }
+      // 系统包（android）的 attr 条目不在 APK 的 resources.arsc 里：
+      // 主题里 `?android:attr/xxx` 只剩一个 0x0101xxxx 引用，绝不能当成像素。
+      if (numeric >= 0x01010000 && numeric < 0x02000000) return null;
     }
     return Math.round(value > 0 && value <= 168 ? value * density : value);
   }
@@ -1106,6 +1109,9 @@ function toLayoutSize(attr, resources, density) {
     if (themeValue !== undefined && themeValue !== null) {
       const resolvedTheme = resolveThemeSize(themeValue, resources, density);
       if (resolvedTheme !== null) return resolvedTheme;
+      // 主题值是 `?android:attr/actionBarSize` 这类系统 attr 引用，app 资源表
+      // 解析不到；按 AOSP 默认动作栏高度（56dp）兜底，别把 attr id 当像素。
+      if (key === 'actionBarSize') return Math.round(56 * density);
     }
   }
   if (

@@ -10,6 +10,9 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { LayoutInflater } from '../src/framework/layout-inflater.js';
+import { View } from '../src/framework/view.js';
+import { JavaVM } from '../src/runtime/vm.js';
 
 const source = fs.readFileSync(new URL('../src/framework/layout-inflater.js', import.meta.url), 'utf8');
 
@@ -51,5 +54,40 @@ assert.equal(
   '只声明两参数时应选两参数',
 );
 assert.equal(pickOverload(new Set(), null), null, '都没声明时应回落到宿主实现');
+
+/*
+ * 主题里的尺寸若只留下系统 attr 引用（?android:attr/actionBarSize），
+ * 不能把 0x0101xxxx 的 attr id 当像素写进 layoutParams（Markor 的
+ * AppBarLayout 曾因此高 66283px，把整页内容挤出屏幕）。
+ */
+{
+  const vm = new JavaVM({});
+  const appAttr = 0x7f0400c5;
+  const resources = {
+    density: 2,
+    table: {
+      getEntry: (id) => (id === appAttr ? { key: 'actionBarSize' } : null),
+      getStyleAttributes: () => new Map(),
+    },
+    resolve: () => null,
+    vm: { themeAttributes: { actionBarSize: 0x010101eb } },
+  };
+  const inflater = new LayoutInflater({ vm, getResources: () => resources });
+  const view = new View(null);
+  inflater.applyAttributes(view, {
+    type: 'element',
+    name: 'View',
+    attrs: [
+      { resId: 0x010100f4, name: 'layout_width', dataType: 0x10, data: -2 },
+      { resId: 0x010100f5, name: 'layout_height', dataType: 0x02, data: appAttr },
+    ],
+  });
+  assert.equal(view.layoutParams.height, 112, '?android:attr/actionBarSize 应回落到 56dp（density 2）');
+  assert.ok(view.layoutParams.height < 4096, '系统 attr id 不能直接当像素');
+  assert.ok(
+    source.includes("if (key === 'actionBarSize') return Math.round(56 * density);"),
+    'actionBarSize 的系统 attr 引用必须有默认值兜底',
+  );
+}
 
 console.log('inflate addView dispatch OK', { overloads: ['2-arg', '3-arg'] });

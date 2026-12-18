@@ -2679,6 +2679,10 @@ export class ViewGroup extends View {
     }
   }
 
+  measureChild(child, widthSpec, heightSpec) {
+    this.measureChildWithMargins(child, widthSpec, 0, heightSpec, 0);
+  }
+
   measureChildWithMargins(child, widthSpec, widthUsed, heightSpec, heightUsed) {
     if (!child || child.visibility === VISIBILITY.GONE) return;
     const params = effectiveLayoutParams(child);

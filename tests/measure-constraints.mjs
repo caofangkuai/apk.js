@@ -83,6 +83,23 @@ child.top = 0;
 child.bottom = 10;
 assert.doesNotThrow(() => parent.measure(AT_MOST(300), AT_MOST(300)), '缺少 layoutParams 不应抛错');
 
+/* measureChild（不带 margins）必须按 AOSP 用父规格测量子项 */
+{
+  const host = new ViewGroup(null);
+  const target = new View(null);
+  target.layoutParams = { width: -1, height: -1 };
+  target.parent = host;
+  host.children = [target];
+  host.measureChild(target, EXACTLY(624), EXACTLY(400));
+  assert.equal(target.measuredWidth, 624, 'measureChild 应把 MATCH_PARENT 子项量成父尺寸');
+  assert.equal(target.measuredHeight, 400);
+  const groupDef = vmg.registry.resolve('Landroid/view/ViewGroup;');
+  assert.ok(
+    groupDef.nativeDef.findInstanceMethod('measureChild', '(Landroid/view/View;II)V'),
+    'ViewGroup 必须绑定 measureChild（ViewPager2 靠它量内部 RecyclerView）',
+  );
+}
+
 console.log('measure constraints OK', {
   matchParent: matchParent.measuredWidth,
   wrap: wrap.measuredWidth,

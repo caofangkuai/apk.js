@@ -42286,6 +42286,8 @@ const FRAMEWORK_ATTR_KEYS = new Map([
   [0x0101005a, 'windowIsFloating'],
   [0x0101020d, 'windowMinWidthMajor'],
   [0x0101020e, 'windowMinWidthMinor'],
+  // `?android:attr/actionBarSize`：主题只留下系统 attr 引用时用来还原语义名。
+  [0x010101eb, 'actionBarSize'],
 ]);
 
 function resolveStyleColor(vm, raw) {
@@ -42393,6 +42395,12 @@ export function loadThemeFromStyleId(vm, styleId) {
         const resolved = table.resolve(value);
         if (typeof resolved === 'number') value = Math.round(resolved / (vm.displayMetrics?.density || 1));
         else value = DEFAULT_THEME_ATTRIBUTES.actionBarSize;
+      }
+      // 系统 attr 引用（?android:attr/xxx）在 app 的资源表里查不到；
+      // 尺寸类直接落 AOSP 默认值，否则下游会把 attr id 当像素用。
+      if (typeof value === 'number' && value >= 0x01010000 && value < 0x02000000) {
+        const frameworkKey = FRAMEWORK_ATTR_KEYS.get(value >>> 0);
+        if (frameworkKey === 'actionBarSize') value = DEFAULT_THEME_ATTRIBUTES.actionBarSize;
       }
       store[key] = value;
     }
