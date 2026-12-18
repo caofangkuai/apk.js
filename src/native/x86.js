@@ -34,6 +34,16 @@ function signExtend(value, size) {
   return BigInt.asUintN(64, (v ^ half) - half);
 }
 
+/** 就近取偶（x86 默认 MXCSR 舍入模式），`Math.round` 是「.5 向 +∞」不适用。 */
+function roundNearestEven(value) {
+  if (!Number.isFinite(value)) return value;
+  const floor = Math.floor(value);
+  const diff = value - floor;
+  if (diff > 0.5) return floor + 1;
+  if (diff < 0.5) return floor;
+  return floor % 2 === 0 ? floor : floor + 1;
+}
+
 /**
  * x86 的条件码（Jcc / SETcc / CMOVcc 共用）。
  *
@@ -2018,6 +2028,42 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0x5b: { // vcvtdq2ps / vcvtps2dq / vcvttps2dq
+        const info = this.modrm();
+        const src = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        if (vex.pp === 0 && !vex.w) {
+          const from = new Int32Array(src.buffer);
+          const to = new Float32Array(out.buffer);
+          for (let i = 0; i < total / 4; i += 1) to[i] = from[i];
+        } else if (vex.pp === 1 || vex.pp === 2) {
+          const from = new Float32Array(src.buffer);
+          const to = new Int32Array(out.buffer);
+          for (let i = 0; i < total / 4; i += 1) {
+            const value = vex.pp === 2 ? Math.trunc(from[i]) : roundNearestEven(from[i]);
+            // 越界/NaN 按 ISA 写整数不定值 0x80000000。
+            to[i] = (!Number.isFinite(value) || value >= 2147483648 || value < -2147483648) ? -2147483648 : value;
+          }
+        } else {
+          throw new Error(`未实现的 AVX 转换 0F 5B pp=${vex.pp} w=${vex.w}`);
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0xf5: { // vpmaddwd：每两个 int16 乘积累加成一个 int32
+        const info = this.modrm();
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        const a = new Int16Array(src1.buffer);
+        const b = new Int16Array(src2.buffer);
+        const o = new Int32Array(out.buffer);
+        for (let i = 0; i < total / 4; i += 1) {
+          o[i] = (a[i * 2] * b[i * 2] + a[i * 2 + 1] * b[i * 2 + 1]) | 0;
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
       case 0x54: case 0x55: case 0x56: case 0x57:
       case 0xdb: case 0xdf: case 0xeb: case 0xef: { // vandps/vandnps/vorps/vxorps 与 vpand/vpandn/vpor/vpxor
         const info = this.modrm();
@@ -2101,6 +2147,51 @@ export class X86Cpu {
     const total = vex.l ? 32 : 16;
     if (vex.mm === 2) {
       switch (opcode) {
+        case 0x16: case 0x36: { // vpermps / vpermd：dst[i] = rm[ src1[i] & (lanes-1) ]
+          const info = this.modrm();
+          const index = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);
+          const src = new Int32Array(this.readVecBytes(info, total).buffer);
+          const out = new Uint8Array(total);
+          const dst = new Int32Array(out.buffer);
+          const lanes = total / 4;
+          for (let i = 0; i < lanes; i += 1) dst[i] = src[index[i] & (lanes - 1)];
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x45: case 0x46: case 0x47: { // vpsrlvd / vpsravd / vpsllvd（每条 lane 自己的移位数）
+          const info = this.modrm();
+          const a = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);
+          const b = new Int32Array(this.readVecBytes(info, total).buffer);
+          const out = new Uint8Array(total);
+          const dst = new Int32Array(out.buffer);
+          for (let i = 0; i < total / 4; i += 1) {
+            // VPSLLVD/VPSRLVD/VPSRAVD 不移位掩码：计数 ≥ 32 时结果直接是 0
+            //（算术右移是符号填充），跟标量移位「只用低 5 位」的语义不同。
+            const count = b[i] >>> 0;
+            if (opcode === 0x47) dst[i] = count > 31 ? 0 : a[i] << count;
+            else if (opcode === 0x45) dst[i] = count > 31 ? 0 : a[i] >>> count;
+            else dst[i] = count > 31 ? (a[i] < 0 ? -1 : 0) : a[i] >> count;
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x78: case 0x79: case 0x59: { // vpbroadcastb / vpbroadcastw / vpbroadcastq
+          const info = this.modrm();
+          const elem = opcode === 0x78 ? 1 : opcode === 0x79 ? 2 : 8;
+          const out = new Uint8Array(total);
+          if (info.isReg) {
+            const base = info.rm * 16;
+            for (let i = 0; i < total; i += elem) {
+              for (let k = 0; k < elem; k += 1) out[i + k] = this.xmm[base + k];
+            }
+          } else {
+            for (let i = 0; i < total; i += elem) {
+              for (let k = 0; k < elem; k += 1) out[i + k] = this.readU8(info.addr + k);
+            }
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x18: { // vbroadcastss
           const info = this.modrm();
           const value = this.readU32(info.addr);
@@ -2143,6 +2234,28 @@ export class X86Cpu {
     }
     if (vex.mm === 3) {
       switch (opcode) {
+        case 0x06: { // vperm2f128：imm 低 4 位选低半、高 4 位选高半，bit3/bit7 表示置零
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src1 = this.vecBytes(vex.vvvv, 32);
+          const src2 = this.readVecBytes(info, 32);
+          const half = (selector) => {
+            if (selector & 8) return null;
+            switch (selector & 3) {
+              case 0: return src1.subarray(0, 16);
+              case 1: return src1.subarray(16, 32);
+              case 2: return src2.subarray(0, 16);
+              default: return src2.subarray(16, 32);
+            }
+          };
+          const low = half(imm & 0x0f);
+          const high = half((imm >> 4) & 0x0f);
+          const out = new Uint8Array(total);
+          if (low) out.set(low, 0);
+          if (high && total === 32) out.set(high, 16);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x04: { // vpermilps：每 128 位通道内按 imm8 选 lane（编译器用它替代 vpshufd）
           const info = this.modrm();
           const imm = this.fetch8();

@@ -89,7 +89,10 @@ npm run test:native-x86-sse
 
 ## AVX（VEX 编码）
 
-`src/native/x86.js` 还解析 VEX 前缀（两字节 `C5`、三字节 `C4`），实现了编译器在 256 位代码里常用的子集：`vmovups`/`vmovdqu`/`vmovss`/`vmovsd`、`vaddps`/`vsubps`/`vmulps`/`vdivps`/`vminps`/`vmaxps`/`vsqrtps`（ps/pd/ss/sd）、`vandps`/`vandnps`/`vorps`/`vxorps`、`vpaddd`/`vpsubd`/`vpaddq`、`vpcmpeqb/w/d`、`vcmpps` + `vblendvps`/`vblendvpd`/`vpblendvb`、`vpermilps`、`vpshufd`、`vbroadcastss`/`vbroadcastsd`/`vbroadcastf128`/`vpbroadcastd`、`vinsertf128`/`vextractf128` 与 `vzeroupper`/`vzeroall`。
+`src/native/x86.js` 还解析 VEX 前缀（两字节 `C5`、三字节 `C4`），实现了编译器在 256 位代码里常用的子集：`vmovups`/`vmovdqu`/`vmovss`/`vmovsd`、`vaddps`/`vsubps`/`vmulps`/`vdivps`/`vminps`/`vmaxps`/`vsqrtps`（ps/pd/ss/sd）、`vandps`/`vandnps`/`vorps`/`vxorps`、`vpaddd`/`vpsubd`/`vpaddq`、`vpcmpeqb/w/d`、`vcmpps` + `vblendvps`/`vblendvpd`/`vpblendvb`、`vpermilps`、`vpermps`/`vpermd`/`vperm2f128`、`vpshufd`、`vpbroadcastb/w/d/q`/`vbroadcastss`/`vbroadcastsd`/`vbroadcastf128`、`vinsertf128`/`vextractf128`、`vpmaddwd`、`vcvtdq2ps`/`vcvtps2dq`/`vcvttps2dq`、`vpsllvd`/`vpsrlvd`/`vpsravd` 与 `vzeroupper`/`vzeroall`。
+
+注意 `vpsllvd`/`vpsrlvd`/`vpsravd` 与标量移位不同：**移位数 ≥ 32 时结果是 0**（算术右移为符号填充），不能按标量那样只取低 5 位。
+
 
 有两个容易写错的点，`tests/native-x86-avx.mjs` 都钉住了：
 

@@ -129,13 +129,16 @@ npm run profile:apk -- apks/ranfen.apk 20     # 方法热点剖析
   - YMM 高 128 位单独存 `ymmHi`（xmm 仍是 16 字节一行的老布局，SSE 路径不用改）：VEX.128 写目标时清零高半，老 SSE 不动它，`copyStateFrom` 一起复制。
   - **踩过的坑**：两字节 VEX 的第二个字节 bit7 是 **R 不是 W**，照 C4 的布局读 W 会把 `vaddps` 当 `vaddpd`（结果全是垃圾，且不报错）；`0F 3A` 的 imm8 在 **ModRM 之后**，提前 fetch 会把 ModRM 当 imm（`vpermilps` 静默读错寄存器）；`vpermilps` 的立即数形式是 `0F 3A 04`，`0F 38 0C` 是变量形式。
   - 真值来源：夹具（clang `-mavx2` 的 i386 机器码）同一份 C 在宿主原生编译执行取输出；unicorn 2.1.4 的 i386 不支持 AVX（`UC_ERR_INSN_INVALID`），不能像 SSE 那样对拍。
+  - **AVX2 子集**（`tests/native-x86-avx.mjs` 第二段）：`vpermps/vpermd`（索引在 `vvvv`，`dst[i] = rm[src1[i] & (lanes-1)]`）、`vperm2f128`（imm 低 4 位选低半、高 4 位选高半，bit3/bit7 置零）、`vpsllvd/vpsrlvd/vpsravd`、`vpbroadcastb/w/q`、`vpmaddwd`、`vcvtdq2ps/vcvtps2dq/vcvttps2dq`、`vinsertf128/vextractf128`。
+    - **踩过的坑**：`vpsllvd/vpsrlvd/vpsravd` 不是标量移位——计数 ≥ 32 时结果是 **0**（算术右移是符号填充），按 `count & 31` 写会把 `70<<33` 算成 `70<<1`（夹具里正好有 33）。
+    - `vcvtps2dq` 用就近取偶（MXCSR 默认），`Math.round` 是「.5 向 +∞」会差一位；越界/NaN 写 `0x80000000`。回归里有 `3.5→4`、`-4.5→-4`、`2147483648.0→0x80000000`。
 - **覆盖率基线**：587 个类 / 14765 个方法键（`npm run docs:coverage`）。
 - **测试套件**：`test:all` 覆盖 coverage、duplicates、shadowing、playground、refs、run、check、parse、api、hooks、hooks-apk、bundles、layout-flag、layout-gravity、list-callbacks、recyclerview、appbar、elevation-overlay、dialog-theme、progress-animation、list-choices、appcompat-hosts、typed-array、measure-constraints、style-precedence、inflate-dispatch、system-service、class-object、linked-hash-set、material-input-color、zip、listview、format、text-measure、image-diff、diagnose、touch、interaction、widgets、drawables、scrollbars、java-io、animation、jdk-core、compat、browser-io、opengl、opengl-headless、gles、framework-state、native-arch、native-arm32、native-arm64-simd、native-x86-sse、native-x86-avx。
 
 ## 下一步（按优先级）
 
 1. **原生解释器继续提速**：分派地板已经压到 25ns/指令（见「当前状态」），3D 页每帧 1.25s 里解释器仍占约 86%，GL 只有约 0.2s——**不要再优化 `fillTriangle`**。`addWithCarry` 返回的对象已确认被 V8 标量替换（`nop` 与 `adds r0,#1` 的地板同为 25ns），继续抠单条指令收益有限；下一步要靠按 pc 缓存译码结果（threaded dispatch）或对热点基本块做轻量 JIT，才能再有倍数级收益。
-2. **x86 其余 SIMD**：AVX（VEX）常用子集已补（见「当前状态」），还缺 AVX2 的 `vpermd/vpgatherdd/vperm2i128`、AVX512 与 `vcvtdq2ps/vcvtps2dq` 一类转换指令；遇到真实 `.so` 用到再按夹具补。
+2. **x86 其余 SIMD**：AVX（VEX）与 AVX2 常用子集已补（见「当前状态」），还缺 gather（`vpgatherdd`）、`vperm2i128` 以外的跨 lane 整形（`vpermd` 已补）、AVX512，以及 `vpsllvq/vpsravq` 的 64 位变体；遇到真实 `.so` 用到再按夹具补。
 3. **未排查应用缺陷**：Binary Eye（`de.markusfisch.android.binaryeye`）CameraX provider 初始化 `IllegalStateException`（APK 未入库，可从 GitHub Releases 下载）。Markor（v2026.10.0）首屏是 AppIntro 引导页，整页 0 宽，已定位（别再重复这些无效假设）：
    - 视图树是完整的：`DecorView → FitWindowsFrameLayout → ContentFrameLayout → ConstraintLayout → AppIntroViewPager → 3×(ConstraintLayout 幻灯片)`，`View.measureWithDex` **确实**会派发 DEX 的 `onMeasure`，手工用 `EXACTLY 720/1520` 调 `ConstraintLayout.onMeasure` 能把自身量成 720x1520，所以「没派发」不是原因。
    - 自定义属性解析也是好的：`obtainStyledAttributes(AttributeSet, int[])` 命中数正常，用 `vm.instantiate('Landroidx/constraintlayout/widget/ConstraintLayout$LayoutParams;', [context, attrSet])` 造出来的对象 `leftToLeft=0 / topToTop=0`（=parent），约束有效。

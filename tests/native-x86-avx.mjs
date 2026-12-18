@@ -193,4 +193,87 @@ function unsignedBytes(list) {
   assert.deepEqual(Array.from(wide.ymmHi), Array(256).fill(0), 'vzeroupper 应清零所有 YMM 高半');
 }
 
+/**
+ * AVX2 的 256 位子集：跨 lane 置换、按 lane 移位、整数/浮点转换、广播与
+ * `vpmaddwd`。夹具同样来自 clang `-mavx2`，真值由同一份 C 在宿主原生执行。
+ *
+ * 注意 `vpsllvd/vpsrlvd/vpsravd` 与标量移位语义不同：计数 ≥ 32 时结果直接是
+ * 0（算术右移是符号填充），不能用 `count & 31`。
+ */
+const AVX2_BLOB = ''
+  + '5589e58b45108b4d088b550cc5fc1002c4e27d1601c5fc11005dc5f877c366905589e58b45108b4d0c8b5508c5fc1002c4e3'
+  + '7d060131c5fc11005dc5f877c3905589e58b450c8b4d08c5fc5b01c5fc11005dc5f877c3662e0f1f8400000000005589e58b'
+  + '450c8b4d08c5fd5b01c5fd11005dc5f877c3662e0f1f8400000000005589e58b45108b4d0c8b5508c5fe6f02c4e27d4701c5'
+  + 'fe7f005dc5f877c366905589e58b45108b4d0c8b5508c5fe6f02c4e27d4601c5fe7f005dc5f877c366905589e58b450c8b4d'
+  + '08c4e27d7801c5fe7f005dc5f877c3660f1f8400000000005589e58b45108b4d0c8b5508c5fc1002c4e37d180101c5fc1100'
+  + '5dc5f877c3905589e58b450c8b4d08c5fc1001c4e37d1900015dc5f877c30f1f8400000000005589e58b45108b4d0c8b5508'
+  + 'c5fe6f02c5fdf501c5fe7f005dc5f877c3';
+const AVX2_CODE = 0x20030000;
+const AVX2_SYMS = {
+  permd256: 0x00, perm2i128: 0x20, cvtdq2ps: 0x40, cvtps2dq: 0x60, sllvd256: 0x80,
+  sravd256: 0xa0, bcastb: 0xc0, insert128: 0xe0, extract128: 0x100, maddwd256: 0x120,
+};
+const AVX2_HEX = {
+  permd256: '500000000a0000003c0000001e00000014000000460000002800000032000000',
+  perm2i128: '320000003c0000004600000050000000690000006a0000006b0000006c000000',
+  cvtdq2ps: '000020410000a0410000f04100002042000048420000704200008c420000a042',
+  cvtps2dq: '02000000feffffff04000000fcffffff0000000000000080fcffffff00ca9a3b',
+  sllvd256: '0a00000028000000780000004001000020030000000000000000000000280000',
+  sravd256: '0a0000000a000000070000000500000003000000000000000000000000000000',
+  bcastb: '9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c',
+  insert128: '0a000000140000001e0000002800000065000000660000006700000068000000',
+  extract128: '320000003c0000004600000050000000',
+  maddwd256: '32000000fa000000620200006a040000ddffffffa1ffffff2003000088faffff',
+};
+
+function shortsBytes(list) {
+  const bytes = new Uint8Array(list.length * 2);
+  const view = new DataView(bytes.buffer);
+  list.forEach((v, i) => view.setInt16(i * 2, v, true));
+  return bytes;
+}
+
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(AVX2_CODE, hexToBytes(AVX2_BLOB));
+  const call = (name, args, outLength) => {
+    runtime.memory.writeBytes(OUT_ADDR, new Uint8Array(64).fill(0xee));
+    runtime.callNative(MACHINE.I386, AVX2_CODE + AVX2_SYMS[name], args.map((v) => ({ size: 1, value: v })), 'V');
+    let actual = '';
+    for (let i = 0; i < outLength; i += 1) {
+      actual += (runtime.memory.readU8(OUT_ADDR + i) >>> 0).toString(16).padStart(2, '0');
+    }
+    return actual;
+  };
+  const put = (addr, bytes) => runtime.memory.writeBytes(addr, bytes);
+  const IN3 = [IN_A, IN_B, OUT_ADDR];
+  const IN2 = [IN_A, OUT_ADDR];
+
+  const aInts = intsBytes([10, 20, 30, 40, 50, 60, 70, 80]);
+  const bInts = intsBytes([101, 102, 103, 104, 105, 106, 107, 108]);
+  const indices = intsBytes([7, 0, 5, 2, 1, 6, 3, 4]);
+  const shifts = intsBytes([0, 1, 2, 3, 4, 31, 33, 7]);
+  const floats = floatsBytes([1.5, -2.5, 3.5, -4.5, 0, 2147483648, -3.75, 1e9]);
+  const s16a = shortsBytes([1, 2, 3, 4, 5, 6, 7, 8, -1, -2, -3, -4, 100, 200, -100, -200]);
+  const s16b = shortsBytes([10, 20, 30, 40, 50, 60, 70, 80, 11, 12, 13, 14, 2, 3, 4, 5]);
+
+  const check = (name, inA, inB, outLength, args) => {
+    put(IN_A, inA);
+    put(IN_B, inB);
+    const actual = call(name, args, outLength);
+    assert.equal(actual, AVX2_HEX[name], `x86 AVX2 ${name} 结果不符：实际 ${actual}`);
+  };
+
+  check('permd256', aInts, indices, 32, IN3);
+  check('perm2i128', aInts, bInts, 32, IN3);
+  check('cvtdq2ps', aInts, bInts, 32, IN2);
+  check('cvtps2dq', floats, bInts, 32, IN2);
+  check('sllvd256', aInts, shifts, 32, IN3);
+  check('sravd256', aInts, shifts, 32, IN3);
+  check('bcastb', new Uint8Array([0x9c]), bInts, 32, IN2);
+  check('insert128', aInts, bInts, 32, IN3);
+  check('extract128', aInts, bInts, 16, IN2);
+  check('maddwd256', s16a, s16b, 32, IN3);
+}
+
 console.log('native-x86-avx: ok');

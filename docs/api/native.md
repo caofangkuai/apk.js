@@ -130,8 +130,14 @@ because the x87 stack is carried as doubles.
 subset compilers emit for 256-bit code: `vmovups`/`vmovdqu`/`vmovss`/`vmovsd`,
 `vaddps`/`vsubps`/`vmulps`/`vdivps`/`vminps`/`vmaxps`/`vsqrtps` (ps/pd/ss/sd), `vandps`/
 `vandnps`/`vorps`/`vxorps`, `vpaddd`/`vpsubd`/`vpaddq`, `vpcmpeqb/w/d`, `vcmpps` + `vblendvps`/
-`vblendvpd`/`vpblendvb`, `vpermilps`, `vpshufd`, `vbroadcastss`/`vbroadcastsd`/`vbroadcastf128`/
-`vpbroadcastd`, `vinsertf128`/`vextractf128` and `vzeroupper`/`vzeroall`.
+`vblendvpd`/`vpblendvb`, `vpermilps`, `vpermps`/`vpermd`/`vperm2f128`, `vpshufd`,
+`vpbroadcastb/w/d/q`/`vbroadcastss`/`vbroadcastsd`/`vbroadcastf128`,
+`vinsertf128`/`vextractf128`, `vpmaddwd`, `vcvtdq2ps`/`vcvtps2dq`/`vcvttps2dq`,
+`vpsllvd`/`vpsrlvd`/`vpsravd` and `vzeroupper`/`vzeroall`.
+
+Note that `vpsllvd`/`vpsrlvd`/`vpsravd` differ from scalar shifts: a count of 32 or more
+**zeroes** the element (sign fill for the arithmetic variant) instead of using only the low
+5 bits.
 
 Two details are easy to get wrong and are pinned by `tests/native-x86-avx.mjs`:
 
