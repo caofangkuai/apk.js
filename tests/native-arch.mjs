@@ -343,6 +343,34 @@ function runX87Extended() {
 }
 
 /**
+ * trace 开关下的取指分派：run() 把 step() 的取指/分派内联进循环后，逐条快照
+ * 改走 pushTrace()。打开 trace 必须仍然逐条记录（pc、指令字、寄存器），
+ * 并按 traceLimit 从旧到新丢弃，且不影响执行结果。
+ */
+function runArm32Trace() {
+  const trace = [];
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000, trace, traceLimit: 4 });
+  const code = hexToBytes(ARM32_RET_I64);
+  runtime.memory.writeBytes(CODE_ADDR, code);
+  // 这段夹具是 ARM 模式（movw/movt 拼 64 位后 bx lr），所以不置 Thumb 位。
+  const result = runtime.callNative(MACHINE.ARM, CODE_ADDR, [], 'J');
+  const value = BigInt(result.r0 >>> 0) | (BigInt(result.r1 >>> 0) << 32n);
+  assert.equal(value, ARM32_RET_I64_EXPECT, '打开 trace 不应改变执行结果');
+  assert.equal(trace.length, 4, 'trace 应按 traceLimit 截断');
+  // 5 条 ARM 指令只留最后 4 条，pc 依次是 +4/+8/+12/+16。
+  const pcs = trace.map((entry) => entry.pc);
+  assert.deepEqual(pcs, [CODE_ADDR + 4, CODE_ADDR + 8, CODE_ADDR + 12, CODE_ADDR + 16], 'trace 应记录被保留指令的 pc');
+  for (let i = 0; i < trace.length; i += 1) {
+    const offset = pcs[i] - CODE_ADDR;
+    const word = (code[offset] | (code[offset + 1] << 8) | (code[offset + 2] << 16) | (code[offset + 3] << 24)) >>> 0;
+    assert.equal(trace[i].value, word, `trace[${i}] 应记录该 pc 的指令字`);
+    assert.equal(trace[i].thumb, false, 'ARM 模式下 trace 不应标记 thumb');
+    assert.ok(Array.isArray(trace[i].regs) && trace[i].regs.length === 7, 'trace 应记录 r0/r1/r2/r3/r4/r12/sp 快照');
+  }
+  assert.equal(trace[trace.length - 1].regs[0], 0x89abcdef, 'trace 中 r0 应是 movw/movt 拼好的低 32 位');
+}
+
+/**
  * 稀疏内存总线的页表缓存。
  *
  * 解释器每执行一条访存指令都要在「取指页」和「数据页」之间来回切，原来的单槽
@@ -400,6 +428,7 @@ runArm64();
 runArm32FloatLibm();
 runX87Extended();
 runMemoryPageCache();
+runArm32Trace();
 runClockAccounting();
 
 console.log('native-arch: ok');

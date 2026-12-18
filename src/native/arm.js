@@ -125,12 +125,6 @@ export class ArmCpu {
     this.traceLimit = options.traceLimit || 200;
   }
 
-  recordTrace(pc, value) {
-    if (!this.trace) return;
-    this.trace.push({ pc, value, thumb: this.thumb, lr: this.r[14] >>> 0, sp: this.r[13] >>> 0 });
-    if (this.trace.length > (this.traceLimit || 200)) this.trace.shift();
-  }
-
   snapshotRegs() {
     return this.r.slice();
   }
@@ -610,12 +604,51 @@ export class ArmCpu {
   run() {
     this.halted = false;
     let steps = 0;
-    while (!this.halted) {
-      if (this.pc === this.returnAddress) {
-        this.halted = true;
-        break;
+    const returnAddress = this.returnAddress;
+    // 取指与分派原来在 step() 里，run() 是它唯一的调用方：并进循环体后每条
+    // 指令少一次函数调用，不随指令变化的 returnAddress/trace 也提到循环外。
+    const trace = this.trace;
+    for (;;) {
+      const pc = this.pc >>> 0;
+      if (pc === returnAddress) break;
+      this.instrPc = pc;
+      this.instructionCount++;
+      if (trace !== null) this.pushTrace(pc);
+      if (this.thumb) {
+        // 一次 32 位读同时拿到 hw1（低半字）与 hw2（高半字）：16 位指令只用低半字，
+        // 32 位指令直接用高半字，省掉原来「先 readU16 再 readU32」的重复查页。
+        const raw = this.readU32(pc);
+        const hw = raw & 0xffff;
+        const is32 = (hw & 0xf800) >= 0xe800;
+        const nextPc = (pc + (is32 ? 4 : 2)) >>> 0;
+        if (this.itstate !== 0 && !this.condTrue(this.itstate >> 4)) {
+          this.pc = nextPc;
+          this.advanceIt();
+        } else {
+          this.pc = nextPc;
+          if (is32) {
+            // word 按 ARM 侧习惯把 hw1 放在高半字。
+            const hw2 = raw >>> 16;
+            const word = ((hw << 16) | hw2) >>> 0;
+            // VFP/协处理器（0xec00~0xefff）在浮点密集代码里占比最高，
+            // 直接在这里分派，省掉一次 stepThumb32 调用与它前面的位测试。
+            if ((hw & 0xec00) === 0xec00) this.execVfpWord(word, pc);
+            else this.stepThumb32(hw, hw2, word, pc, nextPc);
+          } else {
+            this.stepThumb16(hw, pc, nextPc);
+          }
+          // IT 块之外（绝大多数指令）不需要每次调 advanceIt。
+          if (this.itstate !== 0 || this._skipItAdvance) this.advanceIt();
+        }
+      } else if ((pc & 3) !== 0) {
+        // ARM 指令要求 4 字节对齐，容错向下对齐
+        this.pc = pc & ~3;
+      } else {
+        const word = this.readU32(pc);
+        const nextPc = (pc + 4) >>> 0;
+        this.pc = nextPc;
+        this.stepArm(word, pc, nextPc);
       }
-      this.step();
       steps++;
       // 每条指令都读一次 instructionCount/maxInstructions 意义不大，
       // 每 1024 条查一次足够拦住死循环，也让热循环少两次属性访问。
@@ -623,55 +656,14 @@ export class ArmCpu {
         throw new Error(`原生代码执行指令数超限(${this.maxInstructions})，pc=0x${this.instrPc.toString(16)}`);
       }
     }
+    this.halted = true;
     return this.r[0] >>> 0;
   }
 
-  step() {
-    const pc = this.pc >>> 0;
-    this.instrPc = pc;
-    this.instructionCount++;
-    if (this.trace) {
-      this.trace.push({ pc, value: this.thumb ? this.readU16(pc) : this.readU32(pc), thumb: this.thumb, lr: this.r[14] >>> 0, sp: this.r[13] >>> 0, r4: this.r[4] >>> 0, z: this.z, it: this.itstate, regs: [0,1,2,3,4,12,13].map((i)=>this.r[i]>>>0) });
-      if (this.trace.length > (this.traceLimit || 200)) this.trace.shift();
-    }
-    if (this.thumb) {
-      // 一次 32 位读同时拿到 hw1（低半字）与 hw2（高半字）：16 位指令只用低半字，
-      // 32 位指令直接用高半字，省掉原来「先 readU16 再 readU32」的重复查页。
-      const raw = this.readU32(pc);
-      const hw = raw & 0xffff;
-      const is32 = (hw & 0xf800) >= 0xe800;
-      const size = is32 ? 4 : 2;
-      const nextPc = (pc + size) >>> 0;
-      if (this.itstate && !this.condTrue(this.itstate >> 4)) {
-        this.pc = nextPc;
-        this.advanceIt();
-        return;
-      }
-      this.pc = nextPc;
-      if (is32) {
-        // word 按 ARM 侧习惯把 hw1 放在高半字。
-        const hw2 = raw >>> 16;
-        const word = ((hw << 16) | hw2) >>> 0;
-        // VFP/协处理器（0xec00~0xefff）在浮点密集代码里占比最高，
-        // 直接在 step 里分派，省掉一次 stepThumb32 调用与它前面的位测试。
-        if ((hw & 0xec00) === 0xec00) this.execVfpWord(word, pc);
-        else this.stepThumb32(hw, hw2, word, pc, nextPc);
-      } else {
-        this.stepThumb16(hw, pc, nextPc);
-      }
-      // IT 块之外（绝大多数指令）不需要每次调 advanceIt。
-      if (this.itstate !== 0 || this._skipItAdvance) this.advanceIt();
-    } else {
-      if (pc & 3) {
-        // ARM 指令要求 4 字节对齐，容错向下对齐
-        this.pc = pc & ~3;
-        return;
-      }
-      const word = this.readU32(pc);
-      const nextPc = (pc + 4) >>> 0;
-      this.pc = nextPc;
-      this.stepArm(word, pc, nextPc);
-    }
+  /** trace 打开时记录一条指令快照（trace 关闭时不进这个分支）。 */
+  pushTrace(pc) {
+    this.trace.push({ pc, value: this.thumb ? this.readU16(pc) : this.readU32(pc), thumb: this.thumb, lr: this.r[14] >>> 0, sp: this.r[13] >>> 0, r4: this.r[4] >>> 0, z: this.z, it: this.itstate, regs: [0,1,2,3,4,12,13].map((i)=>this.r[i]>>>0) });
+    if (this.trace.length > (this.traceLimit || 200)) this.trace.shift();
   }
 
   // Thumb-16 指令译码执行
