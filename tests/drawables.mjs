@@ -513,3 +513,22 @@ console.log('drawables OK');
     '()Landroid/graphics/drawable/Drawable;', [], 'Landroid/graphics/drawable/Drawable;');
   assert(mutated === ripple, 'mutate 应返回 drawable 自身');
 }
+
+/*
+ * drawableObject() 直接物化的 peer 不一定有 `$object` 回指。以前 getConstantState()
+ * 在这种情况下会把 drawable 存成 null，`newDrawable()` 返回 null；Material 的
+ * NavigationBarItemView.setIcon() 拿它去 `mutate()` 会 NPE（Markor 底栏菜单整个挂掉）。
+ */
+{
+  const raw = drawableObject(vm, { type: 'color', color: 0xff00ff00 });
+  assert(raw && raw.$peer, 'color drawable 应物化成带 peer 的对象');
+  delete raw.$peer.$object;
+  const cs = call(raw, 'Landroid/graphics/drawable/Drawable;', 'getConstantState',
+    '()Landroid/graphics/drawable/Drawable$ConstantState;', [], 'Landroid/graphics/drawable/Drawable$ConstantState;');
+  const copy = call(cs, 'Landroid/graphics/drawable/Drawable$ConstantState;', 'newDrawable',
+    '()Landroid/graphics/drawable/Drawable;', [], 'Landroid/graphics/drawable/Drawable;');
+  assert(copy, '缺少 $object 时 newDrawable 也必须返回 drawable');
+  const mutated = call(copy, 'Landroid/graphics/drawable/Drawable;', 'mutate',
+    '()Landroid/graphics/drawable/Drawable;', [], 'Landroid/graphics/drawable/Drawable;');
+  assert(mutated, 'newDrawable 的结果必须可 mutate');
+}

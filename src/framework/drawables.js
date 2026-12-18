@@ -1482,12 +1482,7 @@ const DrawableDef = nativeDef('Landroid/graphics/drawable/Drawable;', {
     'getOutline(Landroid/graphics/Outline;)V': () => undefined,
     'inflate(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;)V': () => undefined,
     'inflate(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;Landroid/content/res/Resources$Theme;)V': () => undefined,
-    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': (self, _args, vm) => {
-      if (!vm || typeof vm.allocateRawObject !== 'function') return null;
-      const object = vm.allocateRawObject('Landroid/graphics/drawable/Drawable$ConstantState;');
-      object.$peer = { drawable: self.$object ?? null, resource: self.resource ?? null };
-      return object;
-    },
+    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': (self, _args, vm) => drawableConstantState(vm, self),
   },
   staticMethods: {
     'resolveOpacity(II)I': (_self, [first, second]) => {
@@ -1954,12 +1949,7 @@ const LayerDrawableDef = nativeDef('Landroid/graphics/drawable/LayerDrawable;', 
       return changed;
     },
     'onBoundsChange(Landroid/graphics/Rect;)V': () => undefined,
-    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': (self, _args, vm) => {
-      if (!vm || typeof vm.allocateRawObject !== 'function') return null;
-      const object = vm.allocateRawObject('Landroid/graphics/drawable/Drawable$ConstantState;');
-      object.$peer = { drawable: self.$object ?? null, resource: self.resource ?? null };
-      return object;
-    },
+    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': (self, _args, vm) => drawableConstantState(vm, self),
     'onLayoutDirectionChanged(I)Z': () => false,
     ...baseDrawableMethods(),
   },
@@ -2149,12 +2139,7 @@ const BitmapDrawableDef = nativeDef('Landroid/graphics/drawable/BitmapDrawable;'
     'hasFocusStateSpecified()Z': () => false,
     'inflate(Landroid/content/res/Resources;Lorg/xmlpull/v1/XmlPullParser;Landroid/util/AttributeSet;Landroid/content/res/Resources$Theme;)V': () => undefined,
     'canApplyTheme()Z': () => false,
-    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': (self, _args, vm) => {
-      if (!vm || typeof vm.allocateRawObject !== 'function') return null;
-      const object = vm.allocateRawObject('Landroid/graphics/drawable/Drawable$ConstantState;');
-      object.$peer = { drawable: self.$object ?? null, resource: self.resource ?? null };
-      return object;
-    },
+    'getConstantState()Landroid/graphics/drawable/Drawable$ConstantState;': (self, _args, vm) => drawableConstantState(vm, self),
     ...baseDrawableMethods(),
   },
 });
@@ -3267,6 +3252,21 @@ function drawableConstantNew(self, vm) {
   if (self.drawable) return self.drawable;
   if (self.resource) return drawableObject(vm, self.resource);
   return null;
+}
+
+/**
+ * 构造一个指向原 drawable 的 ConstantState。
+ *
+ * `self` 是宿主 peer；`$object` 是它对应的 Java 对象。drawable 由 drawableObject()
+ * 直接创建时没有 `$object`，以前这里会存 null，`newDrawable()` 于是返回 null，
+ * Material 的 `setIcon()` 拿 null 去 `mutate()` 直接 NPE（Markor 底栏菜单整个挂掉）。
+ */
+function drawableConstantState(vm, self) {
+  if (!vm || typeof vm.allocateRawObject !== 'function') return null;
+  const object = vm.allocateRawObject('Landroid/graphics/drawable/Drawable$ConstantState;');
+  const drawable = self.$object ?? (typeof vm.wrapPeer === 'function' ? vm.wrapPeer(self) : null);
+  object.$peer = { drawable, resource: self.resource ?? null };
+  return object;
 }
 
 const ConstantStateDef = nativeDef('Landroid/graphics/drawable/Drawable$ConstantState;', {
