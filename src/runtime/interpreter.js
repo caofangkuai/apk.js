@@ -512,7 +512,12 @@ export class DexInterpreter {
             else if (op === 0x7c) r = ~toInt(value);
             else if (op === 0x7d) r = BigInt.asIntN(64, -toLong(value));
             else if (op === 0x7e) r = BigInt.asIntN(64, ~toLong(value));
-            else r = -value;
+            // neg-float：寄存器里是 IEEE754 位模式，取负必须只翻转符号位。
+            // 以前写成 `-value`（把位模式当整数取负），0.4f 会变成 -11.2f，
+            // ConstraintLayout 权重线性方程组里的负系数全被污染。
+            else if (op === 0x7f) r = (value ^ 0x80000000) | 0;
+            // neg-double：double 寄存器是 64 位 BigInt 位模式，同样只翻符号位
+            else if (op === 0x80) r = typeof value === 'bigint' ? BigInt.asIntN(64, value ^ (1n << 63n)) : -value;
             registers[vA] = r;
             if (op === 0x7d || op === 0x7e) registers[vA + 1] = 0;
             pc += 1;
