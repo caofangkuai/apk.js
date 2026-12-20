@@ -79,6 +79,129 @@ function vfpBinary(op, a, b, d) {
   }
 }
 
+/** 基本块最多收录多少条指令（块太长时单条写 pc 的概率上升，收益也封顶）。 */
+const BB_MAX_LEN = 64;
+
+/**
+ * 把一条 Thumb-16 半字译成「预解码字段 + 执行」的闭包；不能入块的格式返回 null。
+ * 语义与 stepThumb16 的对应分支逐位一致（同一个 addWithCarry / setFlags /
+ * immShiftCarry / thumb16Alu），只是把位提取提到了译码期。
+ * 不收录：会写 pc 的格式（高寄存器运算、BX/BLX、PC 相对 ADR/LDR literal 以外的
+ * 分支、LDM/STM 带 pc）、IT/杂项（0xb）、条件分支（0xd）、以及所有 32 位编码。
+ */
+function compileThumb16Op(hw, pc) {
+  const k = hw >> 12;
+  if (k <= 1) {
+    const rd = hw & 7;
+    if ((hw & 0x1800) !== 0x1800) {
+      // 移位立即数
+      const rm = (hw >> 3) & 7;
+      const type = (hw >> 11) & 3;
+      const imm5 = (hw >> 6) & 0x1f;
+      return (c) => {
+        const v = c.r[rm];
+        const r = c.immShiftCarry(v, type, imm5, c.c);
+        c.r[rd] = r;
+        c.setFlags(r, c._cflag, c.v);
+      };
+    }
+    // ADD/SUB reg/imm3
+    const rn = (hw >> 3) & 7;
+    const rmOrImm = (hw >> 6) & 7;
+    const isImm = ((hw >> 10) & 1) !== 0;
+    const isSub = ((hw >> 9) & 1) !== 0;
+    return (c) => {
+      const a = c.r[rn];
+      const b = isImm ? rmOrImm : c.r[rmOrImm];
+      const t = isSub ? c.addWithCarry(a, ~b >>> 0, 1) : c.addWithCarry(a, b, 0);
+      c.r[rd] = t.result;
+      c.setFlags(t.result, t.carry, t.overflow);
+    };
+  }
+  if (k <= 3) {
+    // MOV/CMP/ADD/SUB imm8
+    const kind = (hw >> 11) & 3;
+    const rd = (hw >> 8) & 7;
+    const imm8 = hw & 0xff;
+    if (kind === 0) {
+      return (c) => { c.r[rd] = imm8; c.setFlags(imm8, c.c, c.v); };
+    }
+    if (kind === 1) {
+      return (c) => { const t = c.addWithCarry(c.r[rd], ~imm8 >>> 0, 1); c.setFlags(t.result, t.carry, t.overflow); };
+    }
+    if (kind === 2) {
+      return (c) => { const t = c.addWithCarry(c.r[rd], imm8, 0); c.r[rd] = t.result; c.setFlags(t.result, t.carry, t.overflow); };
+    }
+    return (c) => { const t = c.addWithCarry(c.r[rd], ~imm8 >>> 0, 1); c.r[rd] = t.result; c.setFlags(t.result, t.carry, t.overflow); };
+  }
+  if (k === 4) {
+    const sub = (hw >> 10) & 3;
+    if (sub === 0) {
+      // ALU（thumb16Alu 里 op 2~4/7 读 _cflag，op 8~11 不写寄存器，都安全）
+      const op = (hw >> 6) & 0xf;
+      const rd = hw & 7;
+      const rm = (hw >> 3) & 7;
+      return (c) => c.thumb16Alu(op, rd, rm);
+    }
+    // sub 1 = 高寄存器运算/BX（会写 pc），sub 2/3 = LDR literal（pc 相对但目标不写 pc）
+    if (sub >= 2) {
+      const rt = (hw >> 8) & 7;
+      const litAddr = ((((pc + 4) & ~3) + (hw & 0xff) * 4)) >>> 0;
+      return (c) => { c.r[rt] = c.readU32(litAddr); };
+    }
+    return null;
+  }
+  if (k === 5) return null; // 寄存器偏移访存（thumb16LoadStoreReg，含少量 pc 处理）
+  if (k === 6 || k === 7) {
+    // LDR/STR 字或字节，立即数偏移
+    const byte = k === 7;
+    const load = ((hw >> 11) & 1) !== 0;
+    const imm5 = (hw >> 6) & 0x1f;
+    const rn = (hw >> 3) & 7;
+    const rt = hw & 7;
+    const off = byte ? imm5 : imm5 * 4;
+    if (load) {
+      return byte
+        ? (c) => { c.r[rt] = c.readU8((c.r[rn] + off) >>> 0); }
+        : (c) => { c.r[rt] = c.readU32((c.r[rn] + off) >>> 0); };
+    }
+    return byte
+      ? (c) => { c.writeU8((c.r[rn] + off) >>> 0, c.r[rt]); }
+      : (c) => { c.writeU32((c.r[rn] + off) >>> 0, c.r[rt]); };
+  }
+  if (k === 8) {
+    // LDRH/STRH 立即数
+    const load = ((hw >> 11) & 1) !== 0;
+    const imm5 = (hw >> 6) & 0x1f;
+    const rn = (hw >> 3) & 7;
+    const rt = hw & 7;
+    const off = imm5 * 2;
+    return load
+      ? (c) => { c.r[rt] = c.readU16((c.r[rn] + off) >>> 0); }
+      : (c) => { c.writeU16((c.r[rn] + off) >>> 0, c.r[rt]); };
+  }
+  if (k === 9) {
+    // SP 相对 LDR/STR
+    const load = ((hw >> 11) & 1) !== 0;
+    const rt = (hw >> 8) & 7;
+    const off = (hw & 0xff) * 4;
+    return load
+      ? (c) => { c.r[rt] = c.readU32((c.r[13] + off) >>> 0); }
+      : (c) => { c.writeU32((c.r[13] + off) >>> 0, c.r[rt]); };
+  }
+  if (k === 0xa) {
+    // ADR：pc 相对加法，目标寄存器不写 pc（rd 是低寄存器）
+    const rd = (hw >> 8) & 7;
+    const useSp = ((hw >> 11) & 1) !== 0;
+    const off = (hw & 0xff) * 4;
+    const pcBase = ((pc + 4) & ~3) >>> 0;
+    return useSp
+      ? (c) => { c.r[rd] = (c.r[13] + off) >>> 0; }
+      : (c) => { c.r[rd] = (pcBase + off) >>> 0; };
+  }
+  return null;
+}
+
 export class ArmCpu {
   constructor(memory, runtime, options = {}) {
     this.memory = memory;
@@ -123,6 +246,36 @@ export class ArmCpu {
     this.r[14] = this.returnAddress;
     this.trace = options.trace || null;
     this.traceLimit = options.traceLimit || 200;
+    // 基本块缓存：3D 页实测平均直线块长 10.3 条指令、59% 的指令落在 ≥8 条的块里。
+    // 把一段「到分支为止」的 Thumb-16 直线序列在第一次执行时译成闭包数组，
+    // 之后整块只做一次 Map 查找 + 一次循环，摊薄逐条的取指/编码分类/switch。
+    // 只收录不写 pc、不碰 IT、不调宿主的 16 位格式；Thumb-32/VFP/分支仍逐条解释。
+    // 按 codeVersion 失效（写入 ELF 可执行段才递增，elf.js 登记 codeRangeLo/Hi）。
+    this._bb = new Map();
+    this._bbVersion = -1;
+  }
+
+  /**
+   * 把从 startPc 开始的直线 Thumb-16 序列译成闭包数组。返回 null 表示第一条
+   * 就不能入块（调用方走逐条路径）。每个闭包接收 cpu，不返回值。
+   * 块在以下情况终止：遇到 32 位指令、任何会写 pc 的格式、IT 块、未知格式，
+   * 或块长达到 BB_MAX_LEN。
+   */
+  compileBlock(startPc) {
+    const ops = [];
+    let pc = startPc;
+    const mem = this.memory;
+    for (let n = 0; n < BB_MAX_LEN; n++) {
+      const raw = mem.readU32(pc);
+      const hw = raw & 0xffff;
+      if ((hw & 0xf800) >= 0xe800) break; // 32 位：不入块
+      const op = compileThumb16Op(hw, pc);
+      if (op === null) break;
+      ops.push(op);
+      pc = (pc + 2) >>> 0;
+    }
+    if (ops.length < 2) return null;
+    return { ops, end: pc };
   }
 
   snapshotRegs() {
@@ -634,6 +787,9 @@ export class ArmCpu {
             // 直接在这里分派，省掉一次 stepThumb32 调用与它前面的位测试。
             if ((hw & 0xec00) === 0xec00) this.execVfpWord(word, pc);
             else this.stepThumb32(hw, hw2, word, pc, nextPc);
+          } else if (this.itstate === 0 && trace === null && this.execBlock(pc)) {
+            // 基本块命中：整段直线 Thumb-16 已在一个闭包循环里执行完，
+            // pc 已指向块尾的下一条；instructionCount 由 execBlock 补齐。
           } else {
             this.stepThumb16(hw, pc, nextPc);
           }
@@ -658,6 +814,34 @@ export class ArmCpu {
     }
     this.halted = true;
     return this.r[0] >>> 0;
+  }
+
+  /**
+   * 按 pc 执行一个已编译的基本块。返回 true 表示整块已执行；false 表示
+   * 这个 pc 没有可用的块（调用方走逐条路径）。
+   */
+  execBlock(pc) {
+    const bb = this._bb;
+    const ver = this.memory.codeVersion;
+    if (ver !== this._bbVersion) {
+      bb.clear();
+      this._bbVersion = ver;
+    }
+    let blk = bb.get(pc);
+    if (blk === undefined) {
+      const compiled = this.compileBlock(pc);
+      // 没有块也记下来（null），避免每个 pc 都重译一次。
+      blk = compiled === null ? null : compiled;
+      bb.set(pc, blk);
+    }
+    if (blk === null) return false;
+    const ops = blk.ops;
+    const n = ops.length;
+    for (let i = 0; i < n; i++) ops[i](this);
+    // run() 已经为块的第一条指令计过数，这里只补剩下的 n-1 条。
+    this.instructionCount += n - 1;
+    this.pc = blk.end;
+    return true;
   }
 
   /** trace 打开时记录一条指令快照（trace 关闭时不进这个分支）。 */

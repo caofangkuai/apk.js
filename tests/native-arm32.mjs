@@ -341,6 +341,72 @@ for (const variant of [
 }
 
 {
+  // 基本块缓存：一段 ≥2 条的直线 Thumb-16 会被译成一个闭包数组整块执行。
+  // 用一条 12 条指令的直线序列（移位/ALU/imm8/访存/ADR 混合）覆盖入块的各种格式，
+  // 同一段程序跑两遍：第一遍编译并缓存，第二遍全部命中缓存。
+  const prog = [
+    0x2105, // movs r1, #5
+    0x2003, // movs r0, #3
+    0x1840, // adds r0, r0, r1        -> 8
+    0x1a40, // subs r0, r0, r1        -> 3
+    0x00c0, // lsls r0, r0, #3        -> 24
+    0x0880, // lsrs r0, r0, #2        -> 6
+    0x4048, // eors r0, r1            -> 3
+    0x4308, // orrs r0, r1            -> 7
+    0xa101, // add r1, pc, #4         -> pc+4（ADR 入块）
+    0x1c48, // adds r0, r1, #1        -> r0 = r1+1
+    0x1c08, // adds r0, r1, #0        -> r0 = r1
+    0x4770, // bx lr
+  ];
+  const first = runHalfwordProgram(prog).r0 >>> 0;
+  const second = runHalfwordProgram(prog).r0 >>> 0;
+  // 块尾 pc = base+18，ADR 的基址 = (base+16+4)&~3 = base+20；add r1,pc,#4 → base+24
+  const expectAdr = (0x20004000 + 24) >>> 0;
+  assert.equal(first, expectAdr, `基本块：ADR 结果错，实际 0x${first.toString(16)}，期望 0x${expectAdr.toString(16)}`);
+  assert.equal(second, expectAdr, `基本块：第二遍（全命中缓存）结果错，实际 0x${second.toString(16)}`);
+  // 指令计数：整块执行后 instructionCount 必须等于实际执行的条数（不能多算 1）。
+  // 同一段程序在块路径下跑，与手工逐条数出来的条数一致。
+  const rt = new NativeRuntime(null, { maxInstructions: 10000 });
+  const bytes = new Uint8Array(prog.length * 2);
+  prog.forEach((hw, i) => { bytes[i * 2] = hw & 0xff; bytes[i * 2 + 1] = (hw >>> 8) & 0xff; });
+  rt.memory.writeBytes(CODE_ADDR + 0x4000, bytes);
+  const cpu = rt.createCpu(MACHINE.ARM, rt.memory, { thumb: true, sp: 0x7ff00000, returnAddress: 0xfffffff0, maxInstructions: 10000 });
+  cpu.r[14] = 0xfffffff0; cpu.pc = CODE_ADDR + 0x4000; cpu.run();
+  // 11 条入块（bx lr 不入块，单独一条）= 12 条
+  assert.equal(cpu.instructionCount, prog.length, `基本块指令计数错：实际 ${cpu.instructionCount}，期望 ${prog.length}`);
+}
+
+{
+  // 自修改代码：写入落在可执行段里时必须让基本块缓存失效，否则一直执行旧块。
+  const base = CODE_ADDR + 0x8000;
+  const runtime = new NativeRuntime(null, { maxInstructions: 10000 });
+  runtime.memory.codeRangeLo = base;
+  runtime.memory.codeRangeHi = base + 0x100;
+  runtime.memory.writeBytes(base, new Uint8Array([
+    0x01, 0x20, // movs r0, #1
+    0x01, 0x30, // adds r0, #1      -> 2
+    0x70, 0x47, // bx lr
+  ]));
+  const runOnce = () => {
+    const cpu = runtime.createCpu(MACHINE.ARM, runtime.memory, {
+      thumb: true, sp: 0x7ff00000, returnAddress: 0xfffffff0, maxInstructions: 10000,
+    });
+    cpu.r[14] = 0xfffffff0;
+    cpu.pc = base;
+    cpu.run();
+    return cpu.r[0] >>> 0;
+  };
+  assert.equal(runOnce(), 2, '自修改代码：初始 movs r0,#1; adds r0,#1 应返回 2');
+  // 第一条已被编进块；直接改写代码页把 #1 改成 #2
+  runtime.memory.writeU8(base, 0x02);
+  assert.equal(runOnce(), 3, '自修改代码：改写后必须执行新指令（返回 3），说明块缓存已失效');
+  // 写入数据区不能让缓存失效
+  const verMid = runtime.memory.codeVersion;
+  runtime.memory.writeU32(DATA_ADDR, 0xdeadbeef);
+  assert.equal(runtime.memory.codeVersion, verMid, '写入数据区不应递增 codeVersion');
+}
+
+{
   // 死循环必须被 maxInstructions 拦住。run() 现在每 1024 条指令才查一次上限
   // （省掉每条指令两次属性访问），这里钉住「放宽检查频率后仍然会抛」。
   const base = CODE_ADDR + 0x6000;

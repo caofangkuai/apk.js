@@ -32,6 +32,12 @@ export class NativeMemory {
     this.allocations = new Map();
     this.readBytesCount = 0;
     this.writeBytesCount = 0;
+    // 代码版本号：只有写入落在 ELF 可执行段（PF_X）里才递增。ArmCpu 的基本块
+    // 缓存按它判断是否失效——栈/堆写入（绝大多数 store）不会让缓存作废，
+    // 真正的自修改代码（写入 .text）才会触发整体重建。
+    this.codeVersion = 0;
+    this.codeRangeLo = 0;
+    this.codeRangeHi = 0;
   }
 
   ensurePage(pageIndex) {
@@ -65,6 +71,9 @@ export class NativeMemory {
     copy.heapTop = this.heapTop;
     copy.heapEnd = this.heapEnd;
     copy.allocations = new Map(this.allocations);
+    copy.codeVersion = this.codeVersion;
+    copy.codeRangeLo = this.codeRangeLo;
+    copy.codeRangeHi = this.codeRangeHi;
     for (const [pageIndex, page] of this.pages) copy.pages.set(pageIndex, page.slice());
     return copy;
   }
@@ -83,6 +92,9 @@ export class NativeMemory {
 
   writeU8(addr, value) {
     const a = toAddr(addr);
+    // 自修改代码检测：写入落在已登记的可执行段内才递增版本号。热路径上只是
+    // 两次整数比较；栈/堆地址（0x5xxxxxxx 以上）与 .data 都不会命中。
+    if (a >= this.codeRangeLo && a < this.codeRangeHi) this.codeVersion++;
     const page = this.ensurePage(a >>> PAGE_SHIFT);
     page[a & PAGE_MASK] = value & 0xff;
   }

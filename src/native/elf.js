@@ -177,6 +177,16 @@ export class LoadedElf {
     this.imageStart = minVaddr;
     this.imageEnd = maxVaddr;
     this.endAddress = base + maxVaddr;
+    // 登记可执行段范围：ArmCpu 的基本块缓存据此判断写入是否落在 .text 里
+    // （只有这种写入才是自修改代码，需要让缓存失效）。只看 PF_X 段，这样
+    // 应用写全局变量（.data/.bss）不会误伤缓存。
+    for (const seg of segments) {
+      if (seg.type !== 1 || !(seg.flags & 1)) continue;
+      const lo = base + seg.vaddr;
+      const hi = lo + seg.memsz;
+      if (memory.codeRangeLo === 0 || lo < memory.codeRangeLo) memory.codeRangeLo = lo;
+      if (hi > memory.codeRangeHi) memory.codeRangeHi = hi;
+    }
     this.readDynamic();
     this.readSymbols();
     this.applyRelocations();
