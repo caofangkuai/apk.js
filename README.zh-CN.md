@@ -1,5 +1,9 @@
 # apk.js
 
+<p align="center">
+  <img src="docs/public/android-eats-chrome.svg" width="120" alt="apk.js">
+</p>
+
 [English](./README.md) | **简体中文**
 
 [文档站](https://caofangkuai.github.io/apk.js/) · [Playground](https://caofangkuai.github.io/apk.js/playground.html)

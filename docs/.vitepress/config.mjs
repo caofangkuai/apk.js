@@ -8,7 +8,7 @@ export default defineConfig({
   cleanUrls: false,
   head: [
     ['meta', { name: 'theme-color', content: '#0b0d12' }],
-    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/android-eats-chrome.svg' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/apk.js/android-eats-chrome.svg' }],
   ],
   themeConfig: {
     logo: '/android-eats-chrome.svg',
