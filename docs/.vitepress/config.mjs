@@ -8,10 +8,10 @@ export default defineConfig({
   cleanUrls: false,
   head: [
     ['meta', { name: 'theme-color', content: '#0b0d12' }],
-    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/logo.svg' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/android-eats-chrome.svg' }],
   ],
   themeConfig: {
-    logo: '/logo.svg',
+    logo: '/android-eats-chrome.svg',
     search: { provider: 'local' },
     nav: [
       { text: 'Guide', link: '/guide/introduction', activeMatch: '^/guide/' },
