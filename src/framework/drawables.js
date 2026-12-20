@@ -851,6 +851,18 @@ function drawDexObject(ctx, object, rect, options) {
   ctx.save();
   ctx.translate(rect.left, rect.top);
   setDrawableBounds(vm, object, { left: 0, top: 0, right: width, bottom: height });
+  // 宿主给 Java Drawable 传进来的 tint（View.backgroundTint / imageTint 等）要转给
+  // DEX Drawable，否则嵌套的 Java Drawable 会一直保持默认白色，而不是主题色。
+  if (options.tint !== null && options.tint !== undefined) {
+    try {
+      const tintRes = vm.findVirtual(descriptor, 'setTint', '(I)V');
+      if (tintRes && (tintRes.kind === 'dex' || tintRes.kind === 'native')) {
+        vm.invoke({ classDesc: descriptor, name: 'setTint', proto: tintRes.method?.proto || { descriptor: '(I)V', parameters: ['I'], returnType: 'V' } }, object, [Number(options.tint) >>> 0], 'virtual');
+      }
+    } catch {
+      // 着色失败不阻断绘制
+    }
+  }
   try {
     const canvasObject = createCanvasObject(vm, ctx, { left: 0, top: 0, right: width, bottom: height });
     vm.invoke({ classDesc: descriptor, name: 'draw', proto: drawRes.method.proto }, object, [canvasObject], 'virtual');

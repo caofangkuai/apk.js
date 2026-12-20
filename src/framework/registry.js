@@ -2828,6 +2828,73 @@ function manifestMetaDataMap(vm, application) {
   return values;
 }
 
+/** 在 `<application>` 下按组件标签（service/receiver/provider/activity）找清单节点。 */
+function componentManifestNode(vm, tag, pkg, cls) {
+  const application = vm.apk?.manifest?.findChild?.('application');
+  const nodes = application?.findAll?.(tag) || [];
+  for (const node of nodes) {
+    const raw = manifestAttrText(node, 'android:name', 'name') || '';
+    const full = manifestClassName(raw, pkg);
+    if (full === cls || raw === cls) return node;
+  }
+  return null;
+}
+
+/**
+ * 构造 ServiceInfo / ReceiverInfo(ActivityInfo) / ProviderInfo 的 peer：从清单里取
+ * 组件节点，填 name/packageName/exported/enabled/metaData（GET_META_DATA 用）等。
+ * 找不到对应组件时返回 null（与 AOSP 的 NameNotFoundException 语义区分开，
+ * 调用方目前只需要 null 表示没有这个组件）。
+ */
+function componentInfoPeer(vm, tag, component, descriptor) {
+  const cp = component?.$peer || {};
+  const appPkg = vm.apk?.manifest?.packageName || vm.packageName || '';
+  const pkg = jsString(cp.pkg ?? cp.packageName ?? '') || appPkg;
+  if (appPkg && pkg && pkg !== appPkg) return null;
+  const cls = jsString(cp.cls ?? cp.className ?? '');
+  const node = componentManifestNode(vm, tag, pkg, cls);
+  if (!node) return null;
+  const rawName = manifestAttrText(node, 'android:name', 'name') || cls;
+  const name = manifestClassName(rawName, pkg);
+  const metaData = vm.allocateRawObject('Landroid/os/Bundle;');
+  metaData.$peer = { vm, map: manifestMetaDataMap(vm, node) };
+  const exportedRaw = manifestAttrText(node, 'android:exported');
+  const enabledRaw = manifestAttrText(node, 'android:enabled');
+  const peer = {
+    vm,
+    constructor: { $descriptor: descriptor },
+    name,
+    packageName: pkg,
+    applicationInfo: applicationInfoFor(vm, pkg),
+    metaData,
+    exported: exportedRaw ? exportedRaw.toLowerCase() === 'true' : false,
+    enabled: enabledRaw ? enabledRaw.toLowerCase() !== 'false' : true,
+    permission: manifestAttrText(node, 'android:permission') || null,
+    processName: manifestAttrText(node, 'android:process') || pkg,
+  };
+  if (descriptor === 'Landroid/content/pm/ProviderInfo;') {
+    peer.authority = manifestAttrText(node, 'android:authorities') || null;
+  }
+  return peer;
+}
+
+/** 把 componentInfoPeer 包成带 $peer 的 Java 对象。 */
+function componentInfoObject(vm, tag, component, descriptor) {
+  const peer = componentInfoPeer(vm, tag, component, descriptor);
+  if (!peer) {
+    const cp = component?.$peer || {};
+    // AOSP 对不存在的组件抛 NameNotFoundException（调用方通常 catch 它）；
+    // 返回 null 会让应用在 getNameInfo 后直接解引用 metaData，触发 NPE。
+    vm.throwException(
+      'Landroid/content/pm/PackageManager$NameNotFoundException;',
+      `Unable to find component ${cp.pkg || ''}/${cp.cls || ''}`,
+    );
+  }
+  const info = vm.allocateRawObject(descriptor);
+  info.$peer = peer;
+  return info;
+}
+
 function dialogTheme(peer) {
   const theme = peer.vm?.themeAttributes || {};
   const night = theme.isLightTheme === false;
@@ -7053,9 +7120,14 @@ export function buildFrameworkDefinitions(vm) {
   };
   const contextThemeWrapperMethods = {
     '<init>(Landroid/content/Context;)V': (self, [context]) => { self.base = context ?? null; },
-    '<init>(Landroid/content/Context;I)V': (self, [context, styleId], vm) => {
+    '<init>(Landroid/content/Context;I)V': (self, [context, styleId]) => {
       self.base = context ?? null;
-      if (typeof styleId === 'number' && styleId) loadThemeFromStyleId(vm, styleId >>> 0);
+      self.themeStyleId = styleId >>> 0;
+      // 注意：这里不能 loadThemeFromStyleId(vm, styleId)。框架只有一个全局主题
+      // store，ContextThemeWrapper 包一层 ThemeOverlay（如 Material3 的
+      // ThemeOverlay.Material3.Dark）会把应用的 AppTheme 颜色整体盖成 Material 默认
+      // 值（Binary Eye 的绿色 accent / #111 surface 被冲成 #d0bcff / #121212）。
+      // 覆盖主题只应作用于这个 wrapper，等按上下文保存主题实现后再接上。
     },
     '<init>(Landroid/content/Context;Landroid/content/res/Resources$Theme;)V': (self, [context, theme]) => { self.base = context ?? null; self.theme = theme ?? null; },
     'getTheme()Landroid/content/res/Resources$Theme;': (self, _args, vm) => {
@@ -18814,8 +18886,23 @@ function vmShowChild(self, index) {
   );
 
   defs.push(
-    nativeDef('Landroid/widget/SeekBar;', {
+    // AOSP: SeekBar extends AbsSeekBar extends ProgressBar。以前 SeekBar 直接继承
+    // ProgressBar，应用把 SeekBar（含其子类，如 Binary Eye 的 Ls7;）转成 AbsSeekBar
+    // 时会 ClassCastException，AppCompat 的 LayoutInflater Factory 因此失败、控件丢失。
+    nativeDef('Landroid/widget/AbsSeekBar;', {
       super: 'Landroid/widget/ProgressBar;',
+      ctor: viewPeerConstructor('Landroid/widget/AbsSeekBar;', 'Landroid/widget/ProgressBar;'),
+      methods: {
+        '<init>(Landroid/content/Context;)V': () => undefined,
+        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;)V': () => undefined,
+        '<init>(Landroid/content/Context;Landroid/util/AttributeSet;I)V': () => undefined,
+      },
+    })
+  );
+
+  defs.push(
+    nativeDef('Landroid/widget/SeekBar;', {
+      super: 'Landroid/widget/AbsSeekBar;',
       ctor: viewPeerConstructor('Landroid/widget/SeekBar;', 'Landroid/widget/ProgressBar;'),
       methods: {
         '<init>(Landroid/content/Context;)V': () => undefined,
@@ -26016,8 +26103,17 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
           self.cls = jsString(cls);
         },
         '<init>(Landroid/content/Context;Ljava/lang/Class;)V': (self, [context, klass], vm) => {
-          self.pkg = vm.packageName || '';
-          self.cls = klass?.$dexClass?.name || '';
+          // vm.getClassObject 返回的 Class 对象用 $descriptor/$name 描述目标类，
+          // 没有 $dexClass；以前读 $dexClass.name 拿到空串，CameraX 的
+          // new ComponentName(context, MetadataHolderService.class) 因此查不到
+          // MetadataHolderService，getServiceInfo 返回 null，启动时 NPE。
+          const descriptor = String(klass?.$descriptor || klass?.$dexClass?.descriptor || '');
+          let className = String(klass?.$name || klass?.$dexClass?.name || '');
+          if (!className && descriptor.startsWith('L') && descriptor.endsWith(';')) {
+            className = descriptor.slice(1, -1).replace(/\//g, '.');
+          }
+          self.pkg = (context?.$peer?.getPackageName?.() ?? vm.packageName) || '';
+          self.cls = className;
         },
         '<init>(Landroid/content/Context;Ljava/lang/String;)V': (self, [context, cls], vm) => {
           const pkg = (context?.$peer?.getPackageName?.() ?? vm.packageName) || '';
@@ -26788,9 +26884,12 @@ function cameraManagerOpen(self, id, callback, vm, options = {}) {
         'isAutoRevokeWhitelisted(Ljava/lang/String;)Z': () => false,
         'getBackgroundPermissionOptionLabel()Ljava/lang/CharSequence;': () => 'Allow',
         'getTargetSdkVersion(Ljava/lang/String;)I': () => 31,
-        'getReceiverInfo(Landroid/content/ComponentName;I)Landroid/content/pm/ActivityInfo;': () => null,
-        'getServiceInfo(Landroid/content/ComponentName;I)Landroid/content/pm/ServiceInfo;': () => null,
-        'getProviderInfo(Landroid/content/ComponentName;I)Landroid/content/pm/ProviderInfo;': () => null,
+        'getReceiverInfo(Landroid/content/ComponentName;I)Landroid/content/pm/ActivityInfo;':
+          (_self, [component], vm) => componentInfoObject(vm, 'receiver', component, 'Landroid/content/pm/ActivityInfo;'),
+        'getServiceInfo(Landroid/content/ComponentName;I)Landroid/content/pm/ServiceInfo;':
+          (_self, [component], vm) => componentInfoObject(vm, 'service', component, 'Landroid/content/pm/ServiceInfo;'),
+        'getProviderInfo(Landroid/content/ComponentName;I)Landroid/content/pm/ProviderInfo;':
+          (_self, [component], vm) => componentInfoObject(vm, 'provider', component, 'Landroid/content/pm/ProviderInfo;'),
         'getModuleInfo(Ljava/lang/String;I)Landroid/content/pm/ModuleInfo;': () => null,
         'getInstalledModules(I)Ljava/util/List;': (_self, _args, vm) => emptyJavaList(vm),
         'isInstantApp()Z': () => false,
@@ -42363,6 +42462,8 @@ const FRAMEWORK_ATTR_KEYS = new Map([
   [0x0101020e, 'windowMinWidthMinor'],
   // `?android:attr/actionBarSize`：主题只留下系统 attr 引用时用来还原语义名。
   [0x010101eb, 'actionBarSize'],
+  [0x01010451, 'statusBarColor'],
+  [0x01010452, 'navigationBarColor'],
 ]);
 
 function resolveStyleColor(vm, raw) {
@@ -42465,7 +42566,16 @@ export function loadThemeFromStyleId(vm, styleId) {
         store.$attrReferences ||= {};
         store.$attrReferences[key] = value.reference >>> 0;
         const resolved = table.resolve(value.reference);
-        value = resolved === null || resolved === undefined ? value.reference : resolved;
+        if (resolved === null || resolved === undefined) {
+          // @android:color/xxx 这类系统颜色引用不在 app 的 arsc 里，
+          // 查内置框架颜色表（如 @android:color/transparent → 0）。
+          const numericRef = value.reference >>> 0;
+          const frameworkColor = numericRef >= 0x01000000 && numericRef < 0x02000000
+            ? vm.resources?.resolveColorValue?.(numericRef) : null;
+          value = frameworkColor === null || frameworkColor === undefined ? value.reference : frameworkColor;
+        } else {
+          value = resolved;
+        }
       }
       if (key === 'actionBarSize' && typeof value === 'number' && value > 4096) {
         const resolved = table.resolve(value);
@@ -42483,6 +42593,20 @@ export function loadThemeFromStyleId(vm, styleId) {
     }
   };
   apply(styleId);
+  store.$explicitKeys = explicitKeys;
+  // 样式里的值还可能是主题属性引用（?attr/xxx），例如 Binary Eye 的
+  // android:windowBackground=?attr/colorSurface 会留下 colorSurface 的 attr id；
+  // 所有属性合入后再按最终 store 解析一次，否则窗口底色解析不到颜色。
+  for (const [key, value] of Object.entries(store)) {
+    if (typeof value !== 'number') continue;
+    const id = value >>> 0;
+    if (id < 0x01000000 || id > 0x7fffffff) continue;
+    const entry = table.getEntry(id);
+    const refKey = entry?.key || FRAMEWORK_ATTR_KEYS.get(id);
+    if (!refKey || refKey === key) continue;
+    const target = store[refKey];
+    if (target !== undefined && target !== value) store[key] = target;
+  }
   if (store.colorSurface === undefined) {
     store.colorSurface = typeof store.colorBackground === 'number' ? store.colorBackground : 0xffffffff;
   }

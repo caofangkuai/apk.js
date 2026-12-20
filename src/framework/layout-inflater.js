@@ -49,6 +49,12 @@ const VIEW_CLASSES = {
   ProgressBar,
 };
 
+// 复选框/单选/开关这类 CompoundButton 没有 Button 的实心圆角底。这里按类名
+// 后缀识别（含各平台的同名外观类），避免写具体包名。
+function isCompoundButtonTag(name) {
+  return /(?:CheckBox|RadioButton|Switch|SwitchCompat|SwitchMaterial|MaterialSwitch)$/.test(String(name || ''));
+}
+
 const RESOLVED_CLASSES = {
   'android.view.View': View,
   'android.view.ViewGroup': ViewGroup,
@@ -302,6 +308,52 @@ export function coerceLayoutParams(params) {
   return out;
 }
 
+/** 把 `table.getStyleAttributes()` 里的原始值还原成 AttributeSet 项形状。 */
+function styleValueToAttribute(resId, name, raw) {
+  if (raw === null || raw === undefined) return null;
+  let value = raw;
+  let data = 0;
+  let dataType = 0x10;
+  if (typeof raw === 'string') {
+    dataType = 0x03;
+    if (raw.startsWith('#')) {
+      dataType = 0x1d;
+    }
+  } else if (typeof raw === 'boolean') {
+    dataType = 0x12;
+    data = raw ? -1 : 0;
+    value = raw;
+  } else if (typeof raw === 'number') {
+    const numeric = raw >>> 0;
+    if ((numeric >= 0x01000000 && numeric < 0x02000000) || (numeric >= 0x7f000000 && numeric <= 0x7fffffff)) {
+      dataType = 0x01;
+      data = numeric;
+      value = { reference: numeric };
+    } else {
+      data = raw | 0;
+    }
+  } else if (typeof raw === 'object') {
+    if (raw.dimension !== undefined) {
+      dataType = 0x05;
+      data = raw.raw ?? 0;
+      value = { dimension: raw.dimension };
+    } else if (raw.fraction !== undefined) {
+      dataType = 0x06;
+      data = raw.raw ?? 0;
+      value = { fraction: raw.fraction };
+    } else if (raw.reference !== undefined) {
+      dataType = 0x01;
+      data = raw.reference >>> 0;
+      value = { reference: raw.reference >>> 0 };
+    } else if (raw.value !== undefined) {
+      return styleValueToAttribute(resId, name, raw.value);
+    } else {
+      return null;
+    }
+  }
+  return { name, resId, value, data, dataType };
+}
+
 export class LayoutInflater {
   constructor(context) {
     this.context = context;
@@ -515,7 +567,10 @@ export class LayoutInflater {
     // Factory2/Factory 先于默认映射：AppCompat 依赖它把 TextView/ImageView
     // 替换成 AppCompat 系列，应用随后会强转成这些类型。
     const factoryView = this.createViewWithFactory(tag, node, parent);
-    if (factoryView) return factoryView;
+    if (factoryView) {
+      if (isCompoundButtonTag(tag) && !(node.attrs || []).some((a) => a.name === 'background')) factoryView.background = null;
+      return factoryView;
+    }
     const fullName = tag.includes('.') ? tag : `android.widget.${tag}`;
     if (fullName === 'android.view.ViewStub' || fullName === 'android.widget.ViewStub') {
       const stub = new ViewStub(this.context);
@@ -531,10 +586,16 @@ export class LayoutInflater {
       fallback.$unknownTag = fullName;
       fallback.$descriptor = `L${fullName.replace(/\./g, '/')};`;
       this.runDexConstructor(fallback, node);
+      if (isCompoundButtonTag(fullName) && !(node.attrs || []).some((a) => a.name === 'background')) fallback.background = null;
       return fallback;
     }
     const view = new ctor(this.context);
     this.runDexConstructor(view, node);
+    if (isCompoundButtonTag(fullName) && !(node.attrs || []).some((a) => a.name === 'background')) {
+      // 这些控件走 DEX 构造器时宿主基类常回退到 Button，继承了实心圆角
+      // 按钮底；复合按钮默认透明底（只有 track/thumb），除非 XML 显式给了 background。
+      view.background = null;
+    }
     return view;
   }
 
@@ -627,6 +688,33 @@ export class LayoutInflater {
   buildAttributeSet(node) {
     const vm = this.context?.vm || this.context?.$vm || this.vm || null;
     if (!vm || !node) return null;
+    // 把样式（style）里的属性合并进 AttributeSet 的副本：AOSP 的资源加载会让
+    // ViewGroup.LayoutParams 的 DEX 构造器从 AttributeSet 读到 style 里声明的
+    // layout_gravity / layout_margin 等；只给宿主 inflater 解析、不给它们看，
+    // 混淆后的 LayoutParams 字段就保持默认值（FAB 的 bottom|end 变成 0）。
+    const table = this.resources?.table || null;
+    const styleAttr = (node.attrs || []).find((attr) => attr.name === 'style');
+    if (styleAttr && table?.getStyleAttributes) {
+      let styleId = styleAttr.value;
+      if (styleId && typeof styleId === 'object' && styleId.reference !== undefined) styleId = styleId.reference;
+      else if (typeof styleId === 'string' && this.resources.resolveName) styleId = this.resources.resolveName(styleId);
+      if (typeof styleId === 'number' && styleId) {
+        const existing = new Set((node.attrs || []).map((a) => (a.resId >>> 0)).filter(Boolean));
+        const styleAttrs = table.getStyleAttributes(styleId >>> 0);
+        if (styleAttrs?.size) {
+          const merged = [...(node.attrs || [])];
+          for (const [attrId, raw] of styleAttrs) {
+            const id = attrId >>> 0;
+            if (existing.has(id)) continue;
+            const entry = table.getEntry?.(id);
+            const name = entry?.key || `attr_${id.toString(16)}`;
+            const synth = styleValueToAttribute(id, name, raw);
+            if (synth) merged.push(synth);
+          }
+          if (merged.length !== (node.attrs || []).length) node = { ...node, attrs: merged };
+        }
+      }
+    }
     const object = vm.allocateRawObject('Landroid/util/AttributeSet;');
     object.$peer = {
       $descriptor: 'Landroid/util/AttributeSet;',
@@ -689,13 +777,32 @@ export class LayoutInflater {
     const raw = (id) => attributes.get(id >>> 0);
     const resolveRaw = (value) => {
       if (value && typeof value === 'object' && value.reference !== undefined) {
-        const resolved = this.resources.resolve?.(value.reference >>> 0);
+        const refId = value.reference >>> 0;
+        // 样式里的 `?attr/colorSecondaryContainer` 这类引用会在资源表里留下
+        // attr 条目（typeName='attr'），必须查当前主题值；直接 resources.resolve
+        // 拿不到颜色，backgroundTint 就会变成 attr id 而不是主题色。
+        const entry = table.getEntry?.(refId);
+        if (entry?.typeName === 'attr' || entry?.key && refId >= 0x01000000) {
+          const themeValue = this.resources?.vm?.themeAttributes?.[entry.key];
+          if (themeValue !== undefined && themeValue !== null) return themeValue;
+        }
+        const resolved = this.resources.resolve?.(refId);
         return resolved === null || resolved === undefined ? value : resolved;
       }
       if (typeof value === 'string' && value.startsWith('@') && this.resources.resolveName) {
         const resolved = this.resources.resolveName(value);
         if (resolved !== null && resolved !== undefined && resolved !== value) {
           return typeof resolved === 'number' ? (this.resources.resolve?.(resolved) ?? resolved) : resolved;
+        }
+      }
+      if (typeof value === 'number') {
+        const id = value >>> 0;
+        if (id >= 0x01000000 && id <= 0x7fffffff) {
+          const entry = table.getEntry?.(id);
+          if (entry?.typeName === 'attr') {
+            const themeValue = this.resources?.vm?.themeAttributes?.[entry.key];
+            if (themeValue !== undefined && themeValue !== null) return themeValue;
+          }
         }
       }
       return value;
@@ -751,6 +858,19 @@ export class LayoutInflater {
       view.background = background;
     }
     if (has(ATTR_IDS.backgroundTint)) view.backgroundTint = asInt(raw(ATTR_IDS.backgroundTint)) >>> 0;
+    else {
+      // 资源里库自带一份同名的 app 属性（如 `<item name="backgroundTint">
+      // ?attr/colorSecondaryContainer</item>`），id 不是 framework 的
+      // android:backgroundTint；按属性名兜底找一次。
+      for (const [aid, value] of attributes) {
+        const key = table.getEntry?.(aid >>> 0)?.key;
+        if (key !== 'backgroundTint') continue;
+        const resolved = resolveRaw(value);
+        if (typeof resolved === 'number') view.backgroundTint = resolved >>> 0;
+        else if (resolved) view.backgroundTintList = resolved;
+        break;
+      }
+    }
     if (has(ATTR_IDS.visibility)) view.visibility = asInt(raw(ATTR_IDS.visibility));
 
     if (has(ATTR_IDS.padding)) {
@@ -795,9 +915,15 @@ export class LayoutInflater {
     const resources = this.resources;
     const density = resources.density || 1;
 
-    const params = view instanceof ViewGroup
-      ? view.generateDefaultLayoutParams?.() || { width: -2, height: -2 }
-      : { width: -2, height: -2 };
+    // 已经有布局参数时以它为底：<include> 会在根视图 inflate 完后再调一次
+    // applyAttributes（传的是 include 标签本身），若这时重新按默认参数建 lp，
+    // 会把被包含布局根上的 layout_height="?attr/actionBarSize" 等冲掉，
+    // 整页 Toolbar 就变成 MATCH_PARENT。include 标签自己写了 layout_* 时下面
+    // 照常覆盖，与 AOSP 一致。
+    const params = view.layoutParams
+      || (view instanceof ViewGroup
+        ? view.generateDefaultLayoutParams?.() || { width: -2, height: -2 }
+        : { width: -2, height: -2 });
     const lp = {
       width: -2,
       height: -2,

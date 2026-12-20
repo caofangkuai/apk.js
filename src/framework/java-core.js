@@ -971,6 +971,20 @@ export const JAVA_CORE_CLASSES = {
         self.$exceptionMessage = text;
         if (self.object) self.object.$exceptionMessage = text;
       },
+      '<init>(Ljava/lang/Throwable;)V': (self, [cause]) => {
+        self.cause = cause ?? null;
+        let text = null;
+        if (cause !== null && cause !== undefined) {
+          const peer = cause.$peer;
+          if (peer?.message !== null && peer?.message !== undefined) text = String(peer.message);
+          else if (cause.message !== null && cause.message !== undefined) text = String(cause.message);
+          else if (cause.$exceptionMessage !== null && cause.$exceptionMessage !== undefined) text = String(cause.$exceptionMessage);
+          else text = 'Throwable';
+        }
+        self.message = text;
+        self.$exceptionMessage = text;
+        if (self.object) self.object.$exceptionMessage = text;
+      },
       'getMessage()Ljava/lang/String;': (self) => (self.message === null || self.message === undefined ? null : self.message),
       'getLocalizedMessage()Ljava/lang/String;': (self) => self.message ?? null,
       'toString()Ljava/lang/String;': (self) => self.message ?? 'Throwable',
@@ -1086,6 +1100,7 @@ export const JAVA_CORE_CLASSES = {
   'Ljava/lang/RuntimeException;': nativeDef('Ljava/lang/RuntimeException;', { super: 'Ljava/lang/Exception;' }),
   'Ljava/lang/IllegalStateException;': nativeDef('Ljava/lang/IllegalStateException;', { super: 'Ljava/lang/RuntimeException;' }),
   'Landroid/content/ActivityNotFoundException;': nativeDef('Landroid/content/ActivityNotFoundException;', { super: 'Ljava/lang/RuntimeException;' }),
+  'Landroid/content/pm/PackageManager$NameNotFoundException;': nativeDef('Landroid/content/pm/PackageManager$NameNotFoundException;', { super: 'Ljava/lang/Exception;' }),
   'Ljava/lang/NoSuchMethodException;': nativeDef('Ljava/lang/NoSuchMethodException;', { super: 'Ljava/lang/ReflectiveOperationException;' }),
   'Ljava/lang/NoSuchFieldException;': nativeDef('Ljava/lang/NoSuchFieldException;', { super: 'Ljava/lang/ReflectiveOperationException;' }),
   'Ljava/lang/ReflectiveOperationException;': nativeDef('Ljava/lang/ReflectiveOperationException;', { super: 'Ljava/lang/Exception;' }),
@@ -3243,6 +3258,8 @@ JAVA_CORE_CLASSES['Ljava/util/concurrent/ThreadPoolExecutor;'] = nativeDef('Ljav
     'setKeepAliveTime(JLjava/util/concurrent/TimeUnit;)V': () => undefined,
     'getQueue()Ljava/util/concurrent/BlockingQueue;': (self) => self.queue ?? null,
     'purge()V': () => undefined,
+    'setRejectedExecutionHandler(Ljava/util/concurrent/RejectedExecutionHandler;)V': () => undefined,
+    'getRejectedExecutionHandler()Ljava/util/concurrent/RejectedExecutionHandler;': (self) => self.rejectedHandler ?? null,
   },
 });
 
@@ -21878,5 +21895,90 @@ JAVA_CORE_CLASSES['Ljava/util/concurrent/locks/LockSupport;'] = nativeDef('Ljava
     },
     'unpark(Ljava/lang/Thread;)V': () => undefined,
     'getBlocker(Ljava/lang/Thread;)Ljava/lang/Object;': () => null,
+  },
+});
+
+JAVA_CORE_CLASSES['Landroid/util/ArrayMap;'] = nativeDef('Landroid/util/ArrayMap;', {
+  super: 'Ljava/lang/Object;',
+  interfaces: ['Ljava/util/Map;'],
+  ctor: peerClass(function () {
+    this.map = new Map();
+  }, { map: new Map() }),
+  methods: Object.assign(mapMethods(), {
+    'keyAt(I)Ljava/lang/Object;': (self, [index]) => {
+      const slots = [...(self.map?.keys() || [])];
+      const slot = slots[Number(index) | 0];
+      if (slot === undefined) return null;
+      return self.rawKeys?.has(slot) ? self.rawKeys.get(slot) : slot;
+    },
+    'valueAt(I)Ljava/lang/Object;': (self, [index]) => {
+      const values = [...(self.map?.values() || [])];
+      const value = values[Number(index) | 0];
+      return value === undefined ? null : value;
+    },
+    'setValueAt(ILjava/lang/Object;)Ljava/lang/Object;': (self, [index, value]) => {
+      const slots = [...(self.map?.keys() || [])];
+      const slot = slots[Number(index) | 0];
+      if (slot === undefined) return null;
+      const previous = self.map.get(slot);
+      self.map.set(slot, value ?? null);
+      return previous ?? null;
+    },
+    'indexOfKey(Ljava/lang/Object;)I': (self, [key], vm) => {
+      const slot = findValueSlot(self, key, vm) ?? mapKey(key, vm);
+      return self.map?.has(slot) ? [...self.map.keys()].indexOf(slot) : -1;
+    },
+    'indexOfValue(Ljava/lang/Object;)I': (self, [value], vm) => {
+      let index = 0;
+      for (const current of self.map?.values() || []) {
+        if (valuesEqual(current, value, vm)) return index;
+        index++;
+      }
+      return -1;
+    },
+    'removeAt(I)Ljava/lang/Object;': (self, [index]) => {
+      const slots = [...(self.map?.keys() || [])];
+      const slot = slots[Number(index) | 0];
+      if (slot === undefined) return null;
+      const previous = self.map.get(slot);
+      self.map.delete(slot);
+      self.rawKeys?.delete(slot);
+      return previous ?? null;
+    },
+    'append(Ljava/lang/Object;Ljava/lang/Object;)V': (self, [key, value], vm) => {
+      const slot = mapKey(key, vm);
+      self.map.set(slot, value ?? null);
+      (self.rawKeys ||= new Map()).set(slot, key);
+    },
+    'ensureCapacity(I)V': () => undefined,
+    'trimToSize()V': () => undefined,
+  }),
+});
+
+JAVA_CORE_CLASSES['Ljava/util/logging/Logger;'] = nativeDef('Ljava/util/logging/Logger;', {
+  super: 'Ljava/lang/Object;',
+  ctor: peerClass(function () { this.name = ''; }, { name: '' }),
+  methods: {
+    'log(Ljava/util/logging/Level;Ljava/lang/String;)V': () => undefined,
+    'log(Ljava/util/logging/Level;Ljava/lang/String;[Ljava/lang/Object;)V': () => undefined,
+    'log(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/Throwable;)V': () => undefined,
+    'info(Ljava/lang/String;)V': () => undefined,
+    'fine(Ljava/lang/String;)V': () => undefined,
+    'warning(Ljava/lang/String;)V': () => undefined,
+    'severe(Ljava/lang/String;)V': () => undefined,
+    'isLoggable(Ljava/util/logging/Level;)Z': () => 0,
+    'setLevel(Ljava/util/logging/Level;)V': () => undefined,
+  },
+  staticMethods: {
+    'getLogger(Ljava/lang/String;)Ljava/util/logging/Logger;': (_self, [name], vm) => {
+      const object = vm.allocateRawObject('Ljava/util/logging/Logger;');
+      object.$peer = { vm, name: jsString(name) };
+      return object;
+    },
+    'getLogger(Ljava/lang/String;Ljava/lang/String;)Ljava/util/logging/Logger;': (_self, [name], vm) => {
+      const object = vm.allocateRawObject('Ljava/util/logging/Logger;');
+      object.$peer = { vm, name: jsString(name) };
+      return object;
+    },
   },
 });

@@ -30,6 +30,23 @@ export class ActivityHost {
     if (this.window) return;
     const context = contextFacade(this.vm);
     this.decorView = new DecorView(context, this.screen);
+    // 深色主题下状态栏/导航栏跟随主题（Material 深色默认透明状态栏 + 黑色导航栏）；
+    // DecorView 里原来写死的浅色会把深色页面的顶部/底部切成白条。
+    const theme = this.vm?.themeAttributes || {};
+    const explicit = theme.$explicitKeys;
+    if (theme.isLightTheme === false) {
+      // 只覆盖主题里**显式声明**的窗口属性：没写这些属性的页面保持旧的默认
+      // DecorView 颜色，避免既有截图基线无谓漂移。
+      if (explicit?.has('statusBarColor') && typeof theme.statusBarColor === 'number') {
+        this.decorView.statusBarColor = theme.statusBarColor >>> 0;
+      }
+      if (explicit?.has('navigationBarColor') && typeof theme.navigationBarColor === 'number') {
+        this.decorView.navigationBarColor = theme.navigationBarColor >>> 0;
+      }
+      if (explicit?.has('windowBackground') && typeof theme.windowBackground === 'number' && (theme.windowBackground >>> 24) >= 0x80) {
+        this.decorView.background = { type: 'color', color: theme.windowBackground >>> 0 };
+      }
+    }
     this.decorView.$scheduleLayout = () => {
       this._pendingRelayout = true;
       if (this._inLayout || measureDepth > 0) return;

@@ -3,8 +3,8 @@
 > 本文件由 `npm run docs:coverage` 生成，请勿手工修改。
 
 - 源文件：23
-- 注册的 native 类：589
-- 方法/构造函数键（静态统计）：14771
+- 注册的 native 类：593
+- 方法/构造函数键（静态统计）：14797
 
 ## Native 类清单
 
@@ -64,6 +64,7 @@
 | `Landroid/content/pm/PackageInfo;` | registry.js |
 | `Landroid/content/pm/PackageItemInfo;` | registry.js |
 | `Landroid/content/pm/PackageManager;` | registry.js |
+| `Landroid/content/pm/PackageManager$NameNotFoundException;` | java-core.js |
 | `Landroid/content/pm/ResolveInfo;` | registry.js |
 | `Landroid/content/pm/ShortcutInfo;` | registry.js |
 | `Landroid/content/pm/ShortcutInfo$Builder;` | registry.js |
@@ -239,6 +240,7 @@
 | `Landroid/text/style/ImageSpan;` | java-core.js |
 | `Landroid/text/TextPaint;` | registry.js |
 | `Landroid/text/TextUtils;` | registry.js |
+| `Landroid/util/ArrayMap;` | java-core.js |
 | `Landroid/util/AttributeSet;` | registry.js |
 | `Landroid/util/Base64;` | registry.js |
 | `Landroid/util/DisplayMetrics;` | registry.js |
@@ -332,6 +334,7 @@
 | `Landroid/widget/AbsListView;` | registry.js |
 | `Landroid/widget/AbsoluteLayout;` | registry.js |
 | `Landroid/widget/AbsoluteLayout$LayoutParams;` | registry.js |
+| `Landroid/widget/AbsSeekBar;` | registry.js |
 | `Landroid/widget/Adapter;` | registry.js |
 | `Landroid/widget/AdapterView;` | registry.js |
 | `Landroid/widget/AdapterViewFlipper;` | registry.js |
@@ -560,6 +563,7 @@
 | `Ljava/util/List;` | java-core.js |
 | `Ljava/util/ListIterator;` | java-core.js |
 | `Ljava/util/Locale;` | java-core.js |
+| `Ljava/util/logging/Logger;` | java-core.js |
 | `Ljava/util/Map;` | java-core.js |
 | `Ljava/util/Map$Entry;` | java-core.js |
 | `Ljava/util/Objects;` | java-core.js |

@@ -612,6 +612,9 @@ export class RadioButton extends Button {
     super(context);
     this.$descriptor = 'Landroid/widget/RadioButton;';
     this.checked = false;
+    // CompoundButton 没有 Button 的实心圆角底：真实控件是单选/勾选图标 + 透明底。
+    // 继承 Button 会带上 defaultButtonBackground，在深色表单里画出整条亮灰色块。
+    this.background = null;
   }
 }
 
@@ -620,6 +623,7 @@ export class CheckBox extends Button {
     super(context);
     this.$descriptor = 'Landroid/widget/CheckBox;';
     this.checked = false;
+    this.background = null;
   }
 }
 
@@ -636,6 +640,7 @@ export class Switch extends Button {
     super(context);
     this.$descriptor = 'Landroid/widget/Switch;';
     this.checked = false;
+    this.background = null;
   }
 }
 

@@ -113,6 +113,9 @@ export class Resources {
     const initDensity = vm?.engine?.options?.density ?? apk?.density ?? 1;
     const initW = vm?.engine?.options?.width ?? 360;
     const initH = vm?.engine?.options?.height ?? 640;
+    // 设备区域设置：默认沿用原来的 zh-CN，但允许 Engine/调用方通过
+    // options.locale（如 'en-US'）选择资源变体，用于对拍英文官方截图。
+    const initLocale = vm?.engine?.options?.locale || vm?.locale || 'zh-CN';
     this.density = initDensity;
     this.displayMetrics = {
       widthPixels: initW,
@@ -129,11 +132,11 @@ export class Resources {
       : (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches);
     this.nightMode = initNight;
     if (this.table && typeof this.table.setConfig === 'function') {
-      this.table.setConfig('zh-CN', initDensity, initNight);
+      this.table.setConfig(initLocale, initDensity, initNight);
     }
     this._config = {
       orientation: 1,
-      locale: 'zh-CN',
+      locale: initLocale,
       uiMode: 0x11,
       fontScale: 1,
       screenLayout: 0x02,
