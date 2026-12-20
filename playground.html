@@ -115,9 +115,11 @@
     }
     #screen {
       display: block;
-      width: 100%;
-      height: auto;
-      aspect-ratio: 360 / 640;
+      /* 模拟器会把画布的显示尺寸写成内联 px（设备宽度），在手机上容器比它窄，
+         不覆盖就会被 screen-wrap 的 overflow:hidden 裁掉右边。这里强制跟随容器，
+         高度按画布自身的宽高比自适应（切换设备分辨率后比例也会跟着变）。 */
+      width: 100% !important;
+      height: auto !important;
       background: #000;
       touch-action: none;
     }
