@@ -410,6 +410,14 @@ export class LayoutInflater {
     try {
       const view = this.createView(node, parent);
       if (theme?.attributes) view.$themeAttributes = theme.attributes;
+      // 传统 ActionBar 的标题/菜单是 Toolbar 内部用 DEX 创建的，拿不到标签主题；
+      // 记下 actionBarTheme 覆盖值供 TextView/ImageView 绘制时继承，而不改动全局主题。
+      const actionBarOverlayStyle = actionBarThemeStyleForNode(node, vm);
+      if (actionBarOverlayStyle) {
+        const borrowed = applyViewThemeOverlay(vm, { attrs: [{ resId: ATTR_IDS.theme, value: actionBarOverlayStyle }] });
+        if (borrowed?.attributes) view.$actionBarThemeAttributes = borrowed.attributes;
+        borrowed?.restore?.();
+      }
       this.applyAttributes(view, node);
       if (view instanceof ViewGroup || typeof view.addView === 'function') {
         for (const childNode of node.children) {
@@ -695,9 +703,7 @@ export class LayoutInflater {
     const table = this.resources?.table || null;
     const styleAttr = (node.attrs || []).find((attr) => attr.name === 'style');
     if (styleAttr && table?.getStyleAttributes) {
-      let styleId = styleAttr.value;
-      if (styleId && typeof styleId === 'object' && styleId.reference !== undefined) styleId = styleId.reference;
-      else if (typeof styleId === 'string' && this.resources.resolveName) styleId = this.resources.resolveName(styleId);
+      const styleId = resolveStyleReference(styleAttr, this.resources);
       if (typeof styleId === 'number' && styleId) {
         const existing = new Set((node.attrs || []).map((a) => (a.resId >>> 0)).filter(Boolean));
         const styleAttrs = table.getStyleAttributes(styleId >>> 0);
@@ -765,9 +771,7 @@ export class LayoutInflater {
     if (!styleAttr) return;
     const table = this.resources?.table;
     if (!table?.getStyleAttributes) return;
-    let styleId = styleAttr.value;
-    if (styleId && typeof styleId === 'object' && styleId.reference !== undefined) styleId = styleId.reference;
-    else if (typeof styleId === 'string' && this.resources.resolveName) styleId = this.resources.resolveName(styleId);
+    const styleId = resolveStyleReference(styleAttr, this.resources);
     if (typeof styleId !== 'number' || !styleId) return;
     const attributes = table.getStyleAttributes(styleId >>> 0);
     if (!attributes || !attributes.size) return;
@@ -1280,15 +1284,19 @@ const VIEW_THEME_ATTR_KEYS = new Map([
 function viewThemeStyleId(node, resources) {
   if (!node?.attrs || !resources?.table) return 0;
   const attr = node.attrs.find((a) => (a.resId >>> 0) === ATTR_IDS.theme || a.name === 'theme');
-  if (!attr) return 0;
-  const value = attr.value;
-  if (value && typeof value === 'object' && value.reference !== undefined) return value.reference >>> 0;
-  if (typeof value === 'number') return value >>> 0;
-  if (typeof value === 'string') {
-    const match = /(?:0x([0-9a-fA-F]+)|(\d+))$/.exec(value);
-    if (match) return (match[1] ? parseInt(match[1], 16) : parseInt(match[2], 10)) >>> 0;
-  }
-  return (attr.data >>> 0) || 0;
+  if (attr) return resolveStyleReference(attr, resources);
+  return 0;
+}
+
+function actionBarThemeStyleForNode(node, vm) {
+  const styleAttr = (node?.attrs || []).find((a) => a.name === 'style');
+  const theme = vm?.themeAttributes;
+  if (!styleAttr || !theme?.$attrReferences) return 0;
+  const nodeStyleId = resolveStyleReference(styleAttr, vm.resources);
+  const actionBarStyleId = theme.$attrReferences.actionBarStyle;
+  if (!nodeStyleId || !actionBarStyleId || (nodeStyleId >>> 0) !== (actionBarStyleId >>> 0)) return 0;
+  const overlay = theme.$attrReferences.actionBarTheme;
+  return typeof overlay === 'number' ? overlay >>> 0 : 0;
 }
 
 function applyViewThemeOverlay(vm, node) {
@@ -1348,10 +1356,60 @@ function applyViewThemeOverlay(vm, node) {
   };
 }
 
+/** 解析 style 属性：可能是直接的 @style/id，也可能是主题里的 ?attr/xxx 引用。 */
+function resolveStyleReference(attr, resources) {
+  if (!attr) return 0;
+  let id = 0;
+  const value = attr.value;
+  if (value && typeof value === 'object' && value.reference !== undefined) id = value.reference >>> 0;
+  else if (typeof value === 'number') id = value >>> 0;
+  else if (typeof value === 'string') {
+    const resolved = resources?.resolveName?.(value);
+    if (typeof resolved === 'number') id = resolved >>> 0;
+    else {
+      const match = /(?:0x([0-9a-fA-F]+)|(\d+))$/.exec(value);
+      if (match) id = (match[1] ? parseInt(match[1], 16) : parseInt(match[2], 10)) >>> 0;
+    }
+  }
+  if (!id && (attr.data >>> 0) > 0) id = attr.data >>> 0;
+  if (!id) return 0;
+  const table = resources?.table;
+  for (let depth = 0; depth < 4; depth += 1) {
+    const entry = table?.getEntry?.(id);
+    const systemAttr = !entry && id >= 0x01000000 && id < 0x02000000;
+    if (entry?.typeName !== 'attr' && !systemAttr) break;
+    const key = entry?.key;
+    if (!key) break;
+    const store = resources?.vm?.themeAttributes;
+    const ref = store?.$attrReferences?.[key];
+    const themed = store?.[key];
+    let nextId = 0;
+    if (typeof ref === 'number') {
+      const refEntry = table?.getEntry?.(ref >>> 0);
+      if (refEntry?.typeName === 'style' || refEntry?.bag) nextId = ref >>> 0;
+    }
+    if (!nextId && typeof themed === 'number') {
+      const themedEntry = table?.getEntry?.(themed >>> 0);
+      if (themedEntry?.typeName === 'style' || themedEntry?.bag) nextId = themed >>> 0;
+    }
+    if (!nextId || nextId === id) break;
+    id = nextId;
+  }
+  const entry = table?.getEntry?.(id);
+  if (entry?.typeName === 'attr') return 0;
+  return id;
+}
+
 function resolveAttrValue(attr, resources) {
   const value = attr.value;
   if (value && typeof value === 'object' && value.reference !== undefined) {
-    return resources.resolve(value.reference);
+    const refId = value.reference >>> 0;
+    const entry = resources?.table?.getEntry?.(refId);
+    if (entry?.typeName === 'attr') {
+      const themed = resources.resolveThemedAttr?.(refId) ?? resources?.vm?.themeAttributes?.[entry.key];
+      if (themed !== undefined && themed !== null) return themed;
+    }
+    return resources.resolve(refId);
   }
   if (attr.dataType === 0x02 && (attr.data >>> 0) > 0 && resources?.table) {
     const entry = resources.table.getEntry(attr.data >>> 0);
@@ -1359,8 +1417,21 @@ function resolveAttrValue(attr, resources) {
     const themeAttrs = resources?.vm?.themeAttributes;
     const themeValue = key ? themeAttrs?.[key] : undefined;
     if (themeValue !== undefined && themeValue !== null) {
-      if (typeof themeValue === 'number') return themeValue;
+      // 主题值也可以是字符串（?attr/selectableItemBackground 通常指向
+      // res/drawable/*.xml），不能只接受 number/dimension，否则字符串会被
+      // 丢弃并退回 attr id，随后被当成颜色画成整块半透明蓝。
+      if (typeof themeValue === 'number') {
+        const target = resources.table.getEntry(themeValue >>> 0);
+        if (target?.typeName === 'attr' || (themeValue >>> 0) >= 0x01010000 && (themeValue >>> 0) < 0x02000000) {
+          const nested = target?.key
+            ? resources.vm?.themeAttributes?.[target.key]
+            : resources.resolveThemedAttr?.(themeValue >>> 0);
+          if (nested !== undefined && nested !== null) return nested;
+        }
+        return themeValue;
+      }
       if (typeof themeValue === 'object' && themeValue.dimension !== undefined) return themeValue;
+      return themeValue;
     }
     if (key === 'actionBarSize') return { dimension: { value: 56, unit: 'dp', raw: 1 } };
   }

@@ -514,23 +514,42 @@ function unwrapFormatValue(value) {
 
 export function formatStringArgs(template, args) {
   let index = 0;
-  return template.replace(/%(\d+\$)?([sdifxX%])/g, (match, positional, type) => {
-    if (type === '%') return '%';
-    const explicit = positional ? parseInt(positional, 10) - 1 : index++;
-    const value = unwrapFormatValue(args[explicit]);
-    switch (type) {
-      case 'd':
-        return String(Math.trunc(Number(value) || 0));
-      case 'f':
-        return Number(value || 0).toFixed(6).replace(/0+$/, '').replace(/\.$/, '.0');
-      case 'x':
-        return (Number(value) | 0).toString(16);
-      case 'X':
-        return (Number(value) | 0).toString(16).toUpperCase();
-      default:
-        return String(value ?? '');
-    }
-  });
+  // 支持位置参数（%1$d）、宽度/精度（%1d、%02d、%.2f）和常见标志；
+  // 设备信息页的版权串是 `(c) 2016 - %1d`（宽度 1 的十进制，不是位置参数）。
+  return template.replace(/%(?:(\d+)\$)?([-#+ 0,(]*)(\d+)?(?:\.(\d+))?([a-zA-Z%])/g,
+    (match, positional, flags, width, precision, rawType) => {
+      const type = rawType.toLowerCase();
+      if (type === '%') return '%';
+      const explicit = positional ? parseInt(positional, 10) - 1 : index++;
+      const value = unwrapFormatValue(args[explicit]);
+      let out;
+      switch (type) {
+        case 'd':
+          out = String(Math.trunc(Number(value) || 0));
+          break;
+        case 'f': {
+          const digits = precision !== undefined ? Number(precision) : 6;
+          out = Number(value || 0).toFixed(digits);
+          if (precision === undefined) out = out.replace(/0+$/, '').replace(/\.$/, '.0');
+          break;
+        }
+        case 'x':
+        case 'o':
+          out = (Number(value) | 0).toString(16);
+          break;
+        default:
+          out = String(value ?? '');
+      }
+      if (rawType === 'X') out = out.toUpperCase();
+      if (width && precision === undefined) {
+        const wanted = Number(width);
+        if (wanted > out.length) {
+          const pad = flags.includes('0') && !flags.includes('-') ? '0' : ' ';
+          out = flags.includes('-') ? out.padEnd(wanted, pad) : out.padStart(wanted, pad);
+        }
+      }
+      return out;
+    });
 }
 
 export function resolveResourceValue(value, resources) {

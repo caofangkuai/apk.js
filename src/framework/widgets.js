@@ -28,6 +28,24 @@ function vectorIntrinsicSize(drawable) {
   return { width, height };
 }
 
+/** 复合 drawable（按钮/文本两侧图标）的固有尺寸，宿主 bitmap/peer 或资源 drawable 都能算。 */
+function compoundDrawableSize(drawable) {
+  if (!drawable) return null;
+  const vector = vectorIntrinsicSize(drawable);
+  if (vector?.width && vector?.height) return vector;
+  const peer = drawable.$peer || drawable.peer || null;
+  const resource = drawable.resource || peer?.resource || null;
+  const bitmap = drawable.bitmap || resource?.bitmap || peer?.bitmap || null;
+  const image = bitmap?.image || peer?.image || null;
+  let width = Number(peer?.intrinsicWidth || drawable.intrinsicWidth || bitmap?.width || image?.width) || 0;
+  let height = Number(peer?.intrinsicHeight || drawable.intrinsicHeight || bitmap?.height || image?.height) || 0;
+  if ((!width || !height) && peer?.bounds) {
+    width = width || Math.max(0, (peer.bounds.right | 0) - (peer.bounds.left | 0));
+    height = height || Math.max(0, (peer.bounds.bottom | 0) - (peer.bounds.top | 0));
+  }
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
 const FRAMEWORK_TEXT_COLOR_KEYS = new Map([
   [0x01010036, 'textColorPrimary'],
   [0x01010037, 'textColorSecondary'],
@@ -117,13 +135,105 @@ export function resolveStateListColor(list, stateSet = []) {
 }
 
 /** 未显式 setTextColor 的 TextView 应继承主题的文字颜色，否则深色主题下会是黑底黑字。 */
-function themeDefaultTextColor(vm) {
-  const attrs = vm?.themeAttributes;
-  const candidates = [attrs?.textColorPrimary, attrs?.colorOnSurface, attrs?.colorOnBackground];
-  for (const value of candidates) {
-    if (typeof value === 'number' && (value >>> 24) >= 0x80) return value >>> 0;
+/** 主题里的颜色可能是 @color/xxx 的 **ColorStateList 资源路径**（甚至带 overlay
+ * 视图主题的引用），必须查原始引用再取默认色，不能把字符串路径当无效跳过。 */
+function viewThemeAttributesFor(view) {
+  let cursor = view;
+  let guard = 0;
+  while (cursor && guard++ < 64) {
+    if (cursor.$themeAttributes) return cursor.$themeAttributes;
+    if (cursor.$actionBarThemeAttributes) return cursor.$actionBarThemeAttributes;
+    cursor = cursor.parent || null;
   }
-  return 0xff000000;
+  return null;
+}
+
+function actionBarThemeAttributesFor(view) {
+  let cursor = view;
+  let guard = 0;
+  while (cursor && guard++ < 64) {
+    if (cursor.$actionBarThemeAttributes) return cursor.$actionBarThemeAttributes;
+    cursor = cursor.parent || null;
+  }
+  return null;
+}
+
+function isViewLocalTheme(attrs, view) {
+  if (!attrs || !view) return false;
+  let cursor = view;
+  let guard = 0;
+  while (cursor && guard++ < 64) {
+    if (cursor.$themeAttributes === attrs || cursor.$actionBarThemeAttributes === attrs) return true;
+    cursor = cursor.parent || null;
+  }
+  return false;
+}
+
+function resolveThemeColorEntry(view, attrs, key) {
+  if (!attrs) return null;
+  const value = attrs[key];
+  const vm = view?.vm || view?.$vm;
+  if (typeof value === 'number') return value >>> 0;
+  // 只有视图级主题（overlay / actionBarTheme）才追 ColorStateList 资源路径；
+  // 全局主题保持旧口径，避免未显式设色的页面整体从黑字变成 #212121 基线漂移。
+  if (!isViewLocalTheme(attrs, view)) return null;
+  const ref = attrs.$attrReferences?.[key]
+    ?? (value && typeof value === 'object' ? value.reference : undefined);
+  if (typeof ref !== 'number') return null;
+  const list = vm?.resources?.getColorStateList?.(ref >>> 0);
+  if (list && typeof list.color === 'number') return list.color >>> 0;
+  const resolved = vm?.resources?.resolveColorValue?.(ref >>> 0);
+  if (typeof resolved === 'number') return resolved >>> 0;
+  return null;
+}
+
+function defaultTextBackgroundColor(view) {
+  let cursor = view;
+  let guard = 0;
+  while (cursor && guard++ < 32) {
+    const bg = cursor.background;
+    if (bg) {
+      if (typeof bg.color === 'number') return bg.color >>> 0;
+      if (bg.$peer && typeof bg.$peer.color === 'number') return bg.$peer.color >>> 0;
+      if (bg.$peer?.resource && typeof bg.$peer.resource.color === 'number') return bg.$peer.resource.color >>> 0;
+      if (bg.xml) return null;
+    }
+    cursor = cursor.parent || null;
+  }
+  return null;
+}
+
+function relativeLuminance(color) {
+  const value = color >>> 0;
+  return (0.299 * ((value >>> 16) & 0xff)
+    + 0.587 * ((value >>> 8) & 0xff)
+    + 0.114 * (value & 0xff)) / 255;
+}
+
+function themeDefaultTextColor(viewOrVm) {
+  const isView = viewOrVm && (viewOrVm.$themeAttributes || typeof viewOrVm.getDensity === 'function' || viewOrVm.parent !== undefined);
+  const inherited = isView ? viewThemeAttributesFor(viewOrVm) : null;
+  const attrs = inherited
+    || viewOrVm?.$themeAttributes
+    || viewOrVm?.vm?.themeAttributes
+    || viewOrVm?.$vm?.themeAttributes
+    || viewOrVm?.themeAttributes;
+  const view = isView ? viewOrVm : null;
+  let color = 0xff000000;
+  for (const key of ['textColorPrimary', 'colorOnSurface', 'colorOnBackground']) {
+    const value = resolveThemeColorEntry(view, attrs, key);
+    if (value !== null && (value >>> 24) >= 0x80) { color = value; break; }
+  }
+  // 默认文字落在深色实心容器（如 primary 色 ActionBar）上时自动用反色，
+  // 避免浅色主题的黑字压在绿色标题栏上难以辨认。
+  if (isView && !view.$textColorStateList && relativeLuminance(color) < 0.25) {
+    const bg = defaultTextBackgroundColor(view);
+    if (bg !== null && relativeLuminance(bg) < 0.55) {
+      const onPrimary = attrs?.colorOnPrimary;
+      color = typeof onPrimary === 'number' && relativeLuminance(onPrimary) > 0.5 ? onPrimary >>> 0 : 0xffffffff;
+    }
+  }
+  return color;
 }
 
 export class TextView extends View {
@@ -131,7 +241,7 @@ export class TextView extends View {
     super(context);
     this.text = '';
     this.textPaint = new Paint();
-    const themeTextColor = themeDefaultTextColor(this.vm);
+    const themeTextColor = themeDefaultTextColor(this);
     this.textPaint.color = themeTextColor;
     const defaultTextSize = 14 * this.getDensity();
     this.textPaint.textSize = defaultTextSize;
@@ -317,12 +427,8 @@ export class TextView extends View {
   compoundWidth(which) {
     let width = 0;
     for (const index of which) {
-      const drawable = this.compoundDrawables[index];
-      const size = drawable ? vectorIntrinsicSize(drawable) : null;
-      const drawableWidth = size?.width || drawable?.bitmap?.width || drawable?.$peer?.intrinsicWidth || 0;
-      if (drawableWidth > 0) {
-        width += drawableWidth + this.compoundDrawablePadding;
-      }
+      const size = compoundDrawableSize(this.compoundDrawables[index]);
+      if (size?.width > 0) width += size.width + this.compoundDrawablePadding;
     }
     return width;
   }
@@ -496,9 +602,20 @@ export class TextView extends View {
     } else {
       paint.shadow = null;
     }
-    if (!this.$explicitTextColor && !this.$textColorStateList && this.vm?.themeAttributes) {
-      const themed = themeDefaultTextColor(this.vm);
-      if (themed !== this.textColor) {
+    if (!this.$textColorStateList && this.vm?.themeAttributes) {
+      let themed = null;
+      if (this.$explicitTextColor) {
+        const actionBarTheme = actionBarThemeAttributesFor(this);
+        if (actionBarTheme) {
+          for (const key of ['textColorPrimary', 'colorOnSurface']) {
+            const value = resolveThemeColorEntry(this, actionBarTheme, key);
+            if (value !== null && (value >>> 24) >= 0x80) { themed = value; break; }
+          }
+        }
+      } else {
+        themed = themeDefaultTextColor(this);
+      }
+      if (themed !== null && themed !== this.textColor) {
         this.textColor = themed;
         this.textPaint.color = themed;
       }
@@ -560,12 +677,26 @@ export class TextView extends View {
 
     for (let i = 0; i < 4; i++) {
       const drawable = this.compoundDrawables[i];
-      if (drawable?.bitmap?.image) {
-        const bitmap = drawable.bitmap;
-        if (i === 0) canvas.drawBitmap(bitmap, this.paddingLeft, (height - bitmap.height) / 2, null);
-        else if (i === 3) canvas.drawBitmap(bitmap, width - this.paddingRight - bitmap.width, (height - bitmap.height) / 2, null);
-        else if (i === 1) canvas.drawBitmap(bitmap, (width - bitmap.width) / 2, this.paddingTop, null);
+      const size = compoundDrawableSize(drawable);
+      if (!size) continue;
+      let left = 0;
+      let top = 0;
+      if (i === 0) {
+        left = this.paddingLeft;
+        top = (height - size.height) / 2;
+      } else if (i === 3) {
+        left = width - this.paddingRight - size.width;
+        top = (height - size.height) / 2;
+      } else if (i === 1) {
+        left = (width - size.width) / 2;
+        top = this.paddingTop;
+      } else {
+        left = (width - size.width) / 2;
+        top = height - this.paddingBottom - size.height;
       }
+      drawDrawable(canvas.context, drawable, {
+        left, top, right: left + size.width, bottom: top + size.height,
+      }, { vm: this.vm || this.$vm });
     }
   }
 }
@@ -1170,13 +1301,13 @@ function applyImageViewColorFilter(ctx, rect, filter) {
 
 function themeColorOf(view, key, fallback) {
   const vm = view?.$vm || view?.vm;
-  const store = vm?.themeAttributes;
+  const store = viewThemeAttributesFor(view) || view?.$themeAttributes || vm?.themeAttributes;
   if (!store) return fallback >>> 0;
-  const direct = store[key];
-  if (typeof direct === 'number') return direct >>> 0;
+  const direct = resolveThemeColorEntry(view, store, key);
+  if (direct !== null) return direct >>> 0;
   const ref = store.$attrReferences?.[key];
   if (ref !== undefined) {
-    const resolved = vm.resources?.resolve?.(ref >>> 0);
+    const resolved = vm?.resources?.resolve?.(ref >>> 0);
     if (typeof resolved === 'number') return resolved >>> 0;
   }
   return fallback >>> 0;

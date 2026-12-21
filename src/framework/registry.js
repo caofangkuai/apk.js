@@ -13779,6 +13779,399 @@ const DISPLAY_STATE_NAMES = ['UNKNOWN', 'OFF', 'ON', 'DOZE', 'DOZE_SUSPEND', 'VR
       'isEmpty()Z': (self) => !(self.ops?.length),
     },
   }));
+/* ----------------------------------------------------------------------------
+ * android.preference：设置页（Device Info HW / SettingsActivity 需要真实可渲染的条目）
+ * ------------------------------------------------------------------------- */
+function preferenceLocalAttrName(attr) {
+  const name = String(attr?.name || '');
+  const idx = name.lastIndexOf(':');
+  return idx >= 0 ? name.slice(idx + 1) : name;
+}
+
+function preferenceAttr(vm, node, name) {
+  if (!node?.attrs) return undefined;
+  const attr = node.attrs.find((a) => preferenceLocalAttrName(a) === name);
+  if (!attr) return undefined;
+  let value = attr.value;
+  if (value && typeof value === 'object' && value.reference !== undefined) {
+    const id = value.reference >>> 0;
+    const entry = vm?.apk?.resourceTable?.getEntry?.(id);
+    if (entry?.typeName === 'string' || entry?.typeName === 'array') {
+      return vm.resources.getText ? vm.resources.getText(id) : vm.resources.getString(id);
+    }
+    return vm.resources.resolve?.(id) ?? value;
+  }
+  if (typeof value === 'number' && (attr.dataType & 0xff) === 0x01) {
+    const id = value >>> 0;
+    const entry = vm?.apk?.resourceTable?.getEntry?.(id);
+    if (entry?.typeName === 'string' || entry?.typeName === 'array') {
+      return vm.resources.getText ? vm.resources.getText(id) : vm.resources.getString(id);
+    }
+    return vm.resources.resolve?.(id) ?? value;
+  }
+  return value;
+}
+
+function preferenceAttrText(vm, node, name, fallback = null) {
+  const value = preferenceAttr(vm, node, name);
+  if (value === undefined || value === null) return fallback;
+  if (typeof value === 'object') {
+    if (value.string !== undefined) return String(value.string);
+    if (value.value !== undefined) return String(value.value);
+    return fallback;
+  }
+  return String(value);
+}
+
+function preferenceAttrValue(vm, node, name, fallback = undefined) {
+  const value = preferenceAttr(vm, node, name);
+  return value === undefined ? fallback : value;
+}
+
+function makePreferenceObject(vm, descriptor, parent) {
+  const object = vm.allocateRawObject(descriptor);
+  const peer = {
+    vm,
+    $object: object,
+    parent: parent ?? null,
+    children: [],
+    title: '',
+    summary: '',
+    key: null,
+    enabled: true,
+    checked: false,
+    value: null,
+    listener: null,
+  };
+  object.$peer = peer;
+  return object;
+}
+
+function preferenceRootDescriptorForTag(tag) {
+  switch (tag) {
+    case 'PreferenceScreen': return 'Landroid/preference/PreferenceScreen;';
+    case 'PreferenceCategory': return 'Landroid/preference/PreferenceCategory;';
+    case 'ListPreference': return 'Landroid/preference/ListPreference;';
+    case 'SwitchPreference': return 'Landroid/preference/SwitchPreference;';
+    case 'CheckBoxPreference': return 'Landroid/preference/CheckBoxPreference;';
+    case 'TwoStatePreference': return 'Landroid/preference/TwoStatePreference;';
+    case 'EditTextPreference': return 'Landroid/preference/EditTextPreference;';
+    default: return 'Landroid/preference/Preference;';
+  }
+}
+
+function buildPreferenceTree(vm, node, parentObject) {
+  if (!node || node.type !== 'element') return null;
+  const tag = node.name || 'Preference';
+  const descriptor = preferenceRootDescriptorForTag(tag);
+  const object = makePreferenceObject(vm, descriptor, parentObject);
+  const peer = object.$peer;
+  peer.title = preferenceAttrText(vm, node, 'title', '');
+  peer.summary = preferenceAttrText(vm, node, 'summary', '');
+  const key = preferenceAttr(vm, node, 'key');
+  peer.key = key === undefined || key === null ? null : String(key);
+  const defaultValue = preferenceAttrValue(vm, node, 'defaultValue');
+  if (defaultValue !== undefined) {
+    peer.defaultValue = defaultValue;
+    peer.value = defaultValue;
+    if (typeof defaultValue === 'boolean') peer.checked = defaultValue;
+    if (typeof defaultValue === 'number') peer.checked = defaultValue !== 0;
+  }
+  const children = node.children || [];
+  for (const childNode of children) {
+    if (childNode.type !== 'element') continue;
+    const child = buildPreferenceTree(vm, childNode, object);
+    if (child) peer.children.push(child);
+  }
+  // 用 SharedPreferences 里的真实值初始化开关/列表的显示状态。
+  if (peer.key) {
+    try {
+      const prefs = sharedPreferencesFor(vm, `${vm.packageName || 'app'}_preferences`);
+      const get = prefs?.$peer;
+      const store = get ? (get.store || null) : null;
+      if (store && typeof store.get === 'function') {
+        const saved = store.get(peer.key);
+        if (saved !== undefined) {
+          peer.value = saved;
+          if (typeof saved === 'boolean' || typeof saved === 'number' || typeof saved === 'string') {
+            peer.checked = typeof saved === 'boolean' ? saved : saved !== 0 && saved !== 'false';
+          }
+        }
+      }
+    } catch (_error) {
+      void _error;
+    }
+  }
+  return object;
+}
+
+function preferenceFindByKey(object, key) {
+  if (!object) return null;
+  const peer = object.$peer || object;
+  if (peer.key === key) return object;
+  for (const child of peer.children || []) {
+    const found = preferenceFindByKey(child, key);
+    if (found) return found;
+  }
+  return null;
+}
+
+function preferenceApplyXmlTree(object, vm) {
+  if (!vm || !object) return;
+  const peer = object.$peer || object;
+  for (const child of peer.children || []) {
+    if (vm.preferenceTreeListeners) {
+      for (const listener of vm.preferenceTreeListeners) {
+        try { listener(object, child); } catch (_error) { void _error; }
+      }
+    }
+    preferenceApplyXmlTree(child, vm);
+  }
+}
+
+function preferenceSpinnerText(vm, pref) {
+  const peer = pref?.$peer || pref || {};
+  if (peer.value !== undefined && peer.value !== null) return String(peer.value);
+  return '';
+}
+
+function preferenceRow(vm, pref, density) {
+  const peer = pref?.$peer || pref || {};
+  const row = new LinearLayout({ vm });
+  row.orientation = 1;
+  row.setPadding(Math.round(20 * density), Math.round(10 * density), Math.round(20 * density), Math.round(10 * density));
+  row.layoutParams = { width: -1, height: -2, weight: 0, gravity: -1, leftMargin: 0, topMargin: 0, rightMargin: 0, bottomMargin: 0 };
+  const theme = vm.themeAttributes || {};
+  const title = new TextView({ vm });
+  const isTwoState = String(pref?.$descriptor || '').includes('SwitchPreference')
+    || String(pref?.$descriptor || '').includes('CheckBoxPreference')
+    || String(pref?.$descriptor || '').includes('TwoStatePreference')
+    || typeof peer.defaultValue === 'boolean';
+  title.text = `${peer.title || ''}${isTwoState ? (peer.checked ? '  [开]' : '  [关]') : ''}`;
+  title.textSize = Math.round(16 * density);
+  title.textColor = (typeof theme.textColorPrimary === 'number' && (theme.textColorPrimary >>> 24) > 0)
+    ? theme.textColorPrimary >>> 0 : 0xff212121;
+  title.layoutParams = { width: -1, height: -2, weight: 0, gravity: -1, leftMargin: 0, topMargin: 0, rightMargin: 0, bottomMargin: 0 };
+  row.addView(title);
+  if (peer.summary) {
+    const summary = new TextView({ vm });
+    summary.text = peer.summary;
+    summary.textSize = Math.round(13 * density);
+    summary.textColor = 0xff757575;
+    summary.layoutParams = { width: -1, height: -2, weight: 0, gravity: -1, leftMargin: 0, topMargin: Math.round(2 * density), rightMargin: 0, bottomMargin: 0 };
+    row.addView(summary);
+  }
+  const value = pref?.$descriptor?.includes('ListPreference') ? preferenceSpinnerText(vm, pref) : '';
+  if (value) {
+    const valueView = new TextView({ vm });
+    valueView.text = value;
+    valueView.textSize = Math.round(13 * density);
+    valueView.textColor = 0xff01946f;
+    valueView.layoutParams = { width: -1, height: -2, weight: 0, gravity: -1, leftMargin: 0, topMargin: Math.round(2 * density), rightMargin: 0, bottomMargin: 0 };
+    row.addView(valueView);
+  }
+  return row;
+}
+
+function preferenceCategoryRow(vm, pref, density) {
+  const peer = pref?.$peer || pref || {};
+  const row = new TextView({ vm });
+  row.text = peer.title || '';
+  row.textSize = Math.round(15 * density);
+  row.textStyle = 1;
+  row.textColor = 0xff01946f;
+  row.setPadding(Math.round(20 * density), Math.round(18 * density), Math.round(20 * density), Math.round(4 * density));
+  row.layoutParams = { width: -1, height: -2, weight: 0, gravity: -1, leftMargin: 0, topMargin: 0, rightMargin: 0, bottomMargin: 0 };
+  return row;
+}
+
+function preferenceAppendRows(vm, pref, container, density) {
+  const peer = pref?.$peer || pref || {};
+  const descriptor = String(pref?.$descriptor || '');
+  const isScreen = descriptor.includes('PreferenceScreen');
+  const isCategory = descriptor.includes('PreferenceCategory');
+  const hasChildren = Array.isArray(peer.children) && peer.children.length > 0;
+  if (isCategory) {
+    if (peer.title) container.addView(preferenceCategoryRow(vm, pref, density));
+    for (const child of peer.children) preferenceAppendRows(vm, child, container, density);
+    return;
+  }
+  if (isScreen) {
+    if (peer.title) container.addView(preferenceCategoryRow(vm, pref, density));
+    for (const child of peer.children) preferenceAppendRows(vm, child, container, density);
+    return;
+  }
+  if (peer.title || peer.summary) container.addView(preferenceRow(vm, pref, density));
+  if (hasChildren) for (const child of peer.children) preferenceAppendRows(vm, child, container, density);
+}
+
+function preferenceBuildView(vm, rootPref) {
+  const density = vm?.resources?.density || 1;
+  const scroll = new ScrollView({ vm });
+  scroll.layoutParams = { width: -1, height: -1, weight: 0, gravity: -1, leftMargin: 0, topMargin: 0, rightMargin: 0, bottomMargin: 0 };
+  const list = new LinearLayout({ vm });
+  list.orientation = 1;
+  list.layoutParams = { width: -1, height: -2, weight: 0, gravity: -1, leftMargin: 0, topMargin: 0, rightMargin: 0, bottomMargin: 0 };
+  const theme = vm?.themeAttributes || {};
+  const bg = typeof theme.windowBackground === 'number' && (theme.windowBackground >>> 24) >= 0x80
+    ? theme.windowBackground >>> 0 : 0xfffafafa;
+  list.background = { type: 'color', color: bg };
+  if (rootPref) preferenceAppendRows(vm, rootPref, list, density);
+  if (!list.children.length) {
+    const empty = new TextView({ vm });
+    empty.text = '设置加载中…';
+    empty.textColor = 0xff757575;
+    empty.textSize = Math.round(15 * density);
+    empty.setPadding(Math.round(20 * density), Math.round(24 * density), Math.round(20 * density), 0);
+    list.addView(empty);
+  }
+  scroll.addView(list);
+  return scroll;
+}
+
+const PREFERENCE_SIMPLE_METHODS = {
+  'getKey()Ljava/lang/String;': (self) => self.key ?? null,
+  'setKey(Ljava/lang/String;)V': (self, [key]) => { self.key = key ?? null; },
+  'getTitle()Ljava/lang/CharSequence;': (self) => self.title ?? null,
+  'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = jsString(title); },
+  'setTitle(I)V': (self, [resId], vm) => { self.title = vm.resources.getString(resId >>> 0); },
+  'getSummary()Ljava/lang/CharSequence;': (self) => self.summary ?? null,
+  'setSummary(Ljava/lang/CharSequence;)V': (self, [summary]) => { self.summary = jsString(summary); },
+  'setSummary(I)V': (self, [resId], vm) => { self.summary = vm.resources.getString(resId >>> 0); },
+  'getContext()Landroid/content/Context;': (self, _args, vm) => self.context ?? self.vm?.contextObject ?? vm?.contextObject ?? null,
+  'setEnabled(Z)V': (self, [value]) => { self.enabled = !!value; },
+  'isEnabled()Z': (self) => (self.enabled === false ? 0 : 1),
+  'setOnPreferenceChangeListener(Landroid/preference/Preference$OnPreferenceChangeListener;)V': (self, [listener]) => { self.listener = listener ?? null; },
+  'setOnPreferenceClickListener(Landroid/preference/Preference$OnPreferenceClickListener;)V': (self, [listener]) => { self.clickListener = listener ?? null; },
+  'getSharedPreferences()Landroid/content/SharedPreferences;': (self, _args, vm) =>
+    sharedPreferencesFor(self.vm ?? vm, `${(self.vm ?? vm)?.packageName || 'app'}_preferences`),
+  'setDefaultValue(Ljava/lang/Object;)V': (self, [value]) => { self.defaultValue = value; },
+  'getDefaultValue()Ljava/lang/Object;': (self) => self.defaultValue ?? null,
+  'persistBoolean(Z)Z': (self, [value]) => { self.checked = !!value; self.value = !!value; return true; },
+  'persistString(Ljava/lang/String;)Z': (self, [value]) => { self.value = value ?? null; return true; },
+  'getPersistedBoolean(Z)Z': (self, [fallback]) => (self.checked === undefined ? fallback : !!self.checked),
+  'shouldDisableDependents()Z': () => false,
+  'notifyDependencyChange(Z)V': () => undefined,
+  'notifyChanged()V': () => undefined,
+  'notifyHierarchyChanged()V': () => undefined,
+};
+
+const PREFERENCE_GROUP_METHODS = {
+  'addPreference(Landroid/preference/Preference;)V': (self, [pref]) => {
+    if (!pref) return;
+    const peer = pref.$peer || pref;
+    peer.parent = self.$object ?? null;
+    (self.children ||= []).push(pref);
+    self.vm?.screen?.invalidate?.();
+  },
+  'removePreference(Landroid/preference/Preference;)V': (self, [pref]) => {
+    const list = self.children || [];
+    const idx = list.indexOf(pref);
+    if (idx >= 0) list.splice(idx, 1);
+    if (pref && (pref.$peer || pref).parent === (self.$object ?? null)) (pref.$peer || pref).parent = null;
+    self.vm?.screen?.invalidate?.();
+  },
+  'removeAll()V': (self) => { self.children = []; self.vm?.screen?.invalidate?.(); },
+  'getPreferenceCount()I': (self) => (self.children || []).length | 0,
+  'getPreference(I)Landroid/preference/Preference;': (self, [index]) => (self.children || [])[index | 0] ?? null,
+  'isOnSameScreenAsChildren()Z': () => true,
+};
+
+function preferenceDefinitions(defs) {
+  defs.push(nativeDef('Landroid/preference/PreferenceActivity;', {
+    super: 'Landroid/app/Activity;',
+    methods: {
+      'getFragmentManager()Landroid/app/FragmentManager;': (self, _args, vm) => getFragmentManagerObject(vm),
+      'setTitle(I)V': (self, [resId], vm) => {
+        self.title = vm.resources.getString(resId >>> 0);
+        vm.screen?.invalidate?.();
+      },
+    },
+  }));
+  defs.push(nativeDef('Landroid/preference/Preference;', {
+    super: 'Ljava/lang/Object;',
+    methods: PREFERENCE_SIMPLE_METHODS,
+  }));
+  defs.push(nativeDef('Landroid/preference/PreferenceGroup;', {
+    super: 'Landroid/preference/Preference;',
+    methods: { ...PREFERENCE_SIMPLE_METHODS, ...PREFERENCE_GROUP_METHODS },
+  }));
+  defs.push(nativeDef('Landroid/preference/PreferenceCategory;', {
+    super: 'Landroid/preference/PreferenceGroup;',
+    methods: { ...PREFERENCE_SIMPLE_METHODS, ...PREFERENCE_GROUP_METHODS },
+  }));
+  defs.push(nativeDef('Landroid/preference/PreferenceScreen;', {
+    super: 'Landroid/preference/PreferenceGroup;',
+    methods: { ...PREFERENCE_SIMPLE_METHODS, ...PREFERENCE_GROUP_METHODS },
+  }));
+  for (const [name, superDesc] of [
+    ['TwoStatePreference', 'Landroid/preference/Preference;'],
+    ['CheckBoxPreference', 'Landroid/preference/TwoStatePreference;'],
+    ['SwitchPreference', 'Landroid/preference/TwoStatePreference;'],
+    ['ListPreference', 'Landroid/preference/Preference;'],
+    ['EditTextPreference', 'Landroid/preference/Preference;'],
+  ]) {
+    defs.push(nativeDef(`Landroid/preference/${name};`, {
+      super: superDesc,
+      methods: {
+        ...PREFERENCE_SIMPLE_METHODS,
+        'setChecked(Z)V': (self, [value]) => { self.checked = !!value; self.value = !!value; },
+        'isChecked()Z': (self) => (self.checked ? 1 : 0),
+        'setValue(Ljava/lang/String;)V': (self, [value]) => { self.value = value ?? null; },
+        'getValue()Ljava/lang/String;': (self) => self.value ?? null,
+        'setEntries(I)V': () => undefined,
+        'setEntryValues(I)V': () => undefined,
+        'setEntries([Ljava/lang/CharSequence;)V': () => undefined,
+        'setEntryValues([Ljava/lang/CharSequence;)V': () => undefined,
+      },
+    }));
+  }
+  defs.push(nativeDef('Landroid/preference/PreferenceFragment;', {
+    super: 'Landroid/app/Fragment;',
+    methods: {
+      'onCreate(Landroid/os/Bundle;)V': () => undefined,
+      'getPreferenceManager()Landroid/preference/PreferenceManager;': (self, _args, vm) => {
+        if (!self.preferenceManager) {
+          const manager = vm.allocateRawObject('Landroid/preference/PreferenceManager;');
+          manager.$peer = { vm, activity: self.$activity ?? vm.activity ?? null };
+          self.preferenceManager = manager;
+        }
+        return self.preferenceManager;
+      },
+      'addPreferencesFromResource(I)V': (self, [resId], vm) => {
+        const apk = vm?.apk;
+        const entry = apk?.resourceTable?.getEntry?.(resId >>> 0);
+        if (!entry || typeof entry.value !== 'string') return;
+        let xml = apk.xmlCache?.get(entry.value);
+        if (!xml) {
+          try {
+            xml = parseBinaryXml(apk.zipEntry(entry.value));
+            apk.xmlCache?.set(entry.value, xml);
+          } catch (_error) { return; }
+        }
+        const rootNode = xml?.root?.children?.find((c) => c.type === 'element') || null;
+        if (!rootNode) return;
+        self.preferences = buildPreferenceTree(vm, rootNode, null);
+        self.vm = vm;
+        self.context = self.context ?? vm.contextObject;
+      },
+      'findPreference(Ljava/lang/CharSequence;)Landroid/preference/Preference;': (self, [key]) =>
+        preferenceFindByKey(self.preferences ?? null, jsString(key)),
+      'onCreateView(Landroid/view/LayoutInflater;Landroid/view/ViewGroup;Landroid/os/Bundle;)Landroid/view/View;': (self, _args, vm) => {
+        const view = preferenceBuildView(vm, self.preferences ?? null);
+        self.$view = view;
+        return viewObject(vm, view);
+      },
+      'onDestroyView()V': (self) => { self.$view = null; },
+      'onStart()V': () => undefined,
+      'onResume()V': () => undefined,
+      'setHasOptionsMenu(Z)V': (self, [value]) => { self.$hasOptionsMenu = !!value; },
+    },
+  }));
+}
+
+  preferenceDefinitions(defs);
+
   defs.push(nativeDef('Landroid/app/Fragment;', {
     super: 'Ljava/lang/Object;',
     methods: {
@@ -41710,10 +42103,102 @@ function getFragmentManagerObject(vm) {
   return manager;
 }
 
+function hostViewFromFragmentResult(result) {
+  if (!result) return null;
+  if (typeof result.measure === 'function' || typeof result.draw === 'function') return result;
+  const unwrapped = unwrapView?.(result);
+  if (unwrapped && (typeof unwrapped.measure === 'function' || typeof unwrapped.draw === 'function')) return unwrapped;
+  if (result.$peer?.view && typeof result.$peer.view.measure === 'function') return result.$peer.view;
+  if (result.$view && typeof result.$view.measure === 'function') return result.$view;
+  return null;
+}
+
+function findHostViewWithId(view, id, depth = 0) {
+  if (!view || depth > 60) return null;
+  if ((view.id >>> 0) === (id >>> 0)) return view;
+  for (const child of view.children || []) {
+    const found = findHostViewWithId(child, id, depth + 1);
+    if (found) return found;
+  }
+  if (view.child) {
+    const found = findHostViewWithId(view.child, id, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+function attachFragmentView(vm, fragment, containerId) {
+  if (!vm || !fragment) return;
+  let descriptor = null;
+  try { descriptor = vm.registry.classNameOf(fragment); } catch (_error) { void _error; }
+  const peer = fragment.$peer || (fragment.$peer = {});
+  peer.vm = vm;
+  peer.$object = fragment;
+  peer.$activity = peer.$activity ?? vm.activity ?? null;
+  peer.$context = peer.$context ?? vm.contextObject ?? vm.activity ?? null;
+  peer.$fragmentManager = vm.fragmentManagerObject ?? null;
+  const call = (name, proto, args) => {
+    try {
+      const res = vm.findVirtual(descriptor, name, proto);
+      if (!res) return undefined;
+      if (res.kind !== 'dex' && res.kind !== 'native') return undefined;
+      return vm.invoke({
+        classDesc: descriptor,
+        name,
+        proto: res.method?.proto || { descriptor: proto, parameters: [], returnType: 'V' },
+      }, fragment, args, 'virtual');
+    } catch (error) {
+      void error;
+      return undefined;
+    }
+  };
+  if (!peer.$created) {
+    peer.$created = true;
+    call('onCreate', '(Landroid/os/Bundle;)V', [null]);
+  }
+  if (peer.$view) return;
+  let activityPeer = null;
+  try {
+    const activity = peer.$activity || vm.activity;
+    if (activity) {
+      const activityDesc = vm.registry.classNameOf(activity);
+      activityPeer = vm.registry.getPeer(activity, activityDesc);
+    }
+  } catch (_error) { void _error; }
+  const rootView = activityPeer?.decorView || activityPeer?.contentView || null;
+  let container = rootView ? findHostViewWithId(rootView, containerId >>> 0) : null;
+  if (!container && (containerId >>> 0) === 0x01020002) {
+    container = activityPeer?.window?.decorView?.contentHost || activityPeer?.decorView?.contentHost
+      || activityPeer?.contentView || null;
+  }
+  if (!container) return;
+  const inflater = layoutInflaterPeer(vm, vm.contextObject);
+  const result = call(
+    'onCreateView',
+    '(Landroid/view/LayoutInflater;Landroid/view/ViewGroup;Landroid/os/Bundle;)Landroid/view/View;',
+    [inflater, viewObject(vm, container), null],
+  );
+  const view = hostViewFromFragmentResult(result);
+  if (!view) return;
+  peer.$view = view;
+  view.$fragment = fragment;
+  if (!view.parent) {
+    view.layoutParams = view.layoutParams || { width: -1, height: -1, weight: 0, gravity: -1, leftMargin: 0, topMargin: 0, rightMargin: 0, bottomMargin: 0 };
+    container.addView(view);
+  }
+  call('onViewCreated', '(Landroid/view/View;Landroid/os/Bundle;)V', [result ?? view, null]);
+  call('onActivityCreated', '(Landroid/os/Bundle;)V', [null]);
+  call('onStart', '()V', []);
+  call('onResume', '()V', []);
+  container.requestLayout?.();
+  vm.screen?.invalidate?.();
+}
+
 function makeFragmentTransaction(vm, manager, fragments, pending) {
   const object = vm.allocateRawObject('Landroid/app/FragmentTransaction;');
   const ops = [];
   const self = {
+    vm,
     add: (containerId, fragment, tag) => {
       ops.push(() => {
         const key = jsString(tag) || `fragment-${fragments.size}`;
@@ -41723,8 +42208,13 @@ function makeFragmentTransaction(vm, manager, fragments, pending) {
           peer.$id = containerId >>> 0;
           peer.$tag = jsString(tag) || key;
           peer.$added = true;
+          peer.vm = vm;
+          peer.$object = fragment;
+          fragments.set(key, fragment);
+          attachFragmentView(vm, fragment, containerId);
+        } else {
+          fragments.set(key, fragment);
         }
-        fragments.set(key, fragment);
       });
       return object;
     },
@@ -42171,6 +42661,22 @@ function commitFragmentTransaction(self) {
       } catch (_error) {
         void _error;
       }
+    }
+  }
+  const vm = self?.vm || self?.$object?.$vm || null;
+  for (const op of (self?.ops || []).splice(0)) {
+    try {
+      if (typeof op === 'function') {
+        op();
+      } else if (op && (op.op === 'add' || op.op === 'replace') && op.fragment) {
+        if (vm) attachFragmentView(vm, op.fragment, op.id >>> 0);
+      } else if (op && op.op === 'remove' && op.fragment) {
+        const peer = op.fragment.$peer;
+        if (peer?.$view?.parent) peer.$view.parent.removeView?.(peer.$view);
+        if (peer) peer.$view = null;
+      }
+    } catch (error) {
+      void error;
     }
   }
   return 0;
@@ -42740,10 +43246,29 @@ function themedStyledValue(vm, raw) {
   if (!id) return raw;
   const table = vm.resources?.table;
   const entry = table?.getEntry?.(id);
-  // 系统资源（0x01xxxxxx）不在 APK 的 arsc 里，getEntry 查不到，
-  // 但 resources.resolve 有内置映射。少了这一步，引用会被原样当成颜色值，
-  // 最终渲染成洋红一类的错色。
+  // 系统资源（0x01xxxxxx）不在 APK 的 arsc 里，getEntry 查不到；
+  // 先按内置 attr 语义名查当前主题（?android:attr/windowBackground 会
+  // 落到 store.windowBackground，可能是颜色整数也可能是 drawable 路径），
+  // 再退回 resources 的内置颜色映射。
   if (!entry && (id >>> 24) === 0x01) {
+    const frameworkKey = FRAMEWORK_ATTR_KEYS.get(id);
+    const textColorKey = frameworkKey && (TEXT_COLOR_KEYS.has(frameworkKey) || /^textColor/i.test(frameworkKey));
+    // 文本颜色系统 attr（如 ?android:attr/textColorTertiary）必须保留 attr id，
+    // 让 TypedArray.getColor 继续查 ColorStateList 引用链；若在这里提前返回
+    // 字符串路径，getColor 会落到 fallback 0，颜色丢失。
+    // windowBackground 等窗口/背景属性则要直接取主题值（drawable 或颜色）。
+    if (frameworkKey && !textColorKey) {
+      const store = themeStore(vm);
+      if (Object.prototype.hasOwnProperty.call(store, frameworkKey)) {
+        const themed = store[frameworkKey];
+        if (themed !== undefined && themed !== null) return themed;
+      }
+      const refId = store.$attrReferences?.[frameworkKey];
+      if (typeof refId === 'number') {
+        const resolvedRef = vm.resources?.resolve?.(refId >>> 0);
+        if (resolvedRef !== undefined && resolvedRef !== null) return resolvedRef;
+      }
+    }
     const resolved = vm.resources?.resolve?.(id);
     if (typeof resolved === 'number') return resolved >>> 0;
     return raw;
@@ -42753,7 +43278,44 @@ function themedStyledValue(vm, raw) {
   if (!key) return raw;
   const resolved = resolveThemeColorForKey(vm, key);
   if (resolved !== undefined) return resolved;
+  // 非颜色属性（layout_height/actionBar 的 android:height、background 等）
+  // 也会引用主题属性；统一走通用解析，不然尺寸/图标的 attr id 会漏到 LayoutParams。
+  const generic = resolveThemedAttributeReference(vm, raw);
+  if (generic !== raw) return generic;
   return raw;
+}
+
+/** XML 里 `layout_height="?attr/actionBarSize"` 这类 attr 引用：TypedArray 拿到值前必须
+ * 先查主题，否则 DEX LayoutParams 会把 attr id 当尺寸/颜色，控件尺寸立刻失控。 */
+function resolveThemedAttributeReference(vm, value, seen = new Set()) {
+  let id = 0;
+  if (typeof value === 'number') id = value >>> 0;
+  else if (value && typeof value === 'object' && value.reference !== undefined) id = value.reference >>> 0;
+  if (!id || seen.has(id)) return value;
+  const table = vm?.resources?.table;
+  const entry = table?.getEntry?.(id);
+  let key = null;
+  if (entry?.typeName === 'attr') key = entry.key;
+  else if (!entry && id >= 0x01000000 && id < 0x02000000) key = FRAMEWORK_ATTR_KEYS.get(id) || null;
+  if (!key) return value;
+  const store = themeStore(vm);
+  let themed;
+  if (Object.prototype.hasOwnProperty.call(store, key)) themed = store[key];
+  if (themed === undefined || themed === null || themed === value) {
+    const ref = store.$attrReferences?.[key];
+    if (typeof ref === 'number') {
+      const resolved = vm.resources?.resolve?.(ref >>> 0);
+      if (resolved !== null && resolved !== undefined) themed = resolved;
+      else {
+        const color = vm.resources?.resolveColorValue?.(ref >>> 0);
+        if (typeof color === 'number') themed = color;
+      }
+    }
+  }
+  if (themed === undefined || themed === null || themed === value) return value;
+  seen.add(id);
+  if (typeof themed === 'number') return resolveThemedAttributeReference(vm, themed, seen);
+  return themed;
 }
 
 function themeAttributeValues(vm, attrIds, styleId, attributeSet = null, defStyleAttr = 0) {
@@ -42769,7 +43331,7 @@ function themeAttributeValues(vm, attrIds, styleId, attributeSet = null, defStyl
     const id = attrId >>> 0;
     const nodeValue = attributeValueFor(attributeSet, attrId, table);
     if (nodeValue !== undefined && nodeValue !== null) {
-      result.set(id, nodeValue);
+      result.set(id, resolveThemedAttributeReference(vm, nodeValue));
       present.add(id);
       continue;
     }
@@ -43094,6 +43656,12 @@ function makeTypedArrayPeer(vm, values, present = null, attrIds = null) {
     getDrawable: (index) => {
       if (!isPresent(index)) return null;
       const value = lookup(index);
+      // 主题属性值可能已经是 drawable 路径（例如
+      // ?android:attr/windowBackground 解析到 res/drawable/xxx.xml）。
+      if (typeof value === 'string' && value) {
+        const pathDrawable = vm.resources?.getDrawable?.(value);
+        return pathDrawable ? drawableObject(vm, pathDrawable) : null;
+      }
       let resId = 0;
       if (typeof value === 'number') resId = value >>> 0;
       else if (value && typeof value === 'object' && value.reference !== undefined) resId = value.reference >>> 0;
