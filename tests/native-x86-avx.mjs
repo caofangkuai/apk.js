@@ -1022,4 +1022,61 @@ const UNPACK_BLOB = ''
   assert.deepEqual(read16(16), expectedPackDw, 'vpackssdw256 结果不符');
 }
 
+
+/** AVX2 饱和加减：有/无符号 byte/word。 */
+const SAT_BLOB = ''
+  + '8b44240c8b4c24088b542404c5fe6f02c5fdec01c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fded01c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fde801c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fde901c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fddc01c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fddd01c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fdd801c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fdd901c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x201f0000;
+  runtime.memory.writeBytes(code, hexToBytes(SAT_BLOB));
+  const aAddr = 0x20200000, bAddr = 0x20200040, outAddr = 0x20200080;
+  const writeBytes = (addr, values) => runtime.memory.writeBytes(addr, new Uint8Array(values));
+  const write16 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 2); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt16(i * 2, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const read8 = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU8(outAddr + i));
+  const read16 = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU16(outAddr + i * 2));
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const sat = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const a8 = Array.from({ length: 32 }, (_, i) => [100, 100, -100, -100, 127, -128, 0, 50, -1, 1, 60, 90, -90, -60, 30, -30][i % 16]);
+  const b8 = Array.from({ length: 32 }, (_, i) => [100, -100, -100, 100, 100, -100, 0, 100, 1, -1, 80, 90, -90, -80, 40, -40][i % 16]);
+  writeBytes(aAddr, a8); writeBytes(bAddr, b8);
+  call(0x00);
+  assert.deepEqual(read8(32), a8.map((a, i) => sat(a + b8[i], -128, 127) & 0xff), 'vpaddsb256 结果不符');
+  call(0x40);
+  assert.deepEqual(read8(32), a8.map((a, i) => sat(a - b8[i], -128, 127) & 0xff), 'vpsubsb256 结果不符');
+  const aw = Array.from({ length: 16 }, (_, i) => [30000, -30000, 20000, -20000, 32767, -32768, 100, -100, 12345, -12345, 5, -5, 25000, -25000, 1000, -1000][i]);
+  const bw = Array.from({ length: 16 }, (_, i) => [10000, -10000, -30000, 30000, 20000, -20000, 500, -500, 10000, -10000, 50, -50, -20000, 20000, 30000, -30000][i]);
+  write16(aAddr, aw); write16(bAddr, bw);
+  call(0x20);
+  assert.deepEqual(read16(16), aw.map((a, i) => sat(a + bw[i], -32768, 32767) & 0xffff), 'vpaddsw256 结果不符');
+  call(0x60);
+  assert.deepEqual(read16(16), aw.map((a, i) => sat(a - bw[i], -32768, 32767) & 0xffff), 'vpsubsw256 结果不符');
+  const au8 = Array.from({ length: 32 }, (_, i) => [200, 250, 10, 10, 128, 0, 255, 100][i % 8]);
+  const bu8 = Array.from({ length: 32 }, (_, i) => [100, 10, 200, 250, 128, 0, 1, 100][i % 8]);
+  writeBytes(aAddr, au8); writeBytes(bAddr, bu8);
+  call(0x80);
+  assert.deepEqual(read8(32), au8.map((a, i) => sat(a + bu8[i], 0, 255)), 'vpaddusb256 结果不符');
+  call(0xc0);
+  assert.deepEqual(read8(32), au8.map((a, i) => sat(a - bu8[i], 0, 255)), 'vpsubusb256 结果不符');
+  const au16 = Array.from({ length: 16 }, (_, i) => [60000, 50000, 100, 0, 65535, 40000][i % 6]);
+  const bu16 = Array.from({ length: 16 }, (_, i) => [10000, 20000, 500, 0, 1, 50000][i % 6]);
+  write16(aAddr, au16); write16(bAddr, bu16);
+  call(0xa0);
+  assert.deepEqual(read16(16), au16.map((a, i) => sat(a + bu16[i], 0, 65535)), 'vpaddusw256 结果不符');
+  call(0xe0);
+  assert.deepEqual(read16(16), au16.map((a, i) => sat(a - bu16[i], 0, 65535)), 'vpsubusw256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

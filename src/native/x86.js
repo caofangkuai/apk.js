@@ -2159,6 +2159,31 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0xd8: case 0xd9: case 0xdc: case 0xdd:
+      case 0xe8: case 0xe9: case 0xec: case 0xed: { // vpsubusb/w、vpaddusb/w、vpsubsb/w、vpaddsb/w
+        const info = this.modrm();
+        const elem = (opcode === 0xd8 || opcode === 0xdc || opcode === 0xe8 || opcode === 0xec) ? 1 : 2;
+        const unsigned = opcode === 0xd8 || opcode === 0xd9 || opcode === 0xdc || opcode === 0xdd;
+        const sub = opcode === 0xd8 || opcode === 0xd9 || opcode === 0xe8 || opcode === 0xe9;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        if (elem === 1) {
+          const a = unsigned ? new Uint8Array(src1.buffer) : new Int8Array(src1.buffer);
+          const b = unsigned ? new Uint8Array(src2.buffer) : new Int8Array(src2.buffer);
+          const o = unsigned ? new Uint8Array(out.buffer) : new Int8Array(out.buffer);
+          const lo = unsigned ? 0 : -128, hi = unsigned ? 255 : 127;
+          for (let i = 0; i < total; i += 1) o[i] = Math.max(lo, Math.min(hi, sub ? a[i] - b[i] : a[i] + b[i]));
+        } else {
+          const a = unsigned ? new Uint16Array(src1.buffer) : new Int16Array(src1.buffer);
+          const b = unsigned ? new Uint16Array(src2.buffer) : new Int16Array(src2.buffer);
+          const o = unsigned ? new Uint16Array(out.buffer) : new Int16Array(out.buffer);
+          const lo = unsigned ? 0 : -32768, hi = unsigned ? 65535 : 32767;
+          for (let i = 0; i < total / 2; i += 1) o[i] = Math.max(lo, Math.min(hi, sub ? a[i] - b[i] : a[i] + b[i]));
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
       case 0x74: case 0x75: case 0x76: { // vpcmpeqb/w/d
         const info = this.modrm();
         const elem = opcode === 0x74 ? 1 : opcode === 0x75 ? 2 : 4;
