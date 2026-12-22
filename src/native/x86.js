@@ -2978,7 +2978,7 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
-        case 0x1a: { // vbroadcastf128：16 字节同时写低/高半
+        case 0x1a: case 0x5a: { // vbroadcastf128 / vbroadcasti128：16 字节同时写低/高半
           const info = this.modrm();
           const low = this.readVecBytes(info, 16);
           const out = new Uint8Array(total);

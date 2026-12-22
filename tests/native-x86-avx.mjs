@@ -1763,4 +1763,19 @@ const FMA_BLOB = '568b4424148b4c24108b54240c8b742408c5fc1006c5fc100ac4e27da809c5
   call(0xc0); assert.deepEqual(readF32(), a.map((v, i) => (i & 1) ? v * b[i] + c[i] : v * b[i] - c[i]), 'vfmaddsub213ps 结果不符');
 }
 
+
+/** AVX2 vbroadcasti128。 */
+const BCASTI_BLOB = '8b4424048b4c2408c4e27d5a00c5fc1101c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x204b0000;
+  runtime.memory.writeBytes(code, hexToBytes(BCASTI_BLOB));
+  const inAddr = 0x204c0000, outAddr = 0x204c0040;
+  const b = new Uint8Array(16); const v = new DataView(b.buffer);
+  [1, 2, 3, 4].forEach((x, i) => v.setUint32(i * 4, x, true)); runtime.memory.writeBytes(inAddr, b);
+  runtime.callNative(MACHINE.I386, code, [{ size: 1, value: inAddr }, { size: 1, value: outAddr }], 'V');
+  const got = Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4));
+  assert.deepEqual(got, [1, 2, 3, 4, 1, 2, 3, 4], 'vbroadcasti128 结果不符');
+}
+
 console.log('native-x86-avx: ok');
