@@ -2186,6 +2186,20 @@ export class Arm64Cpu {
       if (!q) this.zeroSimdUpper(rd, 64);
       return;
     }
+    if (opcode6 === 0x0f) { // SQABS（u=0）/ SQNEG（u=1）：有符号饱和绝对值/取反
+      const min = -(1n << BigInt(elemBits - 1));
+      const max = (1n << BigInt(elemBits - 1)) - 1n;
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const value = BigInt.asIntN(elemBits, this.getSimdLane(rn, elemBits, lane));
+        let out;
+        if (value === min) out = max;
+        else if (u === 0) out = value < 0n ? -value : value;
+        else out = -value;
+        this.setSimdLane(rd, elemBits, lane, out);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode6 === 0x05) { // SADDLP / UADDLP：相邻两元素相加并扩展到宽一倍元素
       if (elemBits >= 64) throw new Error(`未实现的 A64 ADDLP ${elemBits} 位`);
       const wideBits = elemBits * 2;

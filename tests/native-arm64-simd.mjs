@@ -965,4 +965,29 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // SQABS / SQNEG：16 位有符号饱和绝对值与取反。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20046000;
+  const inAddr = 0x20046200;
+  const outAddr = 0x20046080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d0078604e0000803dc0035fd62000c03d0078606e0000803dc0035fd6'));
+  const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+  [-2, 3, -32768, 32767, 0, -1, 5, -5].forEach((v, i) => dv.setInt16(i * 2, v, true));
+  runtime.memory.writeBytes(inAddr, buf);
+  const readI16 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readI16(outAddr + i * 2));
+  const cases = [
+    [0x00, [2, 3, 32767, 32767, 0, 1, 5, 5]],
+    [0x10, [2, -3, 32767, -32767, 0, 1, -5, 5]],
+  ];
+  for (const [offset, expected] of cases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    assert.deepEqual(readI16(), expected, `aarch64 SQABS/SQNEG 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');
