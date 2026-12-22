@@ -639,7 +639,7 @@ export class X86Cpu {
             || opcode === 0x70 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
             || (mm === 2 && (opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
               || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
-            || (mm === 3 && (opcode === 0x00 || opcode === 0x01 || opcode === 0x25));
+            || (mm === 3 && (opcode === 0x00 || opcode === 0x01 || opcode === 0x0f || opcode === 0x25));
           if ((aaa !== 0 || z !== 0) && !maskAllowed) {
             throw new Error(`暂不支持该指令的 EVEX 掩码 @0x${(this.rip - 5).toString(16)}`);
           }
@@ -3749,7 +3749,7 @@ export class X86Cpu {
               else if (index < 32) out[half * 16 + i] = src1[half * 16 + index - 16];
             }
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 1);
           return;
         }
         case 0x04: { // vpermilps：每 128 位通道内按 imm8 选 lane（编译器用它替代 vpshufd）
