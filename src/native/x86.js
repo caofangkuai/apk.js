@@ -1396,6 +1396,21 @@ export class X86Cpu {
     const imm = this.fetch8();
     const out = new Uint8Array(16);
     switch (opcode) {
+      case 0x08: case 0x09: case 0x0a: case 0x0b: { // roundps/pd/ss/sd
+        const isDouble = opcode === 0x09 || opcode === 0x0b;
+        const scalar = opcode === 0x0a || opcode === 0x0b;
+        const elem = isDouble ? 8 : 4;
+        const sv = new DataView(src.buffer, src.byteOffset, src.byteLength);
+        const ov = new DataView(out.buffer);
+        if (scalar) out.set(dst);
+        const lanes = scalar ? 1 : 16 / elem;
+        for (let i = 0; i < lanes; i += 1) {
+          const v = isDouble ? sv.getFloat64(i * 8, true) : sv.getFloat32(i * 4, true);
+          const r = roundFloat(v, imm & 3);
+          if (isDouble) ov.setFloat64(i * 8, r, true); else ov.setFloat32(i * 4, r, true);
+        }
+        break;
+      }
       case 0x0e: { // pblendw：按 imm8 的位选源的 16 位元素
         for (let i = 0; i < 8; i += 1) {
           const fromSrc = (imm >> i) & 1;

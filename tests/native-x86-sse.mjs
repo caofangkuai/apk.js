@@ -296,4 +296,29 @@ const SSE4_BLEND_BLOB = '568b4424148b4c24108b54240c8b7424080f100e0f10120f1001660
   assert.deepEqual(Array.from(got), Array.from(aBytes, (v, i) => (i === 0 || i === 2) ? 0x22 : v), 'pblendvb 结果不符');
 }
 
+
+/** SSE4.1 roundps / roundpd / roundss / roundsd。 */
+const SSE4_ROUND_BLOB = '8b4424088b4c24040f1001660f3a08c0000f1100c390909090909090909090908b4424088b4c2404660f1001660f3a09c001660f1100c39090909090909090908b44240c8b4c24088b5424040f1002660f3a0a01020f1100c3909090909090908b44240c8b4c24088b542404660f1002660f3a0b0103660f1100c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(SSE4_ROUND_BLOB));
+  const bAddr = IN_B;
+  const wf32 = (addr, vals) => { const b = new Uint8Array(16); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat32(i * 4, x, true)); runtime.memory.writeBytes(addr, b); };
+  const wf64 = (addr, vals) => { const b = new Uint8Array(16); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat64(i * 8, x, true)); runtime.memory.writeBytes(addr, b); };
+  const rf32 = () => Array.from({ length: 4 }, (_, i) => { const raw = runtime.memory.readU32(OUT_ADDR + i * 4); const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true); return new DataView(t.buffer).getFloat32(0, true); });
+  const rf64 = () => Array.from({ length: 2 }, (_, i) => { const raw = runtime.memory.readU64(OUT_ADDR + i * 8); const t = new Uint8Array(8); new DataView(t.buffer).setBigUint64(0, raw, true); return new DataView(t.buffer).getFloat64(0, true); });
+  wf32(IN_A, [1.5, 2.5, -1.5, -2.5]);
+  runtime.callNative(MACHINE.I386, CODE_ADDR, [{ size: 1, value: IN_A }, { size: 1, value: OUT_ADDR }], 'V');
+  assert.deepEqual(rf32(), [2,2,-2,-2], 'roundps 结果不符');
+  wf64(IN_A, [1.9, -1.1]);
+  runtime.callNative(MACHINE.I386, CODE_ADDR + 0x20, [{ size: 1, value: IN_A }, { size: 1, value: OUT_ADDR }], 'V');
+  assert.deepEqual(rf64(), [1,-2], 'roundpd 结果不符');
+  wf32(IN_A, [1.5, 2.5, 3.5, 4.5]); wf32(bAddr, [1.1, 0, 0, 0]);
+  runtime.callNative(MACHINE.I386, CODE_ADDR + 0x40, [{ size: 1, value: IN_A }, { size: 1, value: bAddr }, { size: 1, value: OUT_ADDR }], 'V');
+  assert.deepEqual(rf32(), [2, 2.5, 3.5, 4.5], 'roundss 结果不符');
+  wf64(IN_A, [1, 2]); wf64(bAddr, [-3.9, 0]);
+  runtime.callNative(MACHINE.I386, CODE_ADDR + 0x60, [{ size: 1, value: IN_A }, { size: 1, value: bAddr }, { size: 1, value: OUT_ADDR }], 'V');
+  assert.deepEqual(rf64(), [-3, 2], 'roundsd 结果不符');
+}
+
 console.log('native-x86-sse: ok');
