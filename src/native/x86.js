@@ -638,8 +638,9 @@ export class X86Cpu {
           const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
             || opcode === 0x70 || opcode === 0x71 || opcode === 0x72 || opcode === 0x73 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef
             || opcode === 0x51 || opcode === 0x58 || opcode === 0x59 || opcode === 0x5c || opcode === 0x5d || opcode === 0x5e || opcode === 0x5f
-            || opcode === 0xf5 || opcode === 0xe0 || opcode === 0xe3 || opcode === 0xf6))
-            || (mm === 2 && (opcode === 0x04 || opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
+            || opcode === 0xf5 || opcode === 0xe0 || opcode === 0xe3 || opcode === 0xf6
+            || opcode === 0xe4 || opcode === 0xe5 || opcode === 0xf4))
+            || (mm === 2 && (opcode === 0x04 || opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47 || opcode === 0x28
               || opcode === 0x1c || opcode === 0x1d || opcode === 0x1e
               || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
             || (mm === 3 && (opcode === 0x00 || opcode === 0x01 || opcode === 0x0f || opcode === 0x25));
@@ -2890,7 +2891,7 @@ export class X86Cpu {
           const o = new BigUint64Array(out.buffer);
           for (let i = 0; i < total / 8; i += 1) o[i] = BigInt(a[i * 2]) * BigInt(b[i * 2]);
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecEvex(info.reg, out, total, vex, opcode === 0xf4 ? 8 : 2);
         return;
       }
       case 0x12: case 0x16: { // vmovddup（pp=3）/ vmovsldup（pp=2 的 0x12）/ vmovshdup（pp=2 的 0x16）
@@ -3405,7 +3406,7 @@ export class X86Cpu {
           const out = new Uint8Array(total);
           const o = new BigUint64Array(out.buffer);
           for (let i = 0; i < total / 8; i += 1) o[i] = BigInt.asUintN(64, BigInt(a[i * 2]) * BigInt(b[i * 2]));
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 8);
           return;
         }
         case 0x38: case 0x3c: { // vpminsb / vpmaxsb
