@@ -1817,4 +1817,18 @@ const PINSRD_BLOB = '8b44240c8b4c24048b542408c5f810028b09c4e37922c102c5f81100c3'
   assert.deepEqual(Array.from({ length: 4 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [1, 2, 99, 4], 'vpinsrd 结果不符');
 }
 
+
+/** VEX vpextrd。 */
+const PEXTRD_BLOB = '8b4424088b4c2404c5f81001c4e37916c1028908c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20510000;
+  runtime.memory.writeBytes(code, hexToBytes(PEXTRD_BLOB));
+  const inAddr = 0x20520000, outAddr = 0x20520040;
+  const b = new Uint8Array(16); const v = new DataView(b.buffer);
+  [1, 2, 3, 4].forEach((x, i) => v.setUint32(i * 4, x, true)); runtime.memory.writeBytes(inAddr, b);
+  runtime.callNative(MACHINE.I386, code, [{ size: 1, value: inAddr }, { size: 1, value: outAddr }], 'V');
+  assert.equal(runtime.memory.readU32(outAddr), 3, 'vpextrd 结果不符');
+}
+
 console.log('native-x86-avx: ok');

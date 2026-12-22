@@ -3415,6 +3415,17 @@ export class X86Cpu {
           }
           return;
         }
+        case 0x16: { // vpextrd / vpextrq：从 xmm 取 dword/qword 写入 GPR 或内存
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const elem = vex.w ? 8 : 4;
+          const src = this.vecBytes(info.reg, 16);
+          const idx = elem === 8 ? (imm & 1) : (imm & 3);
+          const sv = new DataView(src.buffer);
+          const value = elem === 8 ? sv.getBigUint64(idx * 8, true) : BigInt(sv.getUint32(idx * 4, true));
+          this.writeRm(elem * 8, info, value);
+          return;
+        }
         case 0x17: { // vextractps：从 xmm 取一个 dword 写入 GPR 或内存
           const info = this.modrm();
           const imm = this.fetch8();
