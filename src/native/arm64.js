@@ -1557,9 +1557,18 @@ export class Arm64Cpu {
         return;
       }
     }
-    // 长位移 SSHLL/USHLL：bits15..10 = 101001，Q 选择低/高 64 位源半。
-    if (immediateForm && ((instr >>> 10) & 0x3f) === 0x29) {
+    // 向量立即数移位：bits15..10 = 1 是 SSHR/USHR，= 21 是 SHL；
+    // bits15..10 = 41 是长位移 SSHLL/USHLL，Q 选择低/高 64 位源半。
+    if (immediateForm && ((instr >>> 16) & 0x7f) !== 0 && ((instr >>> 10) & 0x3f) === 0x29) {
       this.simdShiftLong(instr);
+      return;
+    }
+    if (immediateForm && ((instr >>> 16) & 0x7f) !== 0 && ((instr >>> 10) & 0x3f) === 0x01) {
+      this.simdShiftImmediate(instr, false);
+      return;
+    }
+    if (immediateForm && ((instr >>> 16) & 0x7f) !== 0 && ((instr >>> 10) & 0x3f) === 0x15) {
+      this.simdShiftImmediate(instr, true);
       return;
     }
     if (immediateForm) {
@@ -1600,6 +1609,34 @@ export class Arm64Cpu {
    * 最高位决定源元素宽度（8/16/32），低 3 位给出左移量（imm - 源元素位数）。
    * Q=0 取源向量低 64 位，Q=1 取高 64 位；U 选择无符号/有符号扩展。
    */
+  /**
+   * 高级 SIMD 向量立即数移位：SHL（bits15..10 = 21）与 SSHR/USHR（= 1）。
+   *
+   * immh:immb 对 SHL 是 `元素位数 + 左移量`，对 SSHR/USHR 是
+   * `2 * 元素位数 - 右移量`；U 位区分有符号/无符号右移。Q=0 只处理低 64 位，
+   * 高 64 位清零。
+   */
+  simdShiftImmediate(instr, left) {
+    const q = (instr >>> 30) & 1;
+    const u = (instr >>> 29) & 1;
+    const imm = (instr >>> 16) & 0x7f;
+    const bits = 1 << (31 - Math.clz32(imm));
+    if (bits < 8 || bits > 64) throw new Error(`未实现的 A64 向量移位 ${bits} 位`);
+    const shift = left ? imm - bits : 2 * bits - imm;
+    const lanes = (q ? 128 : 64) / bits;
+    const rn = (instr >>> 5) & 0x1f;
+    const rd = instr & 0x1f;
+    const outputs = [];
+    for (let i = 0; i < lanes; i += 1) {
+      let value = this.getSimdLane(rn, bits, i);
+      if (left) outputs.push(value << BigInt(shift));
+      else if (u) outputs.push(BigInt.asUintN(bits, value) >> BigInt(shift));
+      else outputs.push(BigInt.asIntN(bits, value) >> BigInt(shift));
+    }
+    for (let i = 0; i < lanes; i += 1) this.setSimdLane(rd, bits, i, outputs[i]);
+    if (!q) this.zeroSimdUpper(rd, 64);
+  }
+
   simdShiftLong(instr) {
     const q = (instr >>> 30) & 1;
     const u = (instr >>> 29) & 1;

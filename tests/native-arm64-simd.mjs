@@ -234,4 +234,36 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // SHL / SSHR / USHR（向量立即数移位），16 位元素、移位量 2。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20031000;
+  const inAddr = 0x20031200;
+  const outAddr = 0x20031080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d0054124f0000803dc0035fd62000c03d00041e4f0000803dc0035fd62000c03d00041e6f0000803dc0035fd6'));
+  const src = new Uint8Array(16); const sv = new DataView(src.buffer);
+  [-2, 3, -4, 5, 6, -7, 8, 9].forEach((v, i) => sv.setInt16(i * 2, v, true));
+  runtime.memory.writeBytes(inAddr, src);
+  const expectBytes = (values, unsigned = false) => {
+    const b = new Uint8Array(16); const dv = new DataView(b.buffer);
+    values.forEach((v, i) => unsigned ? dv.setUint16(i * 2, v, true) : dv.setInt16(i * 2, v, true));
+    return bytesToHex(b);
+  };
+  const cases = [
+    [0x00, expectBytes([-8, 12, -16, 20, 24, -28, 32, 36])],
+    [0x10, expectBytes([-1, 0, -1, 1, 1, -2, 2, 2])],
+    [0x20, expectBytes([16383, 0, 16383, 1, 1, 16382, 2, 2], true)],
+  ];
+  for (const [offset, expected] of cases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    const actual = new Uint8Array(16);
+    for (let i = 0; i < 16; i += 1) actual[i] = runtime.memory.readU8(outAddr + i);
+    assert.equal(bytesToHex(actual), expected, `aarch64 立即数移位 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');
