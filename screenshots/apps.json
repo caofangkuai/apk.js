@@ -188,6 +188,27 @@
         {
           "slug": "clock",
           "label": { "en": "Clock tab", "zh": "时钟页" }
+        },
+        {
+          "slug": "alarm",
+          "label": { "en": "Alarm tab", "zh": "闹钟页" },
+          "steps": [
+            { "click": "闹钟" }
+          ]
+        },
+        {
+          "slug": "stopwatch",
+          "label": { "en": "Stopwatch tab", "zh": "秒表页" },
+          "steps": [
+            { "click": "秒表" }
+          ]
+        },
+        {
+          "slug": "timer",
+          "label": { "en": "Timer tab", "zh": "定时器页" },
+          "steps": [
+            { "click": "定时器" }
+          ]
         }
       ]
     },
