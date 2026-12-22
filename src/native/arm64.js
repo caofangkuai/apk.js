@@ -2052,6 +2052,37 @@ export class Arm64Cpu {
       if (!q) this.zeroSimdUpper(rd, 64);
       return;
     }
+    if ((opcode === 0x18 || opcode === 0x1e) && u === 1) {
+      // FMAXP/FMINP（0x1e,U=1）、FMAXNMP/FMINNMP（0x18,U=1）：相邻两元素取最值
+      const bits = (instr >>> 22) & 1 ? 64 : 32;
+      const fpLanes = (q ? 128 : 64) / bits;
+      const half = Math.floor(fpLanes / 2);
+      const isMin = ((instr >>> 23) & 1) !== 0;
+      const noNaN = opcode === 0x18;
+      const srcA = [];
+      const srcB = [];
+      for (let lane = 0; lane < fpLanes; lane += 1) {
+        srcA.push(this.simdFloatLane(rn, bits, lane));
+        srcB.push(this.simdFloatLane(rm, bits, lane));
+      }
+      const pick = (a, b) => {
+        if (noNaN) {
+          if (Number.isNaN(a)) return b;
+          if (Number.isNaN(b)) return a;
+        }
+        return isMin ? Math.min(a, b) : Math.max(a, b);
+      };
+      const values = new Array(fpLanes);
+      for (let lane = 0; lane < half; lane += 1) {
+        values[lane] = pick(srcA[lane * 2], srcA[lane * 2 + 1]);
+        values[half + lane] = pick(srcB[lane * 2], srcB[lane * 2 + 1]);
+      }
+      for (let lane = 0; lane < fpLanes; lane += 1) {
+        this.simdSetFloatLane(rd, bits, lane, values[lane] ?? 0);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode === 0x1a || opcode === 0x1b || opcode === 0x1f
       || opcode === 0x1e || opcode === 0x18) {
       // 浮点算术：FADD/FSUB(0x1a)、FMUL(0x1b)、FDIV(0x1f)、
