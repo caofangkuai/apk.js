@@ -118,10 +118,19 @@
           "slug": "editor",
           "label": { "en": "Note editor", "zh": "笔记编辑器" },
           "fresh": true,
+          "threshold": 0.02,
           "steps": [
             { "click": "创建新笔记" },
             { "input": { "text": "我的笔记" } },
             { "click": "确定" }
+          ]
+        },
+        {
+          "slug": "search",
+          "label": { "en": "Search", "zh": "搜索" },
+          "fresh": true,
+          "steps": [
+            { "click": "搜索" }
           ]
         }
       ]
