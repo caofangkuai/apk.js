@@ -2052,6 +2052,37 @@ export class Arm64Cpu {
       if (!q) this.zeroSimdUpper(rd, 64);
       return;
     }
+    if (opcode === 0x1a && u === 1) {
+      // FADDP（bit23=0，相邻两元素相加）与 FABD（bit23=1，逐元素绝对差）。
+      const bits = (instr >>> 22) & 1 ? 64 : 32;
+      const fpLanes = (q ? 128 : 64) / bits;
+      const isAbs = ((instr >>> 23) & 1) !== 0;
+      if (isAbs) {
+        for (let lane = 0; lane < fpLanes; lane += 1) {
+          const a = this.simdFloatLane(rn, bits, lane);
+          const b = this.simdFloatLane(rm, bits, lane);
+          this.simdSetFloatLane(rd, bits, lane, Math.abs(a - b));
+        }
+      } else {
+        const half = Math.floor(fpLanes / 2);
+        const srcA = [];
+        const srcB = [];
+        for (let lane = 0; lane < fpLanes; lane += 1) {
+          srcA.push(this.simdFloatLane(rn, bits, lane));
+          srcB.push(this.simdFloatLane(rm, bits, lane));
+        }
+        const values = new Array(fpLanes);
+        for (let lane = 0; lane < half; lane += 1) {
+          values[lane] = srcA[lane * 2] + srcA[lane * 2 + 1];
+          values[half + lane] = srcB[lane * 2] + srcB[lane * 2 + 1];
+        }
+        for (let lane = 0; lane < fpLanes; lane += 1) {
+          this.simdSetFloatLane(rd, bits, lane, values[lane] ?? 0);
+        }
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if ((opcode === 0x18 || opcode === 0x1e) && u === 1) {
       // FMAXP/FMINP（0x1e,U=1）、FMAXNMP/FMINNMP（0x18,U=1）：相邻两元素取最值
       const bits = (instr >>> 22) & 1 ? 64 : 32;
