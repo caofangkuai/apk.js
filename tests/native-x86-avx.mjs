@@ -1151,4 +1151,39 @@ const MINMAX_BLOB = ''
   assert.deepEqual(read32(8), a32u.map((v, i) => Math.max(v, b32u[i])), 'vpmaxud256 结果不符');
 }
 
+
+/** AVX2 qword permute 与 64 位比较。 */
+const PERM_BLOB = ''
+  + '8b4424088b4c2404c4e3fd01011bc5fc1100c5f877c390909090909090909090'
+  + '8b4424088b4c2404c4e3fd01011bc5fc1100c5f877c390909090909090909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d2901c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d3701c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20230000;
+  runtime.memory.writeBytes(code, hexToBytes(PERM_BLOB));
+  const aAddr = 0x20240000, bAddr = 0x20240040, outAddr = 0x20240080;
+  const writeQ = (addr, values) => {
+    const bytes = new Uint8Array(32);
+    const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setBigInt64(i * 8, BigInt(v), true));
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const readQ = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU64(outAddr + i * 8));
+  const call = (offset, args) => runtime.callNative(MACHINE.I386, code + offset, args.map((v) => ({ size: 1, value: v })), 'V');
+  writeQ(aAddr, [1n, 2n, 3n, 4n]);
+  call(0x00, [aAddr, outAddr]);
+  assert.deepEqual(readQ(4), [4n, 3n, 2n, 1n], 'vpermpd256 结果不符');
+  call(0x20, [aAddr, outAddr]);
+  assert.deepEqual(readQ(4), [4n, 3n, 2n, 1n], 'vpermpd256(2) 结果不符');
+  writeQ(aAddr, [1n, 2n, 3n, 4n]);
+  writeQ(bAddr, [1n, 9n, 3n, 9n]);
+  call(0x40, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(readQ(4), [0xffffffffffffffffn, 0n, 0xffffffffffffffffn, 0n], 'vpcmpeqq256 结果不符');
+  writeQ(aAddr, [-1n, 5n, 3n, -7n]);
+  writeQ(bAddr, [0n, 5n, 4n, -8n]);
+  call(0x60, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(readQ(4), [0n, 0n, 0n, 0xffffffffffffffffn], 'vpcmpgtq256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

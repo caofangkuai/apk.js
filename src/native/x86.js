@@ -2655,6 +2655,20 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x29: case 0x37: { // vpcmpeqq / vpcmpgtq
+          const info = this.modrm();
+          const a = this.vecBytes(vex.vvvv, total);
+          const b = this.readVecBytes(info, total);
+          const av = new BigInt64Array(a.buffer), bv = new BigInt64Array(b.buffer);
+          const out = new Uint8Array(total);
+          const ov = new BigInt64Array(out.buffer);
+          for (let i = 0; i < total / 8; i += 1) {
+            const keep = opcode === 0x29 ? av[i] === bv[i] : av[i] > bv[i];
+            ov[i] = keep ? -1n : 0n;
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x28: { // vpmuldq：偶数 32 位 lane 有符号乘，结果存 64 位
           const info = this.modrm();
           const a = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);
@@ -2742,6 +2756,18 @@ export class X86Cpu {
               const pick = (imm >> i) & 1 ? src2 : src1;
               out.set(pick.subarray(half * 16 + i * 2, half * 16 + i * 2 + 2), half * 16 + i * 2);
             }
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x00: case 0x01: { // vpermq / vpermpd：imm 每 2 位选一个 64 位 lane
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          for (let i = 0; i < total / 8; i += 1) {
+            const sel = (imm >> (i * 2)) & 3;
+            out.set(src.subarray(sel * 8, sel * 8 + 8), i * 8);
           }
           this.writeVecBytes(info.reg, out, total);
           return;
