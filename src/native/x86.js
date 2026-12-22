@@ -645,7 +645,8 @@ export class X86Cpu {
             || opcode === 0xe8 || opcode === 0xe9 || opcode === 0xec || opcode === 0xed))
             || (mm === 2 && (opcode === 0x04 || opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47 || opcode === 0x28
               || opcode === 0x1c || opcode === 0x1d || opcode === 0x1e
-              || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
+              || opcode === 0x38 || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3c
+              || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
             || (mm === 3 && (opcode === 0x00 || opcode === 0x01 || opcode === 0x0f || opcode === 0x25));
           if ((aaa !== 0 || z !== 0) && !maskAllowed) {
             throw new Error(`暂不支持该指令的 EVEX 掩码 @0x${(this.rip - 5).toString(16)}`);
@@ -3420,7 +3421,7 @@ export class X86Cpu {
           const out = new Uint8Array(total);
           const o = new Int8Array(out.buffer);
           for (let i = 0; i < total; i += 1) o[i] = max ? Math.max(a[i], b[i]) : Math.min(a[i], b[i]);
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 1);
           return;
         }
         case 0x96: case 0x97: case 0x98: case 0x99: case 0x9a: case 0x9b: case 0x9c: case 0x9d: case 0x9e: case 0x9f:
