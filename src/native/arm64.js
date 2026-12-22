@@ -1979,7 +1979,7 @@ export class Arm64Cpu {
 
   /** 两寄存器杂项：ADDV / SMAXV / SMINV / UMAXV / UMINV。 */
   simdTwoRegMisc(instr, ctx) {
-    const { u, elemBits, lanes, rn, rd, opcode } = ctx;
+    const { q, u, elemBits, lanes, rn, rd, opcode } = ctx;
     const opcode6 = (((instr >>> 16) & 1) << 5) | opcode;
     if (opcode6 === 0x37) { // ADDV
       let sum = 0n;
@@ -2013,10 +2013,34 @@ export class Arm64Cpu {
       }
       return;
     }
-    if (opcode6 === 0x0b) { // MVN：按位取反（向量字节）
+    if (opcode6 === 0x0b) { // CNT（u=0）/ MVN（u=1）
+      const values = [];
       for (let lane = 0; lane < lanes; lane += 1) {
-        this.setSimdLane(rd, 8, lane, this.getSimdLane(rn, 8, lane) ^ 0xffn);
+        const value = this.getSimdLane(rn, 8, lane);
+        if (u === 1) {
+          values.push(value ^ 0xffn);
+        } else {
+          let x = value; let count = 0;
+          while (x !== 0n) { count += Number(x & 1n); x >>= 1n; }
+          values.push(BigInt(count));
+        }
       }
+      for (let lane = 0; lane < lanes; lane += 1) this.setSimdLane(rd, 8, lane, values[lane]);
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
+    if (opcode6 === 0x01 || opcode6 === 0x03) { // REV64（u=0,0x01）/ REV32（u=1,0x01）/ REV16（0x03）
+      const groupBits = opcode6 === 0x03 ? 16 : (u === 1 ? 32 : 64);
+      const groupLanes = Math.max(1, groupBits / elemBits);
+      const values = new Array(lanes);
+      for (let base = 0; base < lanes; base += groupLanes) {
+        for (let i = 0; i < groupLanes && base + i < lanes; i += 1) {
+          const from = base + Math.min(groupLanes, lanes - base) - 1 - i;
+          values[base + i] = this.getSimdLane(rn, elemBits, from);
+        }
+      }
+      for (let lane = 0; lane < lanes; lane += 1) this.setSimdLane(rd, elemBits, lane, values[lane]);
+      if (!q) this.zeroSimdUpper(rd, 64);
       return;
     }
     if (opcode6 === 0x15 || opcode6 === 0x35) { // SMAXV/UMAXV、SMINV/UMINV
