@@ -2180,6 +2180,22 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, 16);
           return;
         }
+        if (vex.pp === 2) { // vcvtss2sd：低 64 位为 double(src2 float)，高 64 位保留 src1
+          const src2 = info.isReg ? this.vecBytes(info.rm, 16).subarray(0, 4) : this.readVecBytes(info, 4);
+          const f = new DataView(src2.buffer).getFloat32(0, true);
+          const out = this.vecBytes(vex.vvvv, 16);
+          new DataView(out.buffer).setFloat64(0, f, true);
+          this.writeVecBytes(info.reg, out, 16);
+          return;
+        }
+        if (vex.pp === 3) { // vcvtsd2ss：低 32 位为 float(src2 double)，高 96 位保留 src1
+          const src2 = info.isReg ? this.vecBytes(info.rm, 16).subarray(0, 8) : this.readVecBytes(info, 8);
+          const d = new DataView(src2.buffer).getFloat64(0, true);
+          const out = this.vecBytes(vex.vvvv, 16);
+          new DataView(out.buffer).setFloat32(0, d, true);
+          this.writeVecBytes(info.reg, out, 16);
+          return;
+        }
         throw new Error(`未实现的 AVX 0F 5a pp=${vex.pp}`);
       }
       case 0x5b: { // vcvtdq2ps / vcvtps2dq / vcvttps2dq

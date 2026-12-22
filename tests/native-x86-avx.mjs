@@ -1667,4 +1667,30 @@ const CVT_PD_BLOB = ''
   assert.deepEqual(gotF, expF, 'vcvtpd2ps256 结果不符');
 }
 
+
+/** AVX 标量 float/double 转换：vcvtss2sd / vcvtsd2ss。 */
+const CVT_SCALAR_BLOB = ''
+  + '8b4424088b4c2404c5fa1001c5fa5ac0c5fb1100c3909090909090909090909090'
+  + '8b4424088b4c2404c5f857c0c5fb5a01c5fa1100c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20430000;
+  runtime.memory.writeBytes(code, hexToBytes(CVT_SCALAR_BLOB));
+  const inAddr = 0x20440000, outAddr = 0x20440040;
+  const writeF32 = (addr, v) => { const b = new Uint8Array(4); new DataView(b.buffer).setFloat32(0, v, true); runtime.memory.writeBytes(addr, b); };
+  const writeF64 = (addr, v) => { const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, v, true); runtime.memory.writeBytes(addr, b); };
+  writeF32(inAddr, 1.5);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const expD = new Uint8Array(8); new DataView(expD.buffer).setFloat64(0, 1.5, true);
+  assert.equal(runtime.memory.readU64(outAddr), new DataView(expD.buffer).getBigUint64(0, true), 'vcvtss2sd 结果不符');
+  writeF64(inAddr, -2.25);
+  runtime.callNative(MACHINE.I386, code + 0x20, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const expF = new Uint8Array(4); new DataView(expF.buffer).setFloat32(0, -2.25, true);
+  assert.equal(runtime.memory.readU32(outAddr), new DataView(expF.buffer).getUint32(0, true), 'vcvtsd2ss 结果不符');
+}
+
 console.log('native-x86-avx: ok');
