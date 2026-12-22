@@ -165,6 +165,7 @@ export class X86Cpu {
     // 32 位 cdecl 没有，双精度参数只能走栈。
     this.fpArgsInRegs = this.bits === 64;
     this.r = new BigUint64Array(16);
+    this.k = new BigUint64Array(8);
     this.rip = 0;
     this.zf = 0;
     this.cf = 0;
@@ -374,10 +375,25 @@ export class X86Cpu {
   }
 
   /** fork 时复制寄存器与标志状态到子进程 CPU。 */
+  writeVecEvex(reg, bytes, total, vex, elem) {
+    if (!vex.evex || !vex.aaa) return this.writeVecBytes(reg, bytes, total);
+    const old = this.vecBytes(reg, total);
+    const mask = this.k[vex.aaa] || 0n;
+    const lanes = total / elem;
+    const out = new Uint8Array(total);
+    for (let i = 0; i < lanes; i += 1) {
+      const take = ((mask >> BigInt(i)) & 1n) !== 0n;
+      if (take) out.set(bytes.subarray(i * elem, i * elem + elem), i * elem);
+      else if (!vex.z) out.set(old.subarray(i * elem, i * elem + elem), i * elem);
+    }
+    this.writeVecBytes(reg, out, total);
+  }
+
   copyStateFrom(other) {
     this.r.set(other.r);
     this.xmm.set(other.xmm);
     this.ymmHi.set(other.ymmHi);
+    this.k.set(other.k);
     this.zf = other.zf;
     this.cf = other.cf;
     this.sf = other.sf;
@@ -611,15 +627,18 @@ export class X86Cpu {
           const b = (p2 >>> 4) & 1;
           const aaa = p2 & 7;
           const rHigh = (p0 >>> 4) & 1; // 取反的 R'：1 表示 <16 扩展寄存器
-          if (rHigh !== 1 || vvvvHigh !== 0 || ll === 2 || ll === 3 || z !== 0 || b !== 0 || aaa !== 0) {
-            throw new Error(`暂不支持带掩码/512 位/扩展寄存器的 EVEX 指令 @0x${(this.rip - 4).toString(16)}`);
+          if (rHigh !== 1 || vvvvHigh !== 0 || ll === 2 || ll === 3 || b !== 0) {
+            throw new Error(`暂不支持带扩展寄存器/512 位/广播的 EVEX 指令 @0x${(this.rip - 4).toString(16)}`);
           }
           this.rexR = (p0 & 0x80) ? 0 : 8;
           this.rexX = (p0 & 0x40) ? 0 : 8;
           this.rexB = (p0 & 0x20) ? 0 : 8;
           if (w) this.operandSize = 64;
           const opcode = this.fetch8();
-          const vex = { mm, r: this.rexR, x: this.rexX, b: this.rexB, w, vvvv: vvvvLow, l: ll === 1 ? 1 : 0, pp, evex: true };
+          if ((aaa !== 0 || z !== 0) && !(mm === 1 && opcode === 0xfe)) {
+            throw new Error(`暂不支持该指令的 EVEX 掩码 @0x${(this.rip - 5).toString(16)}`);
+          }
+          const vex = { mm, r: this.rexR, x: this.rexX, b: this.rexB, w, vvvv: vvvvLow, l: ll === 1 ? 1 : 0, pp, evex: true, aaa, z };
           if (mm === 1) this.executeVex(opcode, vex);
           else this.executeVexMap(opcode, vex);
           return;
@@ -2297,6 +2316,16 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0x92: case 0x93: { // kmovw（opmask 与 GPR/内存）
+        const info = this.modrm();
+        if (opcode === 0x92) {
+          const value = this.readRm(16, info);
+          this.k[info.reg & 7] = BigInt.asUintN(64, value);
+        } else {
+          this.writeRm(32, info, this.k[info.reg & 7]);
+        }
+        return;
+      }
       case 0xc6: { // vshufps / vshufpd
         const info = this.modrm();
         const imm = this.fetch8();
@@ -2638,7 +2667,7 @@ export class X86Cpu {
           const o = new Uint32Array(out.buffer);
           for (let i = 0; i < total / 4; i += 1) o[i] = sub ? (a[i] - b[i]) >>> 0 : (a[i] + b[i]) >>> 0;
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecEvex(info.reg, out, total, vex, opcode === 0xd4 || opcode === 0xfb ? 8 : 4);
         return;
       }
       case 0xf8: case 0xf9: case 0xfc: case 0xfd: case 0xd5: { // vpsubb/w、vpaddb/w、vpmullw
