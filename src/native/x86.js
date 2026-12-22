@@ -2156,6 +2156,32 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0x5a: { // vcvtps2pd（pp=0）/ vcvtpd2ps（pp=1）
+        const info = this.modrm();
+        if (vex.pp === 0) {
+          const src = this.readVecBytes(info, total / 2);
+          const sdv = new DataView(src.buffer);
+          const out = new Uint8Array(total);
+          const odv = new DataView(out.buffer);
+          for (let i = 0; i < total / 8; i += 1) {
+            odv.setFloat64(i * 8, sdv.getFloat32(i * 4, true), true);
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        if (vex.pp === 1) {
+          const src = this.readVecBytes(info, total);
+          const sdv = new DataView(src.buffer);
+          const out = new Uint8Array(16);
+          const odv = new DataView(out.buffer);
+          for (let i = 0; i < total / 8; i += 1) {
+            odv.setFloat32(i * 4, sdv.getFloat64(i * 8, true), true);
+          }
+          this.writeVecBytes(info.reg, out, 16);
+          return;
+        }
+        throw new Error(`未实现的 AVX 0F 5a pp=${vex.pp}`);
+      }
       case 0x5b: { // vcvtdq2ps / vcvtps2dq / vcvttps2dq
         const info = this.modrm();
         const src = this.readVecBytes(info, total);

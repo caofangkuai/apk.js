@@ -1635,4 +1635,36 @@ const VTESTPS_BLOB = ''
   }
 }
 
+
+/** AVX vcvtps2pd / vcvtpd2ps（256 位）。 */
+const CVT_PD_BLOB = ''
+  + '8b4424088b4c2404c5fc5a01c5fc1100c5f877c390909090909090909090909090'
+  + '8b4424088b4c2404c5fd5a01c5f91100c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20410000;
+  runtime.memory.writeBytes(code, hexToBytes(CVT_PD_BLOB));
+  const inAddr = 0x20420000, outAddr = 0x20420040;
+  const f32 = [1.5, -2.25, 3.0, 0.5];
+  const bytes = new Uint8Array(16); const view = new DataView(bytes.buffer);
+  f32.forEach((v, i) => view.setFloat32(i * 4, v, true)); runtime.memory.writeBytes(inAddr, bytes);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const gotD = Array.from({ length: 4 }, (_, i) => runtime.memory.readU64(outAddr + i * 8));
+  const expBytes = new Uint8Array(32); const ev = new DataView(expBytes.buffer);
+  f32.forEach((v, i) => ev.setFloat64(i * 8, v, true));
+  const expectedD = Array.from({ length: 4 }, (_, i) => new DataView(expBytes.buffer).getBigUint64(i * 8, true));
+  assert.deepEqual(gotD, expectedD, 'vcvtps2pd256 结果不符');
+  const d = [0.25, -3.5, 12.75, 100.125];
+  const db = new Uint8Array(32); const dv = new DataView(db.buffer);
+  d.forEach((v, i) => dv.setFloat64(i * 8, v, true)); runtime.memory.writeBytes(inAddr, db);
+  runtime.callNative(MACHINE.I386, code + 0x20, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const gotF = Array.from({ length: 4 }, (_, i) => runtime.memory.readU32(outAddr + i * 4));
+  const expF = d.map((v) => { const b = new ArrayBuffer(4); new DataView(b).setFloat32(0, v, true); return new DataView(b).getUint32(0, true); });
+  assert.deepEqual(gotF, expF, 'vcvtpd2ps256 结果不符');
+}
+
 console.log('native-x86-avx: ok');
