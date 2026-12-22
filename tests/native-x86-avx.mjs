@@ -1492,4 +1492,48 @@ const PERMILPD_IMM_BLOB = '8b4424088b4c2404c4e37d050104c5fd1100c5f877c3';
   assert.deepEqual(got, [10n, 10n, 40n, 30n], 'vpermilpd 立即数 256 结果不符');
 }
 
+
+/** AVX2 有符号比较：vpcmpgtb/w/d。 */
+const CMPGT_BLOB = ''
+  + '8b44240c8b4c24088b542404c5fe6f02c5fd6401c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fd6501c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fd6601c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20370000;
+  runtime.memory.writeBytes(code, hexToBytes(CMPGT_BLOB));
+  const aAddr = 0x20380000, bAddr = 0x20380040, outAddr = 0x20380080;
+  const writeBytes = (addr, values) => runtime.memory.writeBytes(addr, new Uint8Array(values));
+  const write16 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 2); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt16(i * 2, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const write32 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 4); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt32(i * 4, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const read8 = () => Array.from({ length: 32 }, (_, i) => runtime.memory.readU8(outAddr + i));
+  const read16 = () => Array.from({ length: 16 }, (_, i) => runtime.memory.readU16(outAddr + i * 2));
+  const read32 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4));
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const a8 = Array.from({ length: 32 }, (_, i) => ((i * 37) % 256) - 128);
+  const b8 = Array.from({ length: 32 }, (_, i) => ((i * 29 + 50) % 256) - 128);
+  writeBytes(aAddr, a8.map((v) => v & 0xff)); writeBytes(bAddr, b8.map((v) => v & 0xff));
+  call(0x00);
+  assert.deepEqual(read8(), a8.map((v, i) => v > b8[i] ? 0xff : 0), 'vpcmpgtb256 结果不符');
+  const s16 = (v) => { v &= 0xffff; return (v & 0x8000) ? v - 0x10000 : v; };
+  const a16 = Array.from({ length: 16 }, (_, i) => s16(i * 6000 - 40000));
+  const b16 = Array.from({ length: 16 }, (_, i) => s16(i * -3000 + 10000));
+  write16(aAddr, a16); write16(bAddr, b16);
+  call(0x20);
+  assert.deepEqual(read16(), a16.map((v, i) => v > b16[i] ? 0xffff : 0), 'vpcmpgtw256 结果不符');
+  const a32 = [-2147483648, -1, 0, 1, 100000, -100000, 2147483647, 500];
+  const b32 = [-2147483648, 0, 0, -1, 99999, -99999, 2147483646, 501];
+  write32(aAddr, a32); write32(bAddr, b32);
+  call(0x40);
+  assert.deepEqual(read32(), a32.map((v, i) => v > b32[i] ? 0xffffffff : 0), 'vpcmpgtd256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

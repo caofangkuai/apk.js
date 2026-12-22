@@ -2263,6 +2263,25 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0x64: case 0x65: case 0x66: { // vpcmpgtb/w/d（有符号）
+        const info = this.modrm();
+        const elem = opcode === 0x64 ? 1 : opcode === 0x65 ? 2 : 4;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        if (elem === 1) {
+          const a = new Int8Array(src1.buffer), b = new Int8Array(src2.buffer), o = new Uint8Array(out.buffer);
+          for (let i = 0; i < total; i += 1) o[i] = a[i] > b[i] ? 0xff : 0;
+        } else if (elem === 2) {
+          const a = new Int16Array(src1.buffer), b = new Int16Array(src2.buffer), o = new Uint16Array(out.buffer);
+          for (let i = 0; i < total / 2; i += 1) o[i] = a[i] > b[i] ? 0xffff : 0;
+        } else {
+          const a = new Int32Array(src1.buffer), b = new Int32Array(src2.buffer), o = new Uint32Array(out.buffer);
+          for (let i = 0; i < total / 4; i += 1) o[i] = a[i] > b[i] ? 0xffffffff : 0;
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
       case 0x74: case 0x75: case 0x76: { // vpcmpeqb/w/d
         const info = this.modrm();
         const elem = opcode === 0x74 ? 1 : opcode === 0x75 ? 2 : 4;
