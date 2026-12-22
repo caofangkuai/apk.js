@@ -344,4 +344,54 @@ const GATHER_BLOB = '57568b4424108b4c24148b54240c8b7424188b7c241cc5fe6f00c5fe6f0
   assert.deepEqual(readInts(moutAddr), [0, 0, 0, 0, 0, 0, 0, 0], 'vpgatherdd 完成后 mask 应清零');
 }
 
+
+/**
+ * AVX2 64 位 gather：VPGATHERDQ（0F 38 90 W=1，32 位索引）与
+ * VPGATHERQQ（0F 38 91 W=1，64 位索引）。
+ */
+const GATHER64_BLOB = ''
+  + '57568b4424108b4c24148b54240c8b7424188b7c241cc5fa6f00c5fe6f09c5edefd2c4e2f59014c2c5fe7f16c5fe7f0f5e5f'
+  + 'c5f877c39090909090909090909057568b4424108b4c24148b54240c8b7424188b7c241cc5fe6f00c5fe6f09c5edefd2c4e2'
+  + 'f59114c2c5fe7f16c5fe7f0f5e5fc5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20070000;
+  runtime.memory.writeBytes(code, hexToBytes(GATHER64_BLOB));
+  const baseAddr = 0x20080000;
+  const idxAddr = 0x20080080;
+  const maskAddr = 0x200800c0;
+  const outAddr = 0x20080100;
+  const moutAddr = 0x20080140;
+  const writeLongs = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 8);
+    const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setBigInt64(i * 8, BigInt(v), true));
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const readLongs = (addr, count) => Array.from({ length: count }, (_, i) => runtime.memory.readU64(addr + i * 8));
+  const base = Array.from({ length: 16 }, (_, i) => 1000n + BigInt(i));
+  writeLongs(baseAddr, base);
+  const mask = [0x8000000000000001n, 0x7fffffffffffffffn, 0x8000000000000000n, 0x8000000000000003n]
+    .map((v) => BigInt.asIntN(64, v));
+  const call = (offset, idxWidth) => {
+    runtime.memory.writeBytes(idxAddr, new Uint8Array(32).fill(0));
+    const idxBytes = new Uint8Array(idxWidth * 4);
+    const view = new DataView(idxBytes.buffer);
+    [15, 0, 5, 2].forEach((v, i) => {
+      if (idxWidth === 4) view.setInt32(i * 4, v, true); else view.setBigInt64(i * 8, BigInt(v), true);
+    });
+    runtime.memory.writeBytes(idxAddr, idxBytes);
+    writeLongs(maskAddr, mask);
+    runtime.memory.writeBytes(outAddr, new Uint8Array(32).fill(0xaa));
+    runtime.callNative(MACHINE.I386, code + offset, [
+      { size: 1, value: baseAddr }, { size: 1, value: idxAddr }, { size: 1, value: maskAddr },
+      { size: 1, value: outAddr }, { size: 1, value: moutAddr },
+    ], 'V');
+    return readLongs(outAddr, 4);
+  };
+  assert.deepEqual(call(0x00, 4), [1015n, 0n, 1005n, 1002n], 'vpgatherdq 目标 lane 应按字索引/gather mask 加载');
+  assert.deepEqual(call(0x40, 8), [1015n, 0n, 1005n, 1002n], 'vpgatherqq 目标 lane 应按 64 位索引/gather mask 加载');
+  assert.deepEqual(readLongs(moutAddr, 4), [0n, 0n, 0n, 0n], 'gather 完成后 mask 应清零');
+}
+
 console.log('native-x86-avx: ok');

@@ -2219,9 +2219,24 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
-        case 0x90: { // vpgatherdd：ymm/mask 按 lane 条件加载（VEX.W=0）
-          if (vex.w) throw new Error(`未实现的 AVX2 64 位 gather 0F 38 90 W=1 @0x${(this.rip - 1).toString(16)}`);
+        case 0x90: { // vpgatherdd（W=0，32 位数据/32 位索引）；W=1 是 vpgatherdq
           const info = this.vsib();
+          if (vex.w) {
+            // VPGATHERDQ：每 lane 读 64 位数据，索引是 32 位（256 位目标用 xmm 作索引向量）。
+            const lanes = total / 8;
+            const idx = new Int32Array(this.vecBytes(info.indexVec, total).buffer);
+            const mask = new BigUint64Array(this.vecBytes(vex.vvvv, total).buffer);
+            const dest = new BigUint64Array(this.vecBytes(info.reg, total).buffer);
+            for (let i = 0; i < lanes; i += 1) {
+              if ((mask[i] >> 63n) !== 0n) {
+                const addr = (info.base + idx[i] * (1 << info.scale)) >>> 0;
+                dest[i] = this.readU64(addr);
+              }
+            }
+            this.writeVecBytes(info.reg, new Uint8Array(dest.buffer), total);
+            this.writeVecBytes(vex.vvvv, new Uint8Array(total), total);
+            return;
+          }
           const lanes = total / 4;
           const idx = new Int32Array(this.vecBytes(info.indexVec, total).buffer);
           const maskBytes = this.vecBytes(vex.vvvv, total);
@@ -2236,6 +2251,25 @@ export class X86Cpu {
           }
           this.writeVecBytes(info.reg, new Uint8Array(dest.buffer), total);
           // 成功完成后 gather 会把 mask 寄存器清空（见 Intel AVX2 语义与真机对拍）。
+          this.writeVecBytes(vex.vvvv, new Uint8Array(total), total);
+          return;
+        }
+        case 0x91: { // vpgatherqq（W=1，64 位数据/64 位索引）；W=0 的 vpgatherqd 未实现
+          if (!vex.w) throw new Error(`未实现的 AVX2 VPGATHERQD @0x${(this.rip - 1).toString(16)}`);
+          const info = this.vsib();
+          const lanes = total / 8;
+          const idx = new BigInt64Array(this.vecBytes(info.indexVec, total).buffer);
+          const mask = new BigUint64Array(this.vecBytes(vex.vvvv, total).buffer);
+          const dest = new BigUint64Array(this.vecBytes(info.reg, total).buffer);
+          const base = BigInt(info.base);
+          const step = 1n << BigInt(info.scale);
+          for (let i = 0; i < lanes; i += 1) {
+            if ((mask[i] >> 63n) !== 0n) {
+              const addr = Number(BigInt.asUintN(32, base + idx[i] * step));
+              dest[i] = this.readU64(addr);
+            }
+          }
+          this.writeVecBytes(info.reg, new Uint8Array(dest.buffer), total);
           this.writeVecBytes(vex.vvvv, new Uint8Array(total), total);
           return;
         }
