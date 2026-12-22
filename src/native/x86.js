@@ -640,7 +640,9 @@ export class X86Cpu {
             || opcode === 0x51 || opcode === 0x58 || opcode === 0x59 || opcode === 0x5c || opcode === 0x5d || opcode === 0x5e || opcode === 0x5f
             || opcode === 0xf5 || opcode === 0xe0 || opcode === 0xe3 || opcode === 0xf6 || opcode === 0xd5
             || opcode === 0xf8 || opcode === 0xf9 || opcode === 0xfc || opcode === 0xfd
-            || opcode === 0xe4 || opcode === 0xe5 || opcode === 0xf4))
+            || opcode === 0xe4 || opcode === 0xe5 || opcode === 0xf4
+            || opcode === 0xd8 || opcode === 0xd9 || opcode === 0xdc || opcode === 0xdd
+            || opcode === 0xe8 || opcode === 0xe9 || opcode === 0xec || opcode === 0xed))
             || (mm === 2 && (opcode === 0x04 || opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47 || opcode === 0x28
               || opcode === 0x1c || opcode === 0x1d || opcode === 0x1e
               || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
@@ -2738,7 +2740,7 @@ export class X86Cpu {
           const lo = unsigned ? 0 : -32768, hi = unsigned ? 65535 : 32767;
           for (let i = 0; i < total / 2; i += 1) o[i] = Math.max(lo, Math.min(hi, sub ? a[i] - b[i] : a[i] + b[i]));
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecEvex(info.reg, out, total, vex, elem);
         return;
       }
       case 0xda: case 0xde: case 0xea: case 0xee: { // vpminub / vpmaxub / vpminsw / vpmaxsw
