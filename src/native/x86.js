@@ -1331,6 +1331,10 @@ export class X86Cpu {
         }
         break;
       }
+      case 0x2a: { // movntdqa：非临时对齐加载
+        out.set(src);
+        break;
+      }
       case 0x17: { // ptest
         let andAll = 0;
         let andnAll = 0;
@@ -1440,6 +1444,19 @@ export class X86Cpu {
           const r = roundFloat(v, imm & 3);
           if (isDouble) ov.setFloat64(i * 8, r, true); else ov.setFloat32(i * 4, r, true);
         }
+        break;
+      }
+      case 0x17: { // extractps：从 reg 源取 dword 写入 rm 的 GPR/内存
+        const dv = new DataView(dst.buffer, dst.byteOffset, dst.byteLength);
+        this.writeRm(32, info, BigInt(dv.getUint32((imm & 3) * 4, true)));
+        break;
+      }
+      case 0x21: { // insertps：复制 dst 后插入 src 的一个 dword，再按 imm 低位清零
+        out.set(dst);
+        const dstIdx = (imm >>> 4) & 3;
+        const srcIdx = (imm >>> 6) & 3;
+        out.set(src.subarray(srcIdx * 4, srcIdx * 4 + 4), dstIdx * 4);
+        for (let i = 0; i < 4; i += 1) if (imm & (1 << i)) out.fill(0, i * 4, i * 4 + 4);
         break;
       }
       case 0x0e: { // pblendw：按 imm8 的位选源的 16 位元素

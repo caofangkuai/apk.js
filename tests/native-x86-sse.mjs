@@ -350,4 +350,23 @@ const SSE4_MISC_BLOB = '8b44240c8b4c24088b542404f30f6f02f30f6f0931c9660f3817c10f
   assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU16(OUT_ADDR + i * 2)), [0, 65535, 100, 65535, 0, 5, 0, 40000], 'packusdw 结果不符');
 }
 
+
+/** legacy SSE4.1：insertps、extractps、movntdqa。 */
+const SSE4_PX_BLOB = '8b44240c8b4c24088b5424040f1002f30f1009660f3a21c1280f1100c39090908b4424048b4008c390909090909090908b4424088b4c24048b49088908c390908b4424088b4c2404660f382a01f30f7f00c390909090909090909090909090908b4424048b4c24080f10010f2b00c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(SSE4_PX_BLOB));
+  const bAddr = IN_B;
+  const w32 = (addr, vals) => { const b = new Uint8Array(16); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setUint32(i * 4, x, true)); runtime.memory.writeBytes(addr, b); };
+  const r32 = (addr, n) => Array.from({ length: n }, (_, i) => runtime.memory.readU32(addr + i * 4));
+  w32(IN_A, [1,2,3,4]); w32(bAddr, [99,0,0,0]);
+  runtime.callNative(MACHINE.I386, CODE_ADDR, [{ size: 1, value: IN_A }, { size: 1, value: bAddr }, { size: 1, value: OUT_ADDR }], 'V');
+  assert.deepEqual(r32(OUT_ADDR, 4), [1,2,99,0], 'insertps 结果不符');
+  w32(IN_A, [1,2,3,4]);
+  runtime.callNative(MACHINE.I386, CODE_ADDR + 0x30, [{ size: 1, value: IN_A }, { size: 1, value: OUT_ADDR }], 'V');
+  assert.equal(runtime.memory.readU32(OUT_ADDR), 3, 'extractps 结果不符');
+  runtime.callNative(MACHINE.I386, CODE_ADDR + 0x40, [{ size: 1, value: IN_A }, { size: 1, value: OUT_ADDR }], 'V');
+  assert.deepEqual(r32(OUT_ADDR, 4), [1,2,3,4], 'movntdqa 结果不符');
+}
+
 console.log('native-x86-sse: ok');
