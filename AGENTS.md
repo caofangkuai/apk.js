@@ -237,6 +237,7 @@ node tools/bench-native.mjs                   # 原生解释器吞吐（3D 页�
 - **EVEX 掩码乘加（`tests/native-x86-avx.mjs`）**：`vpmaddwd`（VEX 0F 0xF5）支持 EVEX merge/zero 掩码；夹具验证 masked 形式。
 - **EVEX 掩码平均/字节乘加（`tests/native-x86-avx.mjs`）**：`vpavgb/vpavgw/vpsadbw`（0F 0xE0/0xE3/0xF6）与 `vpmaddubsw`（0F38 0x04）支持 EVEX merge/zero 掩码；夹具覆盖 masked `vpavgb` 与 `vpmaddubsw`。
 - **EVEX 掩码高/宽乘法（`tests/native-x86-avx.mjs`）**：`vpmulhw/vpmulhuw/vpmuludq`（0F 0xE5/0xE4/0xF4）与 `vpmuldq`（0F38 0x28）支持 EVEX merge/zero 掩码；夹具覆盖 masked `vpmuludq`。
+- **EVEX 掩码字节/字加减与乘法（`tests/native-x86-avx.mjs`）**：`vpaddb/w`、`vpsubb/w`（0F 0xFC/FD/F8/F9）与 `vpmullw`（0xD5）支持 EVEX merge/zero 掩码；夹具覆盖 masked `vpmullw`。
 - **AVX2 gather（`tests/native-x86-avx.mjs`）**：`vpgatherdd`（0F 38 90 W=0）已支持 VSIB 向量索引寻址：`vsib()` 单独解析 SIB.index 的向量寄存器、scale、base+disp；按 mask lane 符号位条件读取并保留未选目标 lane，完成后清零 mask 寄存器；`vpgatherdq`（W=1、0x90）、`vpgatherqq`（W=1、0x91）与 `vpgatherqd`（W=0、0x91）也已实现，AVX2 四个 gather 变体齐全，只剩 EVEX 版本未实现。夹具来自 clang `-mavx2` i386 内联汇编，覆盖部分 mask/索引 0..15/out-of-line 目标以及 64 位索引/32 位数据。
 - **基准机器的噪声口径**：本轮在 4 核容器里跑 `bench-native`，同一份代码连续两次能差 ±10%（108 vs 119ns/指令），比原开发机的 ±2% 大得多，而且绝对值慢 3~4 倍（~120ns vs ~34ns/指令）。在这种环境下 3% 的门槛无法用 3 轮判定；要么先把机器负载清干净（`uptime` 的 1 分钟负载 < 0.5、没有并行的 `capture-screenshots` / `smoke`）再跑，要么把轮数加到 ≥6 并只看中位数。
 - **覆盖率基线**：599 个类 / 14848 个方法键（`npm run docs:coverage`；新增 Preference* 等宿主类）。
