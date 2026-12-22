@@ -16551,9 +16551,24 @@ function vmShowChild(self, index) {
     self.scrollerCurrY = 0;
   }
 
+  function scrollerClock(self) {
+    const now = Date.now();
+    // 截图工具会冻结 Date/performance；真实时钟停走时用 computeScrollOffset
+    // 的每次调用推进 16ms 虚拟帧，让平滑翻页等滚动动画仍能结束。
+    if (self.scrollerLastNow !== undefined && now === self.scrollerLastNow) {
+      self.scrollerVirtualNow = (self.scrollerVirtualNow ?? now) + 16;
+      return self.scrollerVirtualNow;
+    }
+    self.scrollerLastNow = now;
+    self.scrollerVirtualNow = now;
+    return now;
+  }
+
   function startScroller(self, sx, sy, dx, dy, duration) {
     self.scrollerFinished = false;
-    self.scrollerStartTime = Date.now();
+    self.scrollerStartTime = scrollerClock(self);
+    self.scrollerLastNow = Date.now();
+    self.scrollerVirtualNow = self.scrollerStartTime;
     self.scrollerDuration = Math.max(1, Number(duration) || 250);
     self.scrollerStartX = Number(sx) | 0;
     self.scrollerStartY = Number(sy) | 0;
@@ -17402,7 +17417,7 @@ function vmShowChild(self, index) {
         'startScroll(IIIII)V': (self, [sx, sy, dx, dy, duration]) => startScroller(self, sx, sy, dx, dy, duration),
         'computeScrollOffset()Z': (self) => {
           if (self.scrollerFinished) return false;
-          const elapsed = Date.now() - self.scrollerStartTime;
+          const elapsed = scrollerClock(self) - self.scrollerStartTime;
           const duration = Math.max(1, self.scrollerDuration | 0);
           if (elapsed >= duration) {
             self.scrollerCurrX = self.scrollerFinalX;

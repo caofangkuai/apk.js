@@ -117,4 +117,25 @@ const call = (descriptor, key, self, args = []) => defOf(descriptor).methods.get
   const decor = new DecorView(null, null);
   assert.equal(decor.background?.color, 0xfff8f9fa);
 }
+
+/* 9. Scroller：Date.now 被截图工具冻结时仍能按虚拟帧完成动画 */
+{
+  const SCROLLER = 'Landroid/widget/Scroller;';
+  const state = {};
+  call(SCROLLER, '<init>(Landroid/content/Context;)V', state, [null]);
+  const realNow = Date.now;
+  Date.now = () => 1000000;
+  try {
+    call(SCROLLER, 'startScroll(IIIII)V', state, [0, 0, 100, 0, 100]);
+    let finished = false;
+    for (let i = 0; i < 20 && !finished; i += 1) {
+      call(SCROLLER, 'computeScrollOffset()Z', state, []);
+      finished = !!call(SCROLLER, 'isFinished()Z', state, []);
+    }
+    assert.equal(finished, true, '冻结时钟下 Scroller 也应通过虚拟帧推进到结束');
+    assert.equal(call(SCROLLER, 'getCurrX()I', state, []), 100);
+  } finally {
+    Date.now = realNow;
+  }
+}
 console.log('host-compat: ok');

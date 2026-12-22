@@ -75,6 +75,27 @@
           "steps": [
             { "click": "网络" }
           ]
+        },
+        {
+          "slug": "drawer",
+          "label": { "en": "Navigation drawer", "zh": "左侧抽屉" },
+          "fresh": true,
+          "steps": [
+            { "click": "Open navigation drawer" },
+            { "wait": 300 }
+          ]
+        },
+        {
+          "slug": "settings",
+          "label": { "en": "Settings", "zh": "设置" },
+          "activity": "ru.andr7e.deviceinfohw.SettingsActivity",
+          "settle": 1200
+        },
+        {
+          "slug": "about",
+          "label": { "en": "About", "zh": "关于" },
+          "activity": "ru.andr7e.deviceinfohw.AboutActivity",
+          "settle": 1200
         }
       ]
     },
