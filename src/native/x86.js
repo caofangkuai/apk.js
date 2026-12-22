@@ -2132,16 +2132,20 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
-      case 0xc2: { // vcmpps/pd（imm8 谓词）：结果 lane 全 1 或全 0
+      case 0xc2: { // vcmpps/pd（imm8 谓词）：结果 lane 全 1 或全 0；pp=2/3 为标量
         const info = this.modrm();
         const imm = this.fetch8();
-        const elem = vex.w ? 8 : 4;
-        const scalar = vex.pp !== 0;
+        const scalar = vex.pp === 2 || vex.pp === 3;
+        const elem = (scalar ? vex.pp === 3 : vex.pp === 1) ? 8 : 4;
         const src1 = this.vecBytes(vex.vvvv, total);
-        const src2 = this.readVecBytes(info, total);
-        const out = new Uint8Array(total);
+        const src2 = scalar
+          ? (info.isReg ? this.vecBytes(info.rm, 16).subarray(0, elem) : this.readVecBytes(info, elem))
+          : this.readVecBytes(info, total);
+        const out = scalar ? this.vecBytes(vex.vvvv, 16) : new Uint8Array(total);
         const a = elem === 8 ? new Float64Array(src1.buffer) : new Float32Array(src1.buffer);
-        const b = elem === 8 ? new Float64Array(src2.buffer) : new Float32Array(src2.buffer);
+        const b = elem === 8
+          ? new Float64Array(src2.buffer, src2.byteOffset, scalar ? 1 : src2.byteLength / 8)
+          : new Float32Array(src2.buffer, src2.byteOffset, scalar ? 1 : src2.byteLength / 4);
         const unordered = (x, y) => Number.isNaN(x) || Number.isNaN(y);
         // 低 3 位是谓词（高 5 位是 signaling/quiet 语义，模拟器不区分浮点异常）。
         const test = (x, y) => {
@@ -2163,9 +2167,10 @@ export class X86Cpu {
           if (test(a[i], b[i])) {
             if (elem === 8) u64[i] = 0xffffffffffffffffn;
             else u32[i] = 0xffffffff;
-          }
+          } else if (elem === 8) u64[i] = 0n;
+          else u32[i] = 0;
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecBytes(info.reg, out, scalar ? 16 : total);
         return;
       }
       case 0x50: { // vmovmskps / vmovmskpd：收集浮点 lane 符号位到 GPR

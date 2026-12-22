@@ -1891,4 +1891,19 @@ const NT_BLOB = '8b4424088b4c2404c5fff001c5fd1100c5f877c390909090909090909090909
   assert.deepEqual(readU32(aAddr), vals, 'vmovntps 结果不符');
 }
 
+
+/** AVX vcmppd（packed double）。 */
+const VCMPPD_BLOB = '8b44240c8b4c24088b542404c5fd1002c5fdc20101c5fd1100c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20590000;
+  runtime.memory.writeBytes(code, hexToBytes(VCMPPD_BLOB));
+  const aAddr = 0x205a0000, bAddr = 0x205a0040, outAddr = 0x205a0080;
+  const w = (addr, vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat64(i * 8, x, true)); runtime.memory.writeBytes(addr, b); };
+  w(aAddr, [1, 2, 3, 4]); w(bAddr, [0, 2.5, 2, 5]);
+  runtime.callNative(MACHINE.I386, code, [{ size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr }], 'V');
+  const got = Array.from({ length: 4 }, (_, i) => runtime.memory.readU64(outAddr + i * 8));
+  assert.deepEqual(got, [0n, 0xffffffffffffffffn, 0n, 0xffffffffffffffffn], 'vcmppd 结果不符');
+}
+
 console.log('native-x86-avx: ok');
