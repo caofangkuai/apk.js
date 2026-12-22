@@ -2062,6 +2062,34 @@ export class Arm64Cpu {
   simdTwoRegMisc(instr, ctx) {
     const { q, u, elemBits, lanes, rn, rd, opcode } = ctx;
     const opcode6 = (((instr >>> 16) & 1) << 5) | opcode;
+    if (opcode6 === 0x37 && ((instr >>> 20) & 1) === 0) {
+      // FCVTZS/FCVTZU：浮点转整数（向零取整）；bit22 选 64 位，U 选无符号。
+      const bits = ((instr >>> 22) & 1) ? 64 : 32;
+      const cvtLanes = (q ? 128 : 64) / bits;
+      const min = u === 1 ? 0n : -(1n << BigInt(bits - 1));
+      const max = u === 1 ? (1n << BigInt(bits)) - 1n : (1n << BigInt(bits - 1)) - 1n;
+      for (let lane = 0; lane < cvtLanes; lane += 1) {
+        const f = this.simdFloatLane(rn, bits, lane);
+        let n = Number.isNaN(f) ? 0 : Math.trunc(f);
+        let value = BigInt(n);
+        if (value < min) value = min; else if (value > max) value = max;
+        this.setSimdLane(rd, bits, lane, value);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
+    if (opcode6 === 0x3b) {
+      // SCVTF/UCVTF：整数转浮点；bit22 选 64 位，U 选无符号。
+      const bits = ((instr >>> 22) & 1) ? 64 : 32;
+      const cvtLanes = (q ? 128 : 64) / bits;
+      for (let lane = 0; lane < cvtLanes; lane += 1) {
+        const raw = this.getSimdLane(rn, bits, lane);
+        const value = u === 1 ? raw : BigInt.asIntN(bits, raw);
+        this.simdSetFloatLane(rd, bits, lane, Number(value));
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode6 === 0x37) { // ADDV
       let sum = 0n;
       for (let lane = 0; lane < lanes; lane += 1) {

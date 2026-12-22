@@ -608,4 +608,44 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   assert.deepEqual(readI16(), [3, 7, 11, 15, 30, 70, 110, 150], 'aarch64 ADDP 16 位结果不符');
 }
 
+
+{
+  // FCVTZS/FCVTZU/SCVTF/UCVTF：32 位浮点与整数互转。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x2003c000;
+  const inAddr = 0x2003c200;
+  const outAddr = 0x2003c080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d00b8a14e0000803dc0035fd62000c03d00b8a16e0000803dc0035fd62000c03d00d8214e0000803dc0035fd62000c03d00d8216e0000803dc0035fd6'));
+  const writeF32 = (values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setFloat32(i * 4, v, true));
+    runtime.memory.writeBytes(inAddr, buf);
+  };
+  const writeI32 = (values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setInt32(i * 4, v, true));
+    runtime.memory.writeBytes(inAddr, buf);
+  };
+  const readI32 = () => Array.from({ length: 4 }, (_, i) => runtime.memory.readI32(outAddr + i * 4));
+  const readF32 = () => Array.from({ length: 4 }, (_, i) => {
+    const raw = runtime.memory.readU32(outAddr + i * 4);
+    const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true);
+    return new DataView(t.buffer).getFloat32(0, true);
+  });
+  const calls = [
+    [0x00, () => writeF32([1.9, -2.9, 3.1, -4.8]), readI32, [1, -2, 3, -4]],
+    [0x10, () => writeF32([1.9, 2.9, 3.1, 4.8]), readI32, [1, 2, 3, 4]],
+    [0x20, () => writeI32([1, -2, 3, -4]), readF32, [1, -2, 3, -4]],
+    [0x30, () => writeI32([1, 2, 3, 4]), readF32, [1, 2, 3, 4]],
+  ];
+  for (const [offset, prepare, read, expected] of calls) {
+    prepare();
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    assert.deepEqual(read(), expected, `aarch64 向量转换 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');
