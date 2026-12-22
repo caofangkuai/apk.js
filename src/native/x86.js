@@ -2219,6 +2219,30 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x8c: case 0x8e: { // vpmaskmovd/q：按 mask lane 符号位条件加载/存储（不修改 mask）
+          const info = this.modrm();
+          if (info.isReg) throw new Error(`vpmaskmov 需要内存操作数 @0x${(this.rip - 1).toString(16)}`);
+          const elem = vex.w ? 8 : 4;
+          const lanes = total / elem;
+          const mask = this.vecBytes(vex.vvvv, total);
+          if (opcode === 0x8c) {
+            const out = new Uint8Array(total);
+            for (let i = 0; i < lanes; i += 1) {
+              const base = i * elem;
+              if ((mask[base + elem - 1] & 0x80) === 0) continue;
+              for (let k = 0; k < elem; k += 1) out[base + k] = this.readU8(info.addr + base + k);
+            }
+            this.writeVecBytes(info.reg, out, total);
+          } else {
+            const src = this.vecBytes(info.reg, total);
+            for (let i = 0; i < lanes; i += 1) {
+              const base = i * elem;
+              if ((mask[base + elem - 1] & 0x80) === 0) continue;
+              for (let k = 0; k < elem; k += 1) this.writeU8(info.addr + base + k, src[base + k]);
+            }
+          }
+          return;
+        }
         case 0x90: { // vpgatherdd（W=0，32 位数据/32 位索引）；W=1 是 vpgatherdq
           const info = this.vsib();
           if (vex.w) {
@@ -2368,6 +2392,22 @@ export class X86Cpu {
           const out = new Uint8Array(total);
           if (low) out.set(low, 0);
           if (high && total === 32) out.set(high, 16);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x0f: { // vpalignr：每个 128 位通道把 src1(高)/src2(低) 拼接后按 imm8 字节右移
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src1 = this.vecBytes(vex.vvvv, total);
+          const src2 = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          for (let half = 0; half < total / 16; half += 1) {
+            for (let i = 0; i < 16; i += 1) {
+              const index = i + imm;
+              if (index < 16) out[half * 16 + i] = src2[half * 16 + index];
+              else if (index < 32) out[half * 16 + i] = src1[half * 16 + index - 16];
+            }
+          }
           this.writeVecBytes(info.reg, out, total);
           return;
         }

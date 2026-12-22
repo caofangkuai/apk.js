@@ -464,4 +464,68 @@ const LANE_BLOB = ''
   assert.deepEqual(call(0x40, [aAddr, outAddr], 2), [3n, 4n], 'vextracti128 高半提取结果不符');
 }
 
+
+/** AVX2 vpalignr：每个 128 位通道拼接 src1(高)/src2(低) 后按 imm8 字节右移。 */
+const PALIGNR_BLOB = '8b44240c8b4c24088b542404c5fe6f02c4e37d0f0103c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x200d0000;
+  runtime.memory.writeBytes(code, hexToBytes(PALIGNR_BLOB));
+  const aAddr = 0x200e0000;
+  const bAddr = 0x200e0040;
+  const outAddr = 0x200e0080;
+  const writeLongs = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 8);
+    const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setBigInt64(i * 8, BigInt(v), true));
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  writeLongs(aAddr, [1n, 2n, 3n, 4n]);
+  writeLongs(bAddr, [5n, 6n, 7n, 8n]);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  let actual = '';
+  for (let i = 0; i < 32; i += 1) actual += (runtime.memory.readU8(outAddr + i) >>> 0).toString(16).padStart(2, '0');
+  assert.equal(actual, '0000000000060000000000000001000000000000000800000000000000030000', 'vpalignr256 结果不符');
+}
+
+
+/** AVX2 掩码访存：VPMASKMOVD 加载（未选 lane 清零）与存储（未选 lane 不改内存）。 */
+const MASK_BLOB = ''
+  + '8b44240c8b4c24048b542408c5fe6f02c4e27d8c01c5fe7f00c5f877c3909090'
+  + '8b4424048b4c240c8b542408c5fe6f02c5fe6f09c4e27d8e08c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x200f0000;
+  runtime.memory.writeBytes(code, hexToBytes(MASK_BLOB));
+  const baseAddr = 0x20100000;
+  const maskAddr = 0x20100040;
+  const outAddr = 0x20100080;
+  const valAddr = 0x201000c0;
+  const writeInts = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 4);
+    const view = new Int32Array(bytes.buffer);
+    values.forEach((v, i) => { view[i] = v | 0; });
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const readInts = (addr) => Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(addr + i * 4) | 0);
+  const mask = [0x80000000, 0, 0x80000000, 0x80000000, 0, 0x80000000, 0x80000000, 0x80000000].map((v) => v | 0);
+  const base = [100, 101, 102, 103, 104, 105, 106, 107];
+  const val = [200, 201, 202, 203, 204, 205, 206, 207];
+  writeInts(baseAddr, base);
+  writeInts(maskAddr, mask);
+  writeInts(outAddr, [9, 9, 9, 9, 9, 9, 9, 9]);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: baseAddr }, { size: 1, value: maskAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  assert.deepEqual(readInts(outAddr), [100, 0, 102, 103, 0, 105, 106, 107], 'vpmaskmovd 加载未选 lane 应清零');
+  writeInts(baseAddr, base);
+  writeInts(valAddr, val);
+  runtime.callNative(MACHINE.I386, code + 0x20, [
+    { size: 1, value: baseAddr }, { size: 1, value: maskAddr }, { size: 1, value: valAddr },
+  ], 'V');
+  assert.deepEqual(readInts(baseAddr), [200, 101, 202, 203, 104, 205, 206, 207], 'vpmaskmovd 存储未选 lane 应保持原内存');
+}
+
 console.log('native-x86-avx: ok');
