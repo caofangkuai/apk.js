@@ -1313,4 +1313,31 @@ const AVG_BLOB = ''
   assert.deepEqual(read64(), expectedSad, 'vpsadbw256 结果不符');
 }
 
+
+/** AVX-512VL EVEX vpsravq（64 位按 lane 算术右移）。 */
+const SRAVQ_BLOB = '8b44240c8b4c24088b542404c5fe6f0262f2fd284601c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x202b0000;
+  runtime.memory.writeBytes(code, hexToBytes(SRAVQ_BLOB));
+  const aAddr = 0x202c0000, bAddr = 0x202c0040, outAddr = 0x202c0080;
+  const writeQ = (addr, values) => {
+    const bytes = new Uint8Array(32); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setBigInt64(i * 8, BigInt(v), true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const readQ = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU64(outAddr + i * 8));
+  const a = [-1n, -2n, -8n, 16n];
+  const counts = [1n, 63n, 64n, 3n];
+  writeQ(aAddr, a); writeQ(bAddr, counts);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const expected = a.map((v, i) => {
+    const c = counts[i];
+    if (c > 63n) return v < 0n ? 0xffffffffffffffffn : 0n;
+    return BigInt.asUintN(64, v >> c);
+  });
+  assert.deepEqual(readQ(4), expected, 'vpsravq256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

@@ -514,6 +514,37 @@ export class X86Cpu {
     this.vex = null;
     for (;;) {
       const byte = this.readU8(this.rip);
+      if (byte === 0x62) {
+        const p0 = this.readU8((this.rip + 1) >>> 0);
+        const p1 = this.readU8((this.rip + 2) >>> 0);
+        // EVEX：P0 bits3:2 = 00，P1 bit2 = 1；否则 0x62 仍是 legacy BOUND。
+        if ((p0 & 0x0c) === 0 && (p1 & 0x04) !== 0) {
+          const p2 = this.readU8((this.rip + 3) >>> 0);
+          this.rip = (this.rip + 4) >>> 0;
+          const mm = p0 & 3;
+          const w = (p1 >>> 7) & 1;
+          const vvvvLow = (~p1 >>> 3) & 0xf;
+          const vvvvHigh = (~p2 >>> 3) & 1;
+          const pp = p1 & 3;
+          const z = (p2 >>> 7) & 1;
+          const ll = (p2 >>> 5) & 3;
+          const b = (p2 >>> 4) & 1;
+          const aaa = p2 & 7;
+          const rHigh = (p0 >>> 4) & 1; // 取反的 R'：1 表示 <16 扩展寄存器
+          if (rHigh !== 1 || vvvvHigh !== 0 || ll === 2 || ll === 3 || z !== 0 || b !== 0 || aaa !== 0) {
+            throw new Error(`暂不支持带掩码/512 位/扩展寄存器的 EVEX 指令 @0x${(this.rip - 4).toString(16)}`);
+          }
+          this.rexR = (p0 & 0x80) ? 0 : 8;
+          this.rexX = (p0 & 0x40) ? 0 : 8;
+          this.rexB = (p0 & 0x20) ? 0 : 8;
+          if (w) this.operandSize = 64;
+          const opcode = this.fetch8();
+          const vex = { mm, r: this.rexR, x: this.rexX, b: this.rexB, w, vvvv: vvvvLow, l: ll === 1 ? 1 : 0, pp, evex: true };
+          if (mm === 1) this.executeVex(opcode, vex);
+          else this.executeVexMap(opcode, vex);
+          return;
+        }
+      }
       if (byte === 0x66) { this.rip = (this.rip + 1) >>> 0; this.operandSizeOverride = true; this.operandSize = 16; continue; }
       if (byte === 0x67) { this.rip = (this.rip + 1) >>> 0; this.addressSize = this.addressSize === 32 ? 16 : 32; continue; }
       if (byte === 0xf0 || byte === 0x2e || byte === 0x36 || byte === 0x3e || byte === 0x26 || byte === 0x64 || byte === 0x65) {
@@ -2544,17 +2575,22 @@ export class X86Cpu {
         case 0x45: case 0x46: case 0x47: { // vpsrlvd / vpsravd / vpsllvd；W=1 时 45/47 是 64 位变体
           const info = this.modrm();
           const out = new Uint8Array(total);
-          if (vex.w && (opcode === 0x45 || opcode === 0x47)) {
-            // VPSRLVQ / VPSLLVQ（AVX2 的 64 位按 lane 变量移位）：同样不做
-            // 标量移位那种低 6 位掩码，count >= 64 时左/逻辑右移结果为 0。
-            const a = new BigUint64Array(this.vecBytes(vex.vvvv, total).buffer);
+          if (vex.w && (opcode === 0x45 || opcode === 0x46 || opcode === 0x47)) {
+            // VPSRLVQ / VPSRAVQ / VPSLLVQ（64 位按 lane 变量移位）：同样不做
+            // 标量移位那种低 6 位掩码，count >= 64 时左/右移结果为 0，算术右移按符号填充。
+            const srcA = this.vecBytes(vex.vvvv, total);
+            const aU = new BigUint64Array(srcA.buffer);
+            const aS = new BigInt64Array(srcA.buffer);
             const b = new BigUint64Array(this.readVecBytes(info, total).buffer);
             const dst = new BigUint64Array(out.buffer);
             for (let i = 0; i < total / 8; i += 1) {
               const count = b[i];
-              if (count > 63n) dst[i] = 0n;
-              else if (opcode === 0x47) dst[i] = BigInt.asUintN(64, a[i] << count);
-              else dst[i] = a[i] >> count;
+              if (opcode === 0x46) {
+                if (count > 63n) dst[i] = aS[i] < 0n ? 0xffffffffffffffffn : 0n;
+                else dst[i] = BigInt.asUintN(64, aS[i] >> count);
+              } else if (count > 63n) dst[i] = 0n;
+              else if (opcode === 0x47) dst[i] = BigInt.asUintN(64, aU[i] << count);
+              else dst[i] = aU[i] >> count;
             }
             this.writeVecBytes(info.reg, out, total);
             return;
