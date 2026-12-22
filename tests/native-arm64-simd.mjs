@@ -1050,4 +1050,35 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // SHSUB / UHSUB（16 位减半相减）。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20049000;
+  const aAddr = 0x20049200;
+  const bAddr = 0x20049210;
+  const outAddr = 0x20049080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d4100c03d0024614e0000803dc0035fd62000c03d4100c03d0024616e0000803dc0035fd6'));
+  const writeI16 = (addr, values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setUint16(i * 2, v, true));
+    runtime.memory.writeBytes(addr, buf);
+  };
+  writeI16(aAddr, [1, 3, -4, 7, 32767, -32768, 100, -100]);
+  writeI16(bAddr, [2, 4, -5, 9, 32767, -32768, -200, -300]);
+  const readI16 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readI16(outAddr + i * 2));
+  const readU16 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readU16(outAddr + i * 2));
+  const cases = [
+    [0x00, readI16, [-1, -1, 0, -1, 0, 0, 150, 100]],
+    [0x14, readU16, [65535, 65535, 0, 65535, 0, 0, 32918, 100]],
+  ];
+  for (const [offset, read, expected] of cases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+    ], 'V');
+    assert.deepEqual(read(), expected, `aarch64 减半相减 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');
