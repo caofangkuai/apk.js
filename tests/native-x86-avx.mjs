@@ -2096,4 +2096,22 @@ const EVEXMASK7_BLOB = '8b44240c8b4c24040fb6542408c5fb92ca62f17da970011bc5fe7f00
   assert.equal(got[1], 0, 'EVEX 掩码 vpshufb 未选 byte 未清零');
 }
 
+
+/** EVEX 掩码 vpternlogd。 */
+const EVEXMASK8_BLOB = '568b4424188b4c24108b54240c8b742408c5fe6f06c5fe6f0a0fb6542414c5f892ca62f37da9250904c5fe7f085ec5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x206f0000;
+  runtime.memory.writeBytes(code, hexToBytes(EVEXMASK8_BLOB));
+  const aAddr = 0x20700000, bAddr = 0x20700040, cAddr = 0x20700080, outAddr = 0x207000c0;
+  const w32 = (addr, vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setUint32(i * 4, x >>> 0, true)); runtime.memory.writeBytes(addr, b); };
+  w32(aAddr, [0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff]);
+  w32(bAddr, [0,0,0,0,0,0,0,0]); w32(cAddr, [0,0,0,0,0,0,0,0]);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: cAddr },
+    { size: 1, value: 5 }, { size: 1, value: outAddr },
+  ], 'V');
+  assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [0xffffffff,0,0xffffffff,0,0,0,0,0], 'EVEX 掩码 vpternlogd 结果不符');
+}
+
 console.log('native-x86-avx: ok');

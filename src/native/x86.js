@@ -639,7 +639,7 @@ export class X86Cpu {
             || opcode === 0x70 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
             || (mm === 2 && (opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
               || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
-            || (mm === 3 && (opcode === 0x00 || opcode === 0x01));
+            || (mm === 3 && (opcode === 0x00 || opcode === 0x01 || opcode === 0x25));
           if ((aaa !== 0 || z !== 0) && !maskAllowed) {
             throw new Error(`暂不支持该指令的 EVEX 掩码 @0x${(this.rip - 5).toString(16)}`);
           }
@@ -3593,6 +3593,27 @@ export class X86Cpu {
             }
           }
           this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x25: { // vpternlogd/q：imm8 真值表按 (A=dest,B=src1,C=src2) 逐位运算
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const dst = this.vecBytes(info.reg, total);
+          const src1 = this.vecBytes(vex.vvvv, total);
+          const src2 = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          for (let i = 0; i < total; i += 1) {
+            const a = dst[i];
+            const b = src1[i];
+            const c = src2[i];
+            let r = 0;
+            for (let bit = 0; bit < 8; bit += 1) {
+              const index = (((a >> bit) & 1) << 2) | (((b >> bit) & 1) << 1) | ((c >> bit) & 1);
+              if ((imm >> index) & 1) r |= 1 << bit;
+            }
+            out[i] = r;
+          }
+          this.writeVecEvex(info.reg, out, total, vex, vex.w ? 8 : 4);
           return;
         }
         case 0x00: case 0x01: { // vpermq / vpermpd：imm 每 2 位选一个 64 位 lane
