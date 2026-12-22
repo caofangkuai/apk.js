@@ -2083,8 +2083,27 @@ export class Arm64Cpu {
 
   /** 两寄存器杂项：ADDV / SMAXV / SMINV / UMAXV / UMINV。 */
   simdTwoRegMisc(instr, ctx) {
-    const { q, u, elemBits, lanes, rn, rd, opcode } = ctx;
+    const { q, u, elemBits, lanes, rn, rd, rm, opcode } = ctx;
     const opcode6 = (((instr >>> 16) & 1) << 5) | opcode;
+    if (opcode6 === 0x08) { // ADDHN / ADDHN2：相加后取高半并窄化
+      if (elemBits >= 64) throw new Error(`未实现的 A64 ADDHN ${elemBits} 位`);
+      const srcBits = elemBits * 2;
+      const srcLanes = 128 / srcBits;
+      const base = q ? srcLanes : 0;
+      const mask = (1n << BigInt(srcBits)) - 1n;
+      const outputs = [];
+      for (let lane = 0; lane < srcLanes; lane += 1) {
+        const rawA = this.getSimdLane(rn, srcBits, lane);
+        const rawB = this.getSimdLane(rm, srcBits, lane);
+        const sum = (rawA + rawB) & mask;
+        outputs.push(sum >> BigInt(srcBits / 2));
+      }
+      for (let lane = 0; lane < srcLanes; lane += 1) {
+        this.setSimdLane(rd, srcBits / 2, base + lane, outputs[lane]);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode6 === 0x05) { // SADDLP / UADDLP：相邻两元素相加并扩展到宽一倍元素
       if (elemBits >= 64) throw new Error(`未实现的 A64 ADDLP ${elemBits} 位`);
       const wideBits = elemBits * 2;

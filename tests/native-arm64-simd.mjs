@@ -740,4 +740,44 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // ADDHN：16→8 与 32→16 相加后取高半窄化。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20040000;
+  const aAddr = 0x20040200;
+  const bAddr = 0x20040210;
+  const outAddr = 0x20040080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d4100c03d2040200e000000fdc0035fd62000c03d4100c03d2040600e000000fdc0035fd6'));
+  const writeI16 = (addr, values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setUint16(i * 2, v, true));
+    runtime.memory.writeBytes(addr, buf);
+  };
+  const writeI32 = (addr, values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setUint32(i * 4, v, true));
+    runtime.memory.writeBytes(addr, buf);
+  };
+  const readHex8 = () => {
+    const actual = new Uint8Array(8);
+    for (let i = 0; i < 8; i += 1) actual[i] = runtime.memory.readU8(outAddr + i);
+    return bytesToHex(actual);
+  };
+  writeI16(aAddr, [0x1234, 0x0100, 0xffff, 0x8000, 0x7fff, 0x00ff, 0x0001, 0x4000]);
+  writeI16(bAddr, [0x0100, 0x0200, 0x0002, 0x8000, 0x0001, 0x0001, 0xffff, 0x4000]);
+  runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+  runtime.callNative(MACHINE.AARCH64, codeAddr, [
+    { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+  ], 'V');
+  assert.equal(readHex8(), '1303000080010080', 'aarch64 ADDHN 16→8 结果不符');
+  writeI32(aAddr, [0x00012345, 0x80000000, 0x00010000, 0xffffffff]);
+  writeI32(bAddr, [0x00010000, 0x80000000, 0x00020000, 0x00000002]);
+  runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+  runtime.callNative(MACHINE.AARCH64, codeAddr + 0x14, [
+    { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+  ], 'V');
+  assert.equal(readHex8(), '0200000003000000', 'aarch64 ADDHN 32→16 结果不符');
+}
+
 console.log('native-arm64-simd: ok');
