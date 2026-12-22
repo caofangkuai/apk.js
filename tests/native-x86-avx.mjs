@@ -815,4 +815,113 @@ const SHUF_BLOB = ''
   assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4) | 0), s32.map((v) => Math.abs(v)), 'vpabsd256 结果不符');
 }
 
+
+/** AVX2 水平加减、符号乘、乘后舍入：vphadd/vphsub、vpsign*、vpmulhrsw。 */
+const HADD_BLOB = ''
+  + '8b4424088b4c2404c5fe6f01c4e27d01008b44240cc5fe7f00c5f877c3909090'
+  + '8b4424088b4c2404c5fe6f01c4e27d02008b44240cc5fe7f00c5f877c3909090'
+  + '8b4424088b4c2404c5fe6f01c4e27d05008b44240cc5fe7f00c5f877c3909090'
+  + '8b4424088b4c2404c5fe6f01c4e27d06008b44240cc5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d0801c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d0901c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d0a01c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d0b01c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x201b0000;
+  runtime.memory.writeBytes(code, hexToBytes(HADD_BLOB));
+  const aAddr = 0x201c0000;
+  const bAddr = 0x201c0040;
+  const outAddr = 0x201c0080;
+  const write16 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 2);
+    const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt16(i * 2, v, true));
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const write32 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 4);
+    const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt32(i * 4, v, true));
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const read16 = (count) => Array.from({ length: count }, (_, i) => {
+    const v = runtime.memory.readU16(outAddr + i * 2);
+    return (v & 0x8000) ? v - 0x10000 : v;
+  });
+  const read32 = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU32(outAddr + i * 4) | 0);
+  const call = (offset, args) => runtime.callNative(MACHINE.I386, code + offset, args.map((v) => ({ size: 1, value: v })), 'V');
+  const a16 = Array.from({ length: 16 }, (_, i) => i + 1);
+  const b16 = Array.from({ length: 16 }, (_, i) => 101 + i);
+  write16(aAddr, a16); write16(bAddr, b16);
+  call(0x00, [aAddr, bAddr, outAddr]);
+  const expectHaddW = [
+    a16[0] + a16[1], a16[2] + a16[3], a16[4] + a16[5], a16[6] + a16[7],
+    b16[0] + b16[1], b16[2] + b16[3], b16[4] + b16[5], b16[6] + b16[7],
+    a16[8] + a16[9], a16[10] + a16[11], a16[12] + a16[13], a16[14] + a16[15],
+    b16[8] + b16[9], b16[10] + b16[11], b16[12] + b16[13], b16[14] + b16[15],
+  ];
+  assert.deepEqual(read16(16), expectHaddW, 'vphaddw256 结果不符');
+  call(0x20, [aAddr, bAddr, outAddr]);
+  const a32 = Array.from({ length: 8 }, (_, i) => i + 1);
+  const b32 = Array.from({ length: 8 }, (_, i) => 101 + i);
+  // 复用同一段代码前先把 a32/b32 写回（调用前已写入 a16/b16，这里重新写）
+  write32(aAddr, a32); write32(bAddr, b32);
+  call(0x20, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(read32(8), [
+    a32[0] + a32[1], a32[2] + a32[3], b32[0] + b32[1], b32[2] + b32[3],
+    a32[4] + a32[5], a32[6] + a32[7], b32[4] + b32[5], b32[6] + b32[7],
+  ], 'vphaddd256 结果不符');
+  write16(aAddr, a16); write16(bAddr, b16);
+  call(0x40, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(read16(16), [
+    a16[0] - a16[1], a16[2] - a16[3], a16[4] - a16[5], a16[6] - a16[7],
+    b16[0] - b16[1], b16[2] - b16[3], b16[4] - b16[5], b16[6] - b16[7],
+    a16[8] - a16[9], a16[10] - a16[11], a16[12] - a16[13], a16[14] - a16[15],
+    b16[8] - b16[9], b16[10] - b16[11], b16[12] - b16[13], b16[14] - b16[15],
+  ], 'vphsubw256 结果不符');
+  write32(aAddr, a32); write32(bAddr, b32);
+  call(0x60, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(read32(8), [
+    a32[0] - a32[1], a32[2] - a32[3], b32[0] - b32[1], b32[2] - b32[3],
+    a32[4] - a32[5], a32[6] - a32[7], b32[4] - b32[5], b32[6] - b32[7],
+  ], 'vphsubd256 结果不符');
+  // vpsignb / vpsignw / vpsignd
+  const signA = [1, -2, 3, -4, 5, 0, -7, 8, 9, -10, 11, -12, 13, 0, -15, 16];
+  const signB = [2, -3, 0, 5, -6, 7, 8, -9, 0, 4, -5, 6, -7, 8, 9, -10];
+  const bytesA = new Uint8Array(32), bytesB = new Uint8Array(32);
+  for (let i = 0; i < 16; i += 1) {
+    bytesA[i] = signA[i] & 0xff; bytesB[i] = signB[i] & 0xff;
+    bytesA[16 + i] = (-signA[i]) & 0xff; bytesB[16 + i] = (signB[i] | 1) & 0xff;
+  }
+  runtime.memory.writeBytes(aAddr, bytesA); runtime.memory.writeBytes(bAddr, bytesB);
+  call(0x80, [aAddr, bAddr, outAddr]);
+  for (let i = 0; i < 32; i += 1) {
+    const ai = bytesA[i] & 0x80 ? bytesA[i] - 256 : bytesA[i];
+    const bi = bytesB[i] & 0x80 ? bytesB[i] - 256 : bytesB[i];
+    const expected = (bi < 0 ? -ai : bi === 0 ? 0 : ai) & 0xff;
+    assert.equal(runtime.memory.readU8(outAddr + i), expected, `vpsignb256 lane ${i} 结果不符`);
+  }
+  const signA16 = Array.from({ length: 16 }, (_, i) => (i % 3 === 0 ? 0 : (i % 2 ? -1 : 1) * (i * 7 + 3)));
+  const signB16 = Array.from({ length: 16 }, (_, i) => (i % 4 === 0 ? 0 : (i % 3 ? -1 : 1) * (i + 1)));
+  write16(aAddr, signA16); write16(bAddr, signB16);
+  call(0xa0, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(read16(16), signA16.map((a, i) => signB16[i] < 0 ? -a : signB16[i] === 0 ? 0 : a), 'vpsignw256 结果不符');
+  const signA32 = Array.from({ length: 8 }, (_, i) => (i % 3 === 0 ? 0 : (i % 2 ? -1 : 1) * (i * 1000 + 5)));
+  const signB32 = Array.from({ length: 8 }, (_, i) => (i % 4 === 0 ? 0 : (i % 3 ? -1 : 1) * (i + 1)));
+  write32(aAddr, signA32); write32(bAddr, signB32);
+  call(0xc0, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(read32(8), signA32.map((a, i) => signB32[i] < 0 ? -a : signB32[i] === 0 ? 0 : a), 'vpsignd256 结果不符');
+  // vpmulhrsw
+  const mulA = [1000, -1000, 20000, -20000, 32767, -32768, 12345, -23456, 100, -100, 200, -200, 300, -300, 400, -400];
+  const mulB = [2000, 2000, -30000, -30000, 16384, 16384, 7777, -7777, 1, -1, 1000, -1000, 16384, -16384, 3, -3];
+  write16(aAddr, mulA); write16(bAddr, mulB);
+  call(0xe0, [aAddr, bAddr, outAddr]);
+  const expectMul = mulA.map((a, i) => {
+    const v = (((a * mulB[i]) >> 14) + 1) >> 1;
+    return Math.max(-32768, Math.min(32767, v));
+  });
+  assert.deepEqual(read16(16), expectMul, 'vpmulhrsw256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

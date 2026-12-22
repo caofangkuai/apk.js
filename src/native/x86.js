@@ -2310,6 +2310,65 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x01: case 0x02: case 0x05: case 0x06: { // vphaddw/d、vphsubw/d
+          const info = this.modrm();
+          const elem = opcode === 0x01 || opcode === 0x05 ? 2 : 4;
+          const sub = opcode === 0x05 || opcode === 0x06;
+          const src1 = this.vecBytes(vex.vvvv, total);
+          const src2 = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          if (elem === 2) {
+            const a = new Int16Array(src1.buffer), b = new Int16Array(src2.buffer), o = new Int16Array(out.buffer);
+            for (let half = 0; half < total / 16; half += 1) {
+              for (let i = 0; i < 4; i += 1) {
+                o[half * 8 + i] = sub ? a[half * 8 + i * 2] - a[half * 8 + i * 2 + 1] : a[half * 8 + i * 2] + a[half * 8 + i * 2 + 1];
+                o[half * 8 + 4 + i] = sub ? b[half * 8 + i * 2] - b[half * 8 + i * 2 + 1] : b[half * 8 + i * 2] + b[half * 8 + i * 2 + 1];
+              }
+            }
+          } else {
+            const a = new Int32Array(src1.buffer), b = new Int32Array(src2.buffer), o = new Int32Array(out.buffer);
+            for (let half = 0; half < total / 16; half += 1) {
+              for (let i = 0; i < 2; i += 1) {
+                o[half * 4 + i] = sub ? a[half * 4 + i * 2] - a[half * 4 + i * 2 + 1] : a[half * 4 + i * 2] + a[half * 4 + i * 2 + 1];
+                o[half * 4 + 2 + i] = sub ? b[half * 4 + i * 2] - b[half * 4 + i * 2 + 1] : b[half * 4 + i * 2] + b[half * 4 + i * 2 + 1];
+              }
+            }
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x08: case 0x09: case 0x0a: { // vpsignb / vpsignw / vpsignd
+          const info = this.modrm();
+          const elem = opcode === 0x08 ? 1 : opcode === 0x09 ? 2 : 4;
+          const a = this.vecBytes(vex.vvvv, total);
+          const b = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          if (elem === 1) {
+            const av = new Int8Array(a.buffer), bv = new Int8Array(b.buffer), o = new Int8Array(out.buffer);
+            for (let i = 0; i < total; i += 1) o[i] = bv[i] < 0 ? -av[i] : bv[i] === 0 ? 0 : av[i];
+          } else if (elem === 2) {
+            const av = new Int16Array(a.buffer), bv = new Int16Array(b.buffer), o = new Int16Array(out.buffer);
+            for (let i = 0; i < total / 2; i += 1) o[i] = bv[i] < 0 ? -av[i] : bv[i] === 0 ? 0 : av[i];
+          } else {
+            const av = new Int32Array(a.buffer), bv = new Int32Array(b.buffer), o = new Int32Array(out.buffer);
+            for (let i = 0; i < total / 4; i += 1) o[i] = bv[i] < 0 ? -av[i] : bv[i] === 0 ? 0 : av[i];
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x0b: { // vpmulhrsw：((a*b >> 14) + 1) >> 1，饱和到 int16
+          const info = this.modrm();
+          const a = new Int16Array(this.vecBytes(vex.vvvv, total).buffer);
+          const b = new Int16Array(this.readVecBytes(info, total).buffer);
+          const out = new Uint8Array(total);
+          const o = new Int16Array(out.buffer);
+          for (let i = 0; i < total / 2; i += 1) {
+            const v = (((a[i] * b[i]) >> 14) + 1) >> 1;
+            o[i] = Math.max(-32768, Math.min(32767, v));
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x16: case 0x36: { // vpermps / vpermd：dst[i] = rm[ src1[i] & (lanes-1) ]
           const info = this.modrm();
           const index = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);
