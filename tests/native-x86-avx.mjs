@@ -1927,4 +1927,21 @@ const VCVTINT_BLOB = '8b4424088b4c2404c5fee601c5fc1100c5f877c3909090909090909090
   assert.deepEqual(readI32(), [1, -2, 3, -4], 'vcvttpd2dq 结果不符');
 }
 
+
+/** VEX 标量 int/double 转换：vcvtsd2si / vcvttsd2si / vcvtsi2sd。 */
+const VCVTS_BLOB = '8b4424088b4c2404c5fb2d098908c3908b4424088b4c2404c5fb2c098908c3908b442408c5fb2a442404c5fb1100c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x205d0000;
+  runtime.memory.writeBytes(code, hexToBytes(VCVTS_BLOB));
+  const aAddr = 0x205e0000, outAddr = 0x205e0040;
+  const wf = (vals) => { const b = new Uint8Array(16); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat64(i * 8, x, true)); runtime.memory.writeBytes(aAddr, b); };
+  const call2 = (off) => runtime.callNative(MACHINE.I386, code + off, [{ size: 1, value: aAddr }, { size: 1, value: outAddr }], 'V');
+  wf([3.5]); call2(0x00); assert.equal(runtime.memory.readU32(outAddr), 4, 'vcvtsd2si 结果不符');
+  wf([3.5]); call2(0x10); assert.equal(runtime.memory.readU32(outAddr), 3, 'vcvttsd2si 结果不符');
+  runtime.callNative(MACHINE.I386, code + 0x20, [{ size: 1, value: 42 }, { size: 1, value: outAddr }], 'V');
+  const raw = runtime.memory.readU64(outAddr); const t = new Uint8Array(8); new DataView(t.buffer).setBigUint64(0, raw, true);
+  assert.equal(new DataView(t.buffer).getFloat64(0, true), 42, 'vcvtsi2sd 结果不符');
+}
+
 console.log('native-x86-avx: ok');

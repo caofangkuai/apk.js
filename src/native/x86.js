@@ -2190,6 +2190,32 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, this.readVecBytes(info, total), total);
         return;
       }
+      case 0x2a: { // vcvtsi2ss / vcvtsi2sd
+        const info = this.modrm();
+        const bits = vex.w ? 64 : 32;
+        const value = Number(BigInt.asIntN(bits, this.readRm(bits, info)));
+        const out = this.vecBytes(vex.vvvv, 16);
+        if (vex.pp === 3) new DataView(out.buffer).setFloat64(0, value, true);
+        else if (vex.pp === 2) new DataView(out.buffer).setFloat32(0, value, true);
+        else throw new Error(`未实现的 AVX 0F 2A pp=${vex.pp}`);
+        this.writeVecBytes(info.reg, out, 16);
+        return;
+      }
+      case 0x2c: case 0x2d: { // vcvttss/sd2si / vcvtss/sd2si
+        const info = this.modrm();
+        const isDouble = vex.pp === 3;
+        const elem = isDouble ? 8 : 4;
+        const src = info.isReg ? this.vecBytes(info.rm, 16).subarray(0, elem) : this.readVecBytes(info, elem);
+        const dv = new DataView(src.buffer, src.byteOffset, src.byteLength);
+        const f = isDouble ? dv.getFloat64(0, true) : dv.getFloat32(0, true);
+        const bits = vex.w ? 64 : 32;
+        const v = opcode === 0x2c ? Math.trunc(f) : roundNearestEven(f);
+        const lo = bits === 64 ? -(2 ** 63) : -2147483648;
+        const hi = bits === 64 ? (2 ** 63) : 2147483648;
+        const iv = (!Number.isFinite(f) || v < lo || v >= hi) ? (bits === 64 ? 0x8000000000000000n : 0x80000000n) : BigInt(v);
+        this.writeReg(info.reg, bits, BigInt.asUintN(bits, iv));
+        return;
+      }
       case 0x2b: { // vmovntps / vmovntpd：非临时存储
         const info = this.modrm();
         this.storeVecBytes(info.reg, info, total);
