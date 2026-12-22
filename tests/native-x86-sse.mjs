@@ -269,4 +269,31 @@ const SSE4_EXT_SYMS = {
   }
 }
 
+
+/** SSE4.1 隐式 xmm0 掩码混合：blendvps / blendvpd / pblendvb。 */
+const SSE4_BLEND_BLOB = '568b4424148b4c24108b54240c8b7424080f100e0f10120f1001660f3814ca0f11085ec3909090909090909090909090568b4424148b4c24108b54240c8b742408660f100e660f10120f1001660f3815ca660f11085ec3909090909090909090568b4424148b4c24108b54240c8b742408f30f6f0ef30f6f120f1001660f3810caf30f7f085ec3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(SSE4_BLEND_BLOB));
+  const mAddr = IN_B + 0x40;
+  const w32 = (addr, vals) => { const b = new Uint8Array(16); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat32(i * 4, x, true)); runtime.memory.writeBytes(addr, b); };
+  const w64 = (addr, vals) => { const b = new Uint8Array(16); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat64(i * 8, x, true)); runtime.memory.writeBytes(addr, b); };
+  const r32 = () => Array.from({ length: 4 }, (_, i) => { const raw = runtime.memory.readU32(OUT_ADDR + i * 4); const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true); return new DataView(t.buffer).getFloat32(0, true); });
+  const r64 = () => Array.from({ length: 2 }, (_, i) => { const raw = runtime.memory.readU64(OUT_ADDR + i * 8); const t = new Uint8Array(8); new DataView(t.buffer).setBigUint64(0, raw, true); return new DataView(t.buffer).getFloat64(0, true); });
+  const call = (off) => runtime.callNative(MACHINE.I386, CODE_ADDR + off, [
+    { size: 1, value: IN_A }, { size: 1, value: IN_B }, { size: 1, value: mAddr }, { size: 1, value: OUT_ADDR },
+  ], 'V');
+  w32(IN_A, [1,2,3,4]); w32(IN_B, [10,20,30,40]); w32(mAddr, [-1,0,-1,0]);
+  call(0x00); assert.deepEqual(r32(), [10,2,30,4], 'blendvps 结果不符');
+  w64(IN_A, [1,2]); w64(IN_B, [10,20]); w64(mAddr, [-1,0]);
+  call(0x30); assert.deepEqual(r64(), [10,2], 'blendvpd 结果不符');
+  const aBytes = new Uint8Array(16).fill(0x11), bBytes = new Uint8Array(16).fill(0x22);
+  const maskBytes = new Uint8Array(16); maskBytes[0] = 0x80; maskBytes[2] = 0x80;
+  runtime.memory.writeBytes(IN_A, aBytes); runtime.memory.writeBytes(IN_B, bBytes); runtime.memory.writeBytes(mAddr, maskBytes);
+  call(0x60);
+  const got = new Uint8Array(16);
+  for (let i = 0; i < 16; i += 1) got[i] = runtime.memory.readU8(OUT_ADDR + i);
+  assert.deepEqual(Array.from(got), Array.from(aBytes, (v, i) => (i === 0 || i === 2) ? 0x22 : v), 'pblendvb 结果不符');
+}
+
 console.log('native-x86-sse: ok');

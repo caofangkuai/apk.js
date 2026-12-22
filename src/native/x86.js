@@ -1322,6 +1322,15 @@ export class X86Cpu {
         }
         break;
       }
+      case 0x10: case 0x14: case 0x15: { // pblendvb / blendvps / blendvpd（隐式 xmm0 掩码）
+        const mask = this.sseDstBytes(0);
+        const elem = opcode === 0x10 ? 1 : opcode === 0x14 ? 4 : 8;
+        for (let i = 0; i < 16; i += elem) {
+          const selected = mask[i + elem - 1] & 0x80;
+          for (let j = 0; j < elem; j += 1) out[i + j] = selected ? src[i + j] : dst[i + j];
+        }
+        break;
+      }
       case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:
       case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: { // SSE4.1 pmovsx/pmovzx
         const signedExt = opcode < 0x30;
