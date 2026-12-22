@@ -636,7 +636,7 @@ export class X86Cpu {
           if (w) this.operandSize = 64;
           const opcode = this.fetch8();
           const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
-            || opcode === 0x70 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
+            || opcode === 0x70 || opcode === 0x71 || opcode === 0x72 || opcode === 0x73 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
             || (mm === 2 && (opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
               || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
             || (mm === 3 && (opcode === 0x00 || opcode === 0x01 || opcode === 0x0f || opcode === 0x25));
@@ -2828,7 +2828,7 @@ export class X86Cpu {
             if (sub === 7) out.set(src.subarray(base, base + 16 - shift), base + shift);
             else out.set(src.subarray(base + shift, base + 16), base);
           }
-          this.writeVecBytes(vex.vvvv, out, total);
+          this.writeVecEvex(vex.vvvv, out, total, vex, 1);
           return;
         }
         const elemBytes = opcode === 0x71 ? 2 : opcode === 0x72 ? 4 : 8;
@@ -2861,7 +2861,7 @@ export class X86Cpu {
         }
         // DataView 写入的是 src 的副本（view 绑定 src.buffer），结果已在 out 中同步。
         out.set(src);
-        this.writeVecBytes(vex.vvvv, out, total);
+        this.writeVecEvex(vex.vvvv, out, total, vex, elemBytes);
         return;
       }
       case 0xe4: case 0xe5: case 0xf4: { // vpmulhuw / vpmulhw / vpmuludq

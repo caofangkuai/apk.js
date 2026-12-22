@@ -2149,4 +2149,21 @@ const SHIFTIMM_DISTINCT_BLOB = '8b4424088b4c2404c5fc1001c5f572f001c5fc1108c5f877
   assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [2,4,6,8,10,12,14,16], 'vpslld 不同源/目标寄存器结果不符');
 }
 
+
+/** EVEX 掩码 vpslld 立即数。 */
+const EVEXMASK10_BLOB = '8b44240c8b4c24040fb6542408c5f892ca62f17da9723105c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20750000;
+  runtime.memory.writeBytes(code, hexToBytes(EVEXMASK10_BLOB));
+  const aAddr = 0x20760000, outAddr = 0x20760040;
+  const b = new Uint8Array(32); const v = new DataView(b.buffer);
+  [1,2,3,4,5,6,7,8].forEach((x, i) => v.setUint32(i * 4, x, true));
+  runtime.memory.writeBytes(aAddr, b);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: 5 }, { size: 1, value: outAddr },
+  ], 'V');
+  assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [32,0,96,0,0,0,0,0], 'EVEX 掩码 vpslld 结果不符');
+}
+
 console.log('native-x86-avx: ok');
