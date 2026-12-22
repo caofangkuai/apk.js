@@ -637,7 +637,7 @@ export class X86Cpu {
           const opcode = this.fetch8();
           const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
             || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
-            || (mm === 2 && opcode === 0x40);
+            || (mm === 2 && (opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47));
           if ((aaa !== 0 || z !== 0) && !maskAllowed) {
             throw new Error(`暂不支持该指令的 EVEX 掩码 @0x${(this.rip - 5).toString(16)}`);
           }
@@ -3208,7 +3208,7 @@ export class X86Cpu {
               else if (opcode === 0x47) dst[i] = BigInt.asUintN(64, aU[i] << count);
               else dst[i] = aU[i] >> count;
             }
-            this.writeVecBytes(info.reg, out, total);
+            this.writeVecEvex(info.reg, out, total, vex, 8);
             return;
           }
           const a = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);
@@ -3222,7 +3222,7 @@ export class X86Cpu {
             else if (opcode === 0x45) dst[i] = count > 31 ? 0 : a[i] >>> count;
             else dst[i] = count > 31 ? (a[i] < 0 ? -1 : 0) : a[i] >> count;
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 4);
           return;
         }
         case 0x8c: case 0x8e: { // vpmaskmovd/q：按 mask lane 符号位条件加载/存储（不修改 mask）
