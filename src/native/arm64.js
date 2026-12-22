@@ -1972,6 +1972,21 @@ export class Arm64Cpu {
       }
       return;
     }
+    if (opcode6 === 0x17) { // ABS（u=0）/ NEG（u=1）
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const raw = this.getSimdLane(rn, elemBits, lane);
+        const value = BigInt.asIntN(elemBits, raw);
+        const out = u === 1 ? -value : (value < 0n ? -value : value);
+        this.setSimdLane(rd, elemBits, lane, out);
+      }
+      return;
+    }
+    if (opcode6 === 0x0b) { // MVN：按位取反（向量字节）
+      for (let lane = 0; lane < lanes; lane += 1) {
+        this.setSimdLane(rd, 8, lane, this.getSimdLane(rn, 8, lane) ^ 0xffn);
+      }
+      return;
+    }
     if (opcode6 === 0x15 || opcode6 === 0x35) { // SMAXV/UMAXV、SMINV/UMINV
       let best = null;
       for (let lane = 0; lane < lanes; lane += 1) {

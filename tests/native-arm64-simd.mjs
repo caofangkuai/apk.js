@@ -266,4 +266,37 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // 向量 NEG / ABS / MVN。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20032000;
+  const inAddr = 0x20032200;
+  const outAddr = 0x20032080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d00b8606e0000803dc0035fd62000c03d00b8604e0000803dc0035fd62000c03d0058206e0000803dc0035fd6'));
+  const src = new Uint8Array(16); const sv = new DataView(src.buffer);
+  [-2, 3, -4, 5, 6, -7, 8, 9].forEach((v, i) => sv.setInt16(i * 2, v, true));
+  runtime.memory.writeBytes(inAddr, src);
+  const expect16 = (values) => {
+    const b = new Uint8Array(16); const dv = new DataView(b.buffer);
+    values.forEach((v, i) => dv.setInt16(i * 2, v, true));
+    return bytesToHex(b);
+  };
+  const mvn = bytesToHex(src.map((v) => v ^ 0xff));
+  const cases = [
+    [0x00, expect16([2, -3, 4, -5, -6, 7, -8, -9])],
+    [0x10, expect16([2, 3, 4, 5, 6, 7, 8, 9])],
+    [0x20, mvn],
+  ];
+  for (const [offset, expected] of cases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    const actual = new Uint8Array(16);
+    for (let i = 0; i < 16; i += 1) actual[i] = runtime.memory.readU8(outAddr + i);
+    assert.equal(bytesToHex(actual), expected, `aarch64 NEG/ABS/MVN 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');
