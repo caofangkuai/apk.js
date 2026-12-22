@@ -644,7 +644,7 @@ export class X86Cpu {
             || opcode === 0xd8 || opcode === 0xd9 || opcode === 0xdc || opcode === 0xdd
             || opcode === 0xe8 || opcode === 0xe9 || opcode === 0xec || opcode === 0xed
             || opcode === 0xda || opcode === 0xde || opcode === 0xea || opcode === 0xee))
-            || (mm === 2 && (opcode === 0x04 || opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47 || opcode === 0x28
+            || (mm === 2 && (opcode === 0x04 || opcode === 0x08 || opcode === 0x09 || opcode === 0x0a || opcode === 0x0b || opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47 || opcode === 0x28
               || opcode === 0x1c || opcode === 0x1d || opcode === 0x1e
               || opcode === 0x38 || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3c
               || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
@@ -3092,7 +3092,7 @@ export class X86Cpu {
             const av = new Int32Array(a.buffer), bv = new Int32Array(b.buffer), o = new Int32Array(out.buffer);
             for (let i = 0; i < total / 4; i += 1) o[i] = bv[i] < 0 ? -av[i] : bv[i] === 0 ? 0 : av[i];
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, elem);
           return;
         }
         case 0x0e: case 0x0f: { // vtestps / vtestpd：只按各 lane 的符号位测试并设置 ZF/CF
@@ -3160,7 +3160,7 @@ export class X86Cpu {
             const v = (((a[i] * b[i]) >> 14) + 1) >> 1;
             o[i] = Math.max(-32768, Math.min(32767, v));
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 2);
           return;
         }
         case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:

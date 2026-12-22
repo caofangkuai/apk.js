@@ -2339,4 +2339,20 @@ const EVEXMASK19_BLOB = '8b4424108b4c24088b542404c5fe6f02c4e1f9904c240c62f17da9d
   assert.equal(got[1], 0, 'EVEX 掩码 vpminub 未选 byte 未清零');
 }
 
+
+/** EVEX 掩码 vpmulhrsw。 */
+const EVEXMASK20_BLOB = '8b4424108b4c24088b542404c5fe6f02c5f8904c240c62f27da90b01c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20890000;
+  runtime.memory.writeBytes(code, hexToBytes(EVEXMASK20_BLOB));
+  const aAddr = 0x208a0000, bAddr = 0x208a0040, outAddr = 0x208a0080;
+  const w16 = (addr, value) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); for (let i = 0; i < 16; i += 1) v.setInt16(i * 2, value, true); runtime.memory.writeBytes(addr, b); };
+  w16(aAddr, 16384); w16(bAddr, 16384);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: 5 }, { size: 1, value: outAddr },
+  ], 'V');
+  assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU16(outAddr + i * 2)), [8192,0,8192,0,0,0,0,0], 'EVEX 掩码 vpmulhrsw 结果不符');
+}
+
 console.log('native-x86-avx: ok');
