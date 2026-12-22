@@ -474,4 +474,37 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   });
 }
 
+
+{
+  // FMLA / FMLS（32 位浮点向量）。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20039000;
+  const outAddr = 0x20039080;
+  const aAddr = 0x20039200;
+  const bAddr = 0x20039210;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('0000c03d2100c03d4200c03d40cc214e0000803dc0035fd60000c03d2100c03d4200c03d40cca14e0000803dc0035fd6'));
+  const writeF32 = (addr, values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setFloat32(i * 4, v, true));
+    runtime.memory.writeBytes(addr, buf);
+  };
+  writeF32(aAddr, [1, 2, 3, 4]);
+  writeF32(bAddr, [5, 6, 7, 8]);
+  for (const [offset, expected] of [
+    [0x00, [15, 32, 51, 72]],
+    [0x18, [5, 8, 9, 8]],
+  ]) {
+    writeF32(outAddr, [10, 20, 30, 40]);
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+    ], 'V');
+    const got = Array.from({ length: 4 }, (_, i) => {
+      const raw = runtime.memory.readU32(outAddr + i * 4);
+      const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true);
+      return new DataView(t.buffer).getFloat32(0, true);
+    });
+    assert.deepEqual(got, expected, `aarch64 FMLA/FMLS 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

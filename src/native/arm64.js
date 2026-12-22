@@ -1990,6 +1990,19 @@ export class Arm64Cpu {
       }
       return;
     }
+    if (opcode === 0x19) { // FMLA / FMLS（bit23 区分，bit22 选 32/64 位）
+      const fmls = (size & 2) !== 0;
+      const bits = (size & 1) ? 64 : 32;
+      const fpLanes = (q ? 128 : 64) / bits;
+      for (let lane = 0; lane < fpLanes; lane += 1) {
+        const acc = this.simdFloatLane(rd, bits, lane);
+        const a = this.simdFloatLane(rn, bits, lane);
+        const b = this.simdFloatLane(rm, bits, lane);
+        this.simdSetFloatLane(rd, bits, lane, fmls ? acc - a * b : acc + a * b);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode === 0x1a || opcode === 0x1b || opcode === 0x1c || opcode === 0x1d) {
       // 浮点：FADD/FSUB、FMUL/FDIV、FMAX/FMIN
       for (let lane = 0; lane < lanes; lane += 1) {
