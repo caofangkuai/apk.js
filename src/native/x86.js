@@ -2217,6 +2217,28 @@ export class X86Cpu {
         this.writeVecBytes(info.rm, out, total);
         return;
       }
+      case 0xe4: case 0xe5: case 0xf4: { // vpmulhuw / vpmulhw / vpmuludq
+        const info = this.modrm();
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        if (opcode === 0xe4 || opcode === 0xe5) {
+          const a = new Int16Array(src1.buffer);
+          const b = new Int16Array(src2.buffer);
+          const o = new Int16Array(out.buffer);
+          for (let i = 0; i < total / 2; i += 1) {
+            if (opcode === 0xe5) o[i] = (Math.imul(a[i], b[i]) >> 16) & 0xffff;
+            else o[i] = ((a[i] & 0xffff) * (b[i] & 0xffff)) >>> 16;
+          }
+        } else {
+          const a = new Uint32Array(src1.buffer);
+          const b = new Uint32Array(src2.buffer);
+          const o = new BigUint64Array(out.buffer);
+          for (let i = 0; i < total / 8; i += 1) o[i] = BigInt(a[i * 2]) * BigInt(b[i * 2]);
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
       case 0x70: { // vpshufd（pp=1）；vpshufhw/vpshuflw 不走这条
         const info = this.modrm();
         const imm = this.fetch8();
@@ -2425,6 +2447,16 @@ export class X86Cpu {
           const out = new Uint8Array(total);
           out.set(low, 0);
           if (total === 32) out.set(low, 16);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x28: { // vpmuldq：偶数 32 位 lane 有符号乘，结果存 64 位
+          const info = this.modrm();
+          const a = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);
+          const b = new Int32Array(this.readVecBytes(info, total).buffer);
+          const out = new Uint8Array(total);
+          const o = new BigUint64Array(out.buffer);
+          for (let i = 0; i < total / 8; i += 1) o[i] = BigInt.asUintN(64, BigInt(a[i * 2]) * BigInt(b[i * 2]));
           this.writeVecBytes(info.reg, out, total);
           return;
         }
