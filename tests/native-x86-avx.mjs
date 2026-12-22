@@ -2428,4 +2428,27 @@ const EVEXMASK24_BLOB = '8b4424108b4c24088b542404c5fc10020fb654240cc5f892ca62f17
   assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4) >>> 0), Array.from(expected), 'EVEX 掩码 vshufps 结果不符');
 }
 
+
+/** EVEX 掩码 vunpcklpd 与双精度 pp=1 修复。 */
+const EVEXMASK25_BLOB = '8b4424108b4c24088b542404c5fd1002c5f9904c240c62f1fda91401c5fd1100c5f877c39090909090909090909090908b44240c8b4c24088b542404c5fc1002c5fd1401c5fc1100c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20930000;
+  runtime.memory.writeBytes(code, hexToBytes(EVEXMASK25_BLOB));
+  const aAddr = 0x20940000, bAddr = 0x20940040, outAddr = 0x20940080;
+  const w64 = (addr, base) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); [0,1,2,3].forEach((i) => v.setFloat64(i * 8, base + i, true)); runtime.memory.writeBytes(addr, b); };
+  w64(aAddr, 1); w64(bAddr, 11);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: 5 }, { size: 1, value: outAddr },
+  ], 'V');
+  const expected = new BigUint64Array(new Float64Array([1,0,3,0]).buffer);
+  assert.deepEqual(Array.from({ length: 4 }, (_, i) => runtime.memory.readU64(outAddr + i * 8)), Array.from(expected), 'EVEX 掩码 vunpcklpd 结果不符');
+  w64(aAddr, 1); w64(bAddr, 11);
+  runtime.callNative(MACHINE.I386, code + 0x30, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const expected2 = new BigUint64Array(new Float64Array([1,11,3,13]).buffer);
+  assert.deepEqual(Array.from({ length: 4 }, (_, i) => runtime.memory.readU64(outAddr + i * 8)), Array.from(expected2), 'vunpcklpd 双精度结果不符');
+}
+
 console.log('native-x86-avx: ok');

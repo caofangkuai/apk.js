@@ -638,6 +638,7 @@ export class X86Cpu {
           const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
             || opcode === 0x70 || opcode === 0x71 || opcode === 0x72 || opcode === 0x73 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef
             || opcode === 0x63 || opcode === 0x67 || opcode === 0x6b
+            || opcode === 0x14 || opcode === 0x15
             || opcode === 0x60 || opcode === 0x61 || opcode === 0x62 || opcode === 0x6c
             || opcode === 0x68 || opcode === 0x69 || opcode === 0x6a || opcode === 0x6d
             || opcode === 0x51 || opcode === 0x58 || opcode === 0x59 || opcode === 0x5c || opcode === 0x5d || opcode === 0x5e || opcode === 0x5f
@@ -2931,9 +2932,10 @@ export class X86Cpu {
       case 0x60: case 0x61: case 0x62: case 0x6c: // vpunpcklbw / lwd / ldq / lqdq
       case 0x68: case 0x69: case 0x6a: case 0x6d: { // vpunpckhbw / hwd / hdq / hqdq
         const info = this.modrm();
-        const elem = (opcode === 0x14 || opcode === 0x15 || opcode === 0x62 || opcode === 0x6a) ? 4
-          : (opcode === 0x60 || opcode === 0x68) ? 1
-            : (opcode === 0x61 || opcode === 0x69) ? 2 : 8;
+        const elem = (opcode === 0x14 || opcode === 0x15) ? (vex.pp === 1 ? 8 : 4)
+          : (opcode === 0x62 || opcode === 0x6a) ? 4
+            : (opcode === 0x60 || opcode === 0x68) ? 1
+              : (opcode === 0x61 || opcode === 0x69) ? 2 : 8;
         const high = opcode === 0x15 || opcode === 0x68 || opcode === 0x69 || opcode === 0x6a || opcode === 0x6d;
         const src1 = this.vecBytes(vex.vvvv, total);
         const src2 = this.readVecBytes(info, total);
