@@ -2374,4 +2374,23 @@ const EVEXMASK21_BLOB = '8b4424108b4c24088b542404c5fe6f02c4e1f9904c240c62f17da96
   assert.equal(got[1], 0, 'EVEX 掩码 vpacksswb 未选 byte 未清零');
 }
 
+
+/** EVEX 掩码 vpunpcklbw。 */
+const EVEXMASK22_BLOB = '8b4424108b4c24088b542404c5fe6f02c4e1f9904c240c62f17da96001c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x208d0000;
+  runtime.memory.writeBytes(code, hexToBytes(EVEXMASK22_BLOB));
+  const aAddr = 0x208e0000, bAddr = 0x208e0040, outAddr = 0x208e0080;
+  runtime.memory.writeBytes(aAddr, new Uint8Array(32).fill(7));
+  runtime.memory.writeBytes(bAddr, new Uint8Array(32).fill(9));
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: 0x10001 }, { size: 1, value: outAddr },
+  ], 'V');
+  const got = Array.from({ length: 32 }, (_, i) => runtime.memory.readU8(outAddr + i));
+  assert.equal(got[0], 7, 'EVEX 掩码 vpunpcklbw byte0 不符');
+  assert.equal(got[16], 7, 'EVEX 掩码 vpunpcklbw byte16 不符');
+  assert.equal(got[1], 0, 'EVEX 掩码 vpunpcklbw 未选 byte 未清零');
+}
+
 console.log('native-x86-avx: ok');
