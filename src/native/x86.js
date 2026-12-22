@@ -2168,6 +2168,18 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0x50: { // vmovmskps / vmovmskpd：收集浮点 lane 符号位到 GPR
+        const info = this.modrm();
+        if (vex.pp !== 0 && vex.pp !== 1) throw new Error(`未实现的 AVX 0F 50 pp=${vex.pp}`);
+        const elem = vex.pp === 1 ? 8 : 4;
+        const src = this.vecBytes(info.rm, total);
+        let mask = 0;
+        for (let i = 0; i < total / elem; i += 1) {
+          if (src[i * elem + elem - 1] & 0x80) mask |= 1 << i;
+        }
+        this.writeReg(info.reg, 32, BigInt(mask));
+        return;
+      }
       case 0x5a: { // vcvtps2pd（pp=0）/ vcvtpd2ps（pp=1）
         const info = this.modrm();
         if (vex.pp === 0) {

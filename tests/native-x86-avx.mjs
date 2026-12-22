@@ -1721,4 +1721,24 @@ const ROUND_BLOB = ''
   assert.deepEqual(gotD, [2, -2, 2, -2].map(toD), 'vroundpd256 结果不符');
 }
 
+
+/** AVX vmovmskps / vmovmskpd。 */
+const MOVMSK_BLOB = ''
+  + '8b4424088b4c2404c5fc1001c5fc50c88908c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c5fd1001c5fd50c88908c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20470000;
+  runtime.memory.writeBytes(code, hexToBytes(MOVMSK_BLOB));
+  const inAddr = 0x20480000, outAddr = 0x20480040;
+  const writeU32 = (vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setUint32(i * 4, x, true)); runtime.memory.writeBytes(inAddr, b); };
+  const writeU64 = (vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setBigUint64(i * 8, BigInt(x), true)); runtime.memory.writeBytes(inAddr, b); };
+  writeU32([0xbf800000, 0x3f800000, 0xc0000000, 0x40000000, 0xbf800000, 0x3f800000, 0xc0000000, 0x40000000]);
+  runtime.callNative(MACHINE.I386, code, [{ size: 1, value: inAddr }, { size: 1, value: outAddr }], 'V');
+  assert.equal(runtime.memory.readU32(outAddr), 0x55, 'vmovmskps256 结果不符');
+  writeU64([0xbff0000000000000n, 0x3ff0000000000000n, 0xc000000000000000n, 0x4000000000000000n]);
+  runtime.callNative(MACHINE.I386, code + 0x20, [{ size: 1, value: inAddr }, { size: 1, value: outAddr }], 'V');
+  assert.equal(runtime.memory.readU32(outAddr), 0x5, 'vmovmskpd256 结果不符');
+}
+
 console.log('native-x86-avx: ok');
