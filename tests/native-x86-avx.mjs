@@ -1410,4 +1410,38 @@ const MORE_BLOB = ''
   assert.deepEqual(read16(), expected, 'vpackusdw256 结果不符');
 }
 
+
+/** AVX/AVX2 通道复制：vmovddup、vmovsldup、vmovshdup。 */
+const DUP_BLOB = ''
+  + '8b4424088b4c2404c5ff1201c5fd1100c5f877c390909090909090909090909090'
+  + '8b4424088b4c2404c5fe1201c5fc1100c5f877c390909090909090909090909090'
+  + '8b4424088b4c2404c5fe1601c5fc1100c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20310000;
+  runtime.memory.writeBytes(code, hexToBytes(DUP_BLOB));
+  const inAddr = 0x20320000, outAddr = 0x20320040;
+  const writeQ = (values) => {
+    const bytes = new Uint8Array(32); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setBigUint64(i * 8, BigInt(v), true)); runtime.memory.writeBytes(inAddr, bytes);
+  };
+  const writeU32 = (values) => {
+    const bytes = new Uint8Array(32); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setUint32(i * 4, v, true)); runtime.memory.writeBytes(inAddr, bytes);
+  };
+  const readU32 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4));
+  const readQ = () => Array.from({ length: 4 }, (_, i) => runtime.memory.readU64(outAddr + i * 8));
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  writeQ([1n, 2n, 3n, 4n]);
+  call(0x00);
+  assert.deepEqual(readQ(), [1n, 1n, 3n, 3n], 'vmovddup256 结果不符');
+  writeU32([1, 2, 3, 4, 5, 6, 7, 8]);
+  call(0x20);
+  assert.deepEqual(readU32(), [1, 1, 3, 3, 5, 5, 7, 7], 'vmovsldup256 结果不符');
+  call(0x40);
+  assert.deepEqual(readU32(), [2, 2, 4, 4, 6, 6, 8, 8], 'vmovshdup256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

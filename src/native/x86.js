@@ -2350,6 +2350,30 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0x12: case 0x16: { // vmovddup（pp=3）/ vmovsldup（pp=2 的 0x12）/ vmovshdup（pp=2 的 0x16）
+        const info = this.modrm();
+        if ((opcode === 0x16 && vex.pp !== 2) || (opcode === 0x12 && vex.pp !== 2 && vex.pp !== 3)) {
+          throw new Error(`未实现的 AVX 0F ${opcode.toString(16)} pp=${vex.pp}`);
+        }
+        const src = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        if (opcode === 0x12 && vex.pp === 3) {
+          for (let half = 0; half < total / 16; half += 1) {
+            out.set(src.subarray(half * 16, half * 16 + 8), half * 16);
+            out.set(src.subarray(half * 16, half * 16 + 8), half * 16 + 8);
+          }
+        } else {
+          const hi = opcode === 0x16;
+          for (let half = 0; half < total / 16; half += 1) {
+            for (let i = 0; i < 4; i += 1) {
+              const from = half * 16 + (hi ? 4 : 0) + (i & ~1) * 4;
+              out.set(src.subarray(from, from + 4), half * 16 + i * 4);
+            }
+          }
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
       case 0x14: case 0x15: // vunpcklps / vunpckhps
       case 0x60: case 0x61: case 0x62: case 0x6c: // vpunpcklbw / lwd / ldq / lqdq
       case 0x68: case 0x69: case 0x6a: case 0x6d: { // vpunpckhbw / hwd / hdq / hqdq
