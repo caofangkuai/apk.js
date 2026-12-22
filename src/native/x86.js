@@ -2159,11 +2159,26 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
-        case 0x45: case 0x46: case 0x47: { // vpsrlvd / vpsravd / vpsllvd（每条 lane 自己的移位数）
+        case 0x45: case 0x46: case 0x47: { // vpsrlvd / vpsravd / vpsllvd；W=1 时 45/47 是 64 位变体
           const info = this.modrm();
+          const out = new Uint8Array(total);
+          if (vex.w && (opcode === 0x45 || opcode === 0x47)) {
+            // VPSRLVQ / VPSLLVQ（AVX2 的 64 位按 lane 变量移位）：同样不做
+            // 标量移位那种低 6 位掩码，count >= 64 时左/逻辑右移结果为 0。
+            const a = new BigUint64Array(this.vecBytes(vex.vvvv, total).buffer);
+            const b = new BigUint64Array(this.readVecBytes(info, total).buffer);
+            const dst = new BigUint64Array(out.buffer);
+            for (let i = 0; i < total / 8; i += 1) {
+              const count = b[i];
+              if (count > 63n) dst[i] = 0n;
+              else if (opcode === 0x47) dst[i] = BigInt.asUintN(64, a[i] << count);
+              else dst[i] = a[i] >> count;
+            }
+            this.writeVecBytes(info.reg, out, total);
+            return;
+          }
           const a = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);
           const b = new Int32Array(this.readVecBytes(info, total).buffer);
-          const out = new Uint8Array(total);
           const dst = new Int32Array(out.buffer);
           for (let i = 0; i < total / 4; i += 1) {
             // VPSLLVD/VPSRLVD/VPSRAVD 不移位掩码：计数 ≥ 32 时结果直接是 0

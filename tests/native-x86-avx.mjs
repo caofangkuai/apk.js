@@ -276,4 +276,37 @@ function shortsBytes(list) {
   check('maddwd256', s16a, s16b, 32, IN3);
 }
 
+
+/**
+ * AVX2 的 64 位按 lane 变量移位（VPSLLVQ / VPSRLVQ，VEX.W=1，0F 38 45/47）。
+ * 夹具来自 clang `-mavx2` 的 i386 向量类型写法；计数为 64 时按 ISA 规则得到 0。
+ */
+const AVXQ_BLOB = ''
+  + '5589e58b45108b4d0c8b5508c5fd6f02c4e2fd4701c5fd7f005dc5f877c390905589e58b45108b4d0c8b5508c5fd6f02c4e2'
+  + 'fd4501c5fd7f005dc5f877c39090';
+const AVXQ_CODE = 0x20040000;
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(AVXQ_CODE, hexToBytes(AVXQ_BLOB));
+  const run = (offset) => {
+    runtime.memory.writeBytes(OUT_ADDR, new Uint8Array(32).fill(0xee));
+    runtime.callNative(MACHINE.I386, AVXQ_CODE + offset, [
+      { size: 1, value: IN_A }, { size: 1, value: IN_B }, { size: 1, value: OUT_ADDR },
+    ], 'V');
+    let actual = '';
+    for (let i = 0; i < 32; i += 1) actual += (runtime.memory.readU8(OUT_ADDR + i) >>> 0).toString(16).padStart(2, '0');
+    return actual;
+  };
+  const writeLongs = (addr, values) => {
+    const bytes = new Uint8Array(32);
+    const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setBigInt64(i * 8, BigInt(v), true));
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  writeLongs(IN_A, [10n, -20n, 0x0123456789abcdefn, 0x7fffffffffffffffn]);
+  writeLongs(IN_B, [0n, 1n, 63n, 64n]);
+  assert.equal(run(0x00), '0a00000000000000d8ffffffffffffff00000000000000800000000000000000', 'vpsllvq256 左移结果不符');
+  assert.equal(run(0x20), '0a00000000000000f6ffffffffffff7f00000000000000000000000000000000', 'vpsrlvq256 逻辑右移结果不符');
+}
+
 console.log('native-x86-avx: ok');
