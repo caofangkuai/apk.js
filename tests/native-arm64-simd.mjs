@@ -350,4 +350,23 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   });
 }
 
+
+{
+  // EXT：从 Vn:Vm 拼接的 32 字节中抽取 16 字节。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20035000;
+  const aAddr = 0x20035200;
+  const bAddr = 0x20035210;
+  const outAddr = 0x20035080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d4100c03d0028016e0000803dc0035fd6'));
+  runtime.memory.writeBytes(aAddr, Uint8Array.from({ length: 16 }, (_, i) => i));
+  runtime.memory.writeBytes(bAddr, Uint8Array.from({ length: 16 }, (_, i) => i + 16));
+  runtime.callNative(MACHINE.AARCH64, codeAddr, [
+    { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+  ], 'V');
+  const actual = new Uint8Array(16);
+  for (let i = 0; i < 16; i += 1) actual[i] = runtime.memory.readU8(outAddr + i);
+  assert.equal(bytesToHex(actual), '05060708090a0b0c0d0e0f1011121314', 'aarch64 EXT 结果不符');
+}
+
 console.log('native-arm64-simd: ok');

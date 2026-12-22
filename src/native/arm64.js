@@ -2119,7 +2119,22 @@ export class Arm64Cpu {
 
   /** 三不同源：UZP1/UZP2、ZIP1/ZIP2、TRN1/TRN2。 */
   simdThreeDifferent(instr, ctx) {
-    const { elemBits, lanes, rn, rd, rm, opcode } = ctx;
+    const { q, u, elemBits, lanes, rn, rd, rm, opcode } = ctx;
+    if (u === 1 && opcode === 0x05) { // EXT：从 Vn:Vm 拼接的字节流抽取 8/16 字节
+      const imm4 = (instr >>> 11) & 0xf;
+      const n = q ? 16 : 8;
+      const total = n * 2;
+      const bytes = [];
+      for (let i = 0; i < total; i += 1) {
+        const src = i < n ? rn : rm;
+        bytes.push(this.getSimdLane(src, 8, i % n));
+      }
+      const out = [];
+      for (let i = 0; i < n; i += 1) out.push(bytes[(imm4 + i) % total]);
+      for (let i = 0; i < n; i += 1) this.setSimdLane(rd, 8, i, out[i]);
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     const half = lanes / 2;
     const srcA = [];
     const srcB = [];
