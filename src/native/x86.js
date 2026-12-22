@@ -1331,6 +1331,37 @@ export class X86Cpu {
         }
         break;
       }
+      case 0x17: { // ptest
+        let andAll = 0;
+        let andnAll = 0;
+        for (let i = 0; i < 16; i += 1) {
+          andAll |= dst[i] & src[i];
+          andnAll |= (~dst[i] & 0xff) & src[i];
+        }
+        this.zf = andAll === 0 ? 1 : 0;
+        this.cf = andnAll === 0 ? 1 : 0;
+        break;
+      }
+      case 0x28: { // pmuldq：偶数 32 位 lane 的有符号 64 位乘积
+        for (let i = 0; i < 2; i += 1) {
+          ov.setBigInt64(i * 8, BigInt(dv.getInt32(i * 8, true)) * BigInt(sv.getInt32(i * 8, true)), true);
+        }
+        break;
+      }
+      case 0x2b: { // packusdw：有符号 dword 饱和到无符号 word
+        for (let i = 0; i < 4; i += 1) {
+          ov.setUint16(i * 2, Math.max(0, Math.min(65535, dv.getInt32(i * 4, true))), true);
+          ov.setUint16(8 + i * 2, Math.max(0, Math.min(65535, sv.getInt32(i * 4, true))), true);
+        }
+        break;
+      }
+      case 0x37: { // pcmpgtq：有符号 64 位比较
+        for (let i = 0; i < 2; i += 1) {
+          const greater = dv.getBigInt64(i * 8, true) > sv.getBigInt64(i * 8, true);
+          ov.setBigUint64(i * 8, greater ? 0xffffffffffffffffn : 0n, true);
+        }
+        break;
+      }
       case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:
       case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: { // SSE4.1 pmovsx/pmovzx
         const signedExt = opcode < 0x30;
