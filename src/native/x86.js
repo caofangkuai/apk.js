@@ -2111,13 +2111,13 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
-      case 0xfe: case 0xfa: case 0xd4: { // vpaddd / vpsubd / vpaddq
+      case 0xfe: case 0xfa: case 0xfb: case 0xd4: { // vpaddd / vpsubd / vpsubq / vpaddq
         const info = this.modrm();
         const src1 = this.vecBytes(vex.vvvv, total);
         const src2 = this.readVecBytes(info, total);
         const out = new Uint8Array(total);
-        const sub = opcode === 0xfa;
-        if (opcode === 0xd4) {
+        const sub = opcode === 0xfa || opcode === 0xfb;
+        if (opcode === 0xd4 || opcode === 0xfb) {
           const a = new BigUint64Array(src1.buffer);
           const b = new BigUint64Array(src2.buffer);
           const o = new BigUint64Array(out.buffer);
@@ -2127,6 +2127,27 @@ export class X86Cpu {
           const b = new Uint32Array(src2.buffer);
           const o = new Uint32Array(out.buffer);
           for (let i = 0; i < total / 4; i += 1) o[i] = sub ? (a[i] - b[i]) >>> 0 : (a[i] + b[i]) >>> 0;
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0xf8: case 0xf9: case 0xfc: case 0xfd: case 0xd5: { // vpsubb/w、vpaddb/w、vpmullw
+        const info = this.modrm();
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        const byte = opcode === 0xf8 || opcode === 0xfc;
+        const sub = opcode === 0xf8 || opcode === 0xf9;
+        if (byte) {
+          const a = new Int8Array(src1.buffer);
+          const b = new Int8Array(src2.buffer);
+          const o = new Int8Array(out.buffer);
+          for (let i = 0; i < total; i += 1) o[i] = sub ? a[i] - b[i] : a[i] + b[i];
+        } else {
+          const a = new Int16Array(src1.buffer);
+          const b = new Int16Array(src2.buffer);
+          const o = new Int16Array(out.buffer);
+          for (let i = 0; i < total / 2; i += 1) o[i] = opcode === 0xd5 ? Math.imul(a[i], b[i]) : (sub ? a[i] - b[i] : a[i] + b[i]);
         }
         this.writeVecBytes(info.reg, out, total);
         return;
@@ -2355,6 +2376,16 @@ export class X86Cpu {
           const out = new Uint8Array(total);
           out.set(low, 0);
           if (total === 32) out.set(low, 16);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x40: { // vpmulld：32 位 lane 有符号乘取低 32 位
+          const info = this.modrm();
+          const a = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);
+          const b = new Int32Array(this.readVecBytes(info, total).buffer);
+          const out = new Uint8Array(total);
+          const o = new Int32Array(out.buffer);
+          for (let i = 0; i < total / 4; i += 1) o[i] = Math.imul(a[i], b[i]);
           this.writeVecBytes(info.reg, out, total);
           return;
         }

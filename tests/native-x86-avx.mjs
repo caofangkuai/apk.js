@@ -528,4 +528,65 @@ const MASK_BLOB = ''
   assert.deepEqual(readInts(baseAddr), [200, 101, 202, 203, 104, 205, 206, 207], 'vpmaskmovd 存储未选 lane 应保持原内存');
 }
 
+
+/** AVX2 整数加减/乘法：qword add/sub、word add/sub/mullw、dword mulld。 */
+const INT_BLOB = ''
+  + '8b44240c8b4c24048b542408c5fe6f02c5fdd401c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fdfb01c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24048b542408c5fe6f02c5fdfd01c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fdf901c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24048b542408c5fe6f02c5fdd501c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24048b542408c5fe6f02c4e27d4001c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20110000;
+  runtime.memory.writeBytes(code, hexToBytes(INT_BLOB));
+  const aAddr = 0x20120000;
+  const bAddr = 0x20120040;
+  const outAddr = 0x20120080;
+  const writeQ = (addr, values) => {
+    const bytes = new Uint8Array(32);
+    const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setBigInt64(i * 8, BigInt(v), true));
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const readQ = (addr, count) => Array.from({ length: count }, (_, i) => runtime.memory.readU64(addr + i * 8));
+  const write16 = (addr, values) => {
+    const bytes = new Uint8Array(32);
+    const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt16(i * 2, v, true));
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const read16 = (addr, count) => Array.from({ length: count }, (_, i) => readInt16(runtime.memory, addr + i * 2));
+  const readInt16 = (mem, addr) => {
+    const lo = mem.readU16(addr);
+    return (lo & 0x8000) ? lo - 0x10000 : lo;
+  };
+  const write32 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 4);
+    const view = new Int32Array(bytes.buffer);
+    values.forEach((v, i) => { view[i] = v | 0; });
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const read32 = (addr, count) => Array.from({ length: count }, (_, i) => memInt32(runtime.memory, addr + i * 4));
+  const memInt32 = (mem, addr) => mem.readU32(addr) | 0;
+  const call = (offset, args) => runtime.callNative(MACHINE.I386, code + offset, args.map((v) => ({ size: 1, value: v })), 'V');
+  writeQ(aAddr, [1n, 2n, 3n, 4n]); writeQ(bAddr, [5n, 6n, 7n, 8n]);
+  call(0x00, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(readQ(outAddr, 4), [6n, 8n, 10n, 12n], 'vpaddq256 结果不符');
+  call(0x20, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(readQ(outAddr, 4), [0xfffffffffffffffcn, 0xfffffffffffffffcn, 0xfffffffffffffffcn, 0xfffffffffffffffcn], 'vpsubq256 结果不符');
+  write16(aAddr, Array.from({ length: 16 }, (_, i) => i + 1));
+  write16(bAddr, Array(16).fill(10));
+  call(0x40, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(read16(outAddr, 16), Array.from({ length: 16 }, (_, i) => i + 11), 'vpaddw256 结果不符');
+  call(0x60, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(read16(outAddr, 16), Array.from({ length: 16 }, (_, i) => i - 9), 'vpsubw256 结果不符');
+  call(0x80, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(read16(outAddr, 16), Array.from({ length: 16 }, (_, i) => (i + 1) * 10), 'vpmullw256 结果不符');
+  write32(aAddr, [2, -3, 4, -5, 6, -7, 8, -9]); write32(bAddr, [3, 3, 3, 3, 3, 3, 3, 3]);
+  call(0xa0, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(read32(outAddr, 8), [6, -9, 12, -15, 18, -21, 24, -27], 'vpmulld256 结果不符');
+}
+
 console.log('native-x86-avx: ok');
