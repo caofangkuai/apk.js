@@ -309,4 +309,39 @@ const AVXQ_CODE = 0x20040000;
   assert.equal(run(0x20), '0a00000000000000f6ffffffffffff7f00000000000000000000000000000000', 'vpsrlvq256 逻辑右移结果不符');
 }
 
+
+/**
+ * AVX2 gather：VPGATHERDD（0F 38 90 W=0）的 VSIB 向量索引寻址。
+ * 夹具来自 clang `-mavx2` 的 i386 内联汇编（freestanding 编译）。
+ */
+const GATHER_BLOB = '57568b4424108b4c24148b54240c8b7424188b7c241cc5fe6f00c5fe6f09c5edefd2c4e275901482c5fe7f16c5fe7f0f5e5fc5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20050000;
+  runtime.memory.writeBytes(code, hexToBytes(GATHER_BLOB));
+  const baseAddr = 0x20060000;
+  const idxAddr = 0x20060040;
+  const maskAddr = 0x20060080;
+  const outAddr = 0x200600c0;
+  const moutAddr = 0x20060100;
+  const ints = (addr, list) => {
+    const bytes = new Uint8Array(list.length * 4);
+    const view = new Int32Array(bytes.buffer);
+    list.forEach((v, i) => { view[i] = v | 0; });
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const base = Array.from({ length: 16 }, (_, i) => 100 + i);
+  ints(baseAddr, base);
+  ints(idxAddr, [15, 0, 5, 2, 1, 6, 3, 4]);
+  ints(maskAddr, [0x80000001, 0x7fffffff, 0x80000003, 0x80000000, 0, 0x80000004, 0x80000000, 0x80000000].map((v) => v | 0));
+  ints(outAddr, [9, 9, 9, 9, 9, 9, 9, 9]);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: baseAddr }, { size: 1, value: idxAddr }, { size: 1, value: maskAddr },
+    { size: 1, value: outAddr }, { size: 1, value: moutAddr },
+  ], 'V');
+  const readInts = (addr) => Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(addr + i * 4) | 0);
+  assert.deepEqual(readInts(outAddr), [115, 0, 105, 102, 0, 106, 103, 104], 'vpgatherdd 目标 lane 应按 mask 条件加载');
+  assert.deepEqual(readInts(moutAddr), [0, 0, 0, 0, 0, 0, 0, 0], 'vpgatherdd 完成后 mask 应清零');
+}
+
 console.log('native-x86-avx: ok');

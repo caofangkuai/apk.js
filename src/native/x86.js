@@ -638,6 +638,34 @@ export class X86Cpu {
     return { reg, rm, mod, isReg: false, addr: Number(BigInt.asUintN(32, addr)) };
   }
 
+  /**
+   * 解析 VSIB 寻址（AVX2 gather 的向量索引）：ModRM.rm 必须走 SIB，
+   * SIB.index 选的是向量寄存器而非 GPR；返回基址（含 disp）与索引向量/scale。
+   */
+  vsib() {
+    const byte = this.fetch8();
+    const mod = byte >> 6;
+    const reg = ((byte >> 3) & 7) | this.rexR;
+    const rm = (byte & 7) | this.rexB;
+    if (mod === 3 || rm !== 4) {
+      throw new Error(`无效的 VSIB 寻址 ModRM=0x${byte.toString(16)} @0x${(this.rip - 1).toString(16)}`);
+    }
+    const sib = this.fetch8();
+    const scale = sib >> 6;
+    const indexVec = ((sib >> 3) & 7) | this.rexX;
+    let base = (sib & 7) | this.rexB;
+    if (base === 5 && mod === 0) base = -1;
+    let addr = base >= 0 ? this.readReg(base, 64) : 0n;
+    if (mod === 1) {
+      addr += BigInt.asIntN(8, BigInt(this.fetch8()));
+    } else if (mod === 2) {
+      addr += BigInt.asIntN(32, BigInt(this.fetch32()));
+    } else if (mod === 0 && base === -1) {
+      addr += BigInt.asIntN(32, BigInt(this.fetch32()));
+    }
+    return { reg, mod, base: base >= 0 ? Number(BigInt.asUintN(32, addr)) : Number(BigInt.asUintN(32, addr)), indexVec, scale, rm };
+  }
+
   readRm(size, info) {
     if (info.isReg) return this.readReg(info.rm, size);
     if (size === 8) return BigInt(this.readU8(info.addr));
@@ -2189,6 +2217,26 @@ export class X86Cpu {
             else dst[i] = count > 31 ? (a[i] < 0 ? -1 : 0) : a[i] >> count;
           }
           this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x90: { // vpgatherdd：ymm/mask 按 lane 条件加载（VEX.W=0）
+          if (vex.w) throw new Error(`未实现的 AVX2 64 位 gather 0F 38 90 W=1 @0x${(this.rip - 1).toString(16)}`);
+          const info = this.vsib();
+          const lanes = total / 4;
+          const idx = new Int32Array(this.vecBytes(info.indexVec, total).buffer);
+          const maskBytes = this.vecBytes(vex.vvvv, total);
+          const mask = new Int32Array(maskBytes.buffer);
+          const destBytes = this.vecBytes(info.reg, total);
+          const dest = new Int32Array(destBytes.buffer);
+          for (let i = 0; i < lanes; i += 1) {
+            if (mask[i] < 0) {
+              const addr = (info.base + idx[i] * (1 << info.scale)) >>> 0;
+              dest[i] = this.readU32(addr) | 0;
+            }
+          }
+          this.writeVecBytes(info.reg, new Uint8Array(dest.buffer), total);
+          // 成功完成后 gather 会把 mask 寄存器清空（见 Intel AVX2 语义与真机对拍）。
+          this.writeVecBytes(vex.vvvv, new Uint8Array(total), total);
           return;
         }
         case 0x78: case 0x79: case 0x59: { // vpbroadcastb / vpbroadcastw / vpbroadcastq
