@@ -915,4 +915,54 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // FMAXV / FMINV / FMAXNMV / FMINNMV（32 位浮点归约）。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20045000;
+  const inAddr = 0x20045200;
+  const outAddr = 0x20045080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d00f8306e000000bdc0035fd62000c03d00f8b06e000000bdc0035fd62000c03d00c8306e000000bdc0035fd62000c03d00c8b06e000000bdc0035fd6'));
+  const writeF32 = (values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setFloat32(i * 4, v, true));
+    runtime.memory.writeBytes(inAddr, buf);
+  };
+  const readF32 = () => {
+    const raw = runtime.memory.readU32(outAddr);
+    const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true);
+    return new DataView(t.buffer).getFloat32(0, true);
+  };
+  writeF32([1, -4, 5, 2]);
+  const cases = [
+    [0x00, 5],
+    [0x10, -4],
+    [0x20, 5],
+    [0x30, -4],
+  ];
+  for (const [offset, expected] of cases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    assert.equal(readF32(), expected, `aarch64 FMAXV/FMINV 0x${offset.toString(16)} 结果不符`);
+  }
+  // NaN 传播与忽略
+  writeF32([1, NaN, 5, 2]);
+  for (const [offset, expectNaN, expected] of [
+    [0x00, true, 0],
+    [0x10, true, 0],
+    [0x20, false, 5],
+    [0x30, false, 1],
+  ]) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    const got = readF32();
+    if (expectNaN) assert.ok(Number.isNaN(got), `aarch64 FMAXV/FMINV NaN 0x${offset.toString(16)} 结果不符`);
+    else assert.equal(got, expected, `aarch64 FMAXNMV/FMINNMV NaN 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

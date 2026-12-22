@@ -2281,6 +2281,29 @@ export class Arm64Cpu {
       }
       return;
     }
+    if (u === 1 && ((instr >>> 20) & 1) === 1 && (opcode === 0x1f || opcode === 0x19)) {
+      // FMAXV/FMINV（0x1f）与 FMAXNMV/FMINNMV（0x19）：向量浮点归约到标量
+      const bits = ((instr >>> 22) & 1) ? 64 : 32;
+      const count = (q ? 128 : 64) / bits;
+      const isMin = ((instr >>> 23) & 1) !== 0;
+      const noNaN = opcode === 0x19;
+      let acc = null;
+      for (let lane = 0; lane < count; lane += 1) {
+        const x = this.simdFloatLane(rn, bits, lane);
+        if (noNaN) {
+          if (Number.isNaN(x)) continue;
+          if (acc === null) acc = x;
+          else acc = isMin ? Math.min(acc, x) : Math.max(acc, x);
+        } else if (lane === 0) {
+          acc = x;
+        } else {
+          acc = isMin ? Math.min(acc, x) : Math.max(acc, x);
+        }
+      }
+      this.simdSetFloatLane(rd, bits, 0, acc === null ? NaN : acc);
+      this.zeroSimdUpper(rd, bits);
+      return;
+    }
     if (opcode6 === 0x1f) { // FABS（u=0）/ FNEG（u=1）
       for (let lane = 0; lane < lanes; lane += 1) {
         const value = this.simdFloatLane(rn, elemBits, lane);
