@@ -222,6 +222,7 @@ node tools/bench-native.mjs                   # 原生解释器吞吐（3D 页�
 - **x86 位计数（`tests/native-x86-sse.mjs`）**：F3 0F 的 `popcnt`（0xB8）、`tzcnt`（0xBC）、`lzcnt`（0xBD）已实现，支持 32/64 位操作数；夹具覆盖计数、尾零、前导零与零输入。
 - **x86 CRC32C（`tests/native-x86-sse.mjs`）**：F2 0F 38 `0xF0/0xF1` 的 `crc32b/w/l/q` 已实现，使用 Castagnoli 反射多项式 `0x82f63b78`，支持 byte/word/dword/qword 源与 32/64 位目标；夹具覆盖 3 种源宽度。
 - **EVEX 掩码（`tests/native-x86-avx.mjs`）**：`kmovw`（VEX 0F 0x92/0x93）与 `vpaddd` 的 EVEX merge/zero 掩码已实现，k 寄存器保存在 `k[0..7]`；当前仅对 `vpaddd` 开放非零 aaa，其他带掩码的 EVEX 指令仍明确报错；夹具验证 `{k1}{z}`。
+- **EVEX 掩码扩展（`tests/native-x86-avx.mjs`）**：掩码 EVEX 已覆盖 `vpaddd/vpsubd/vpaddq/vpsubq`（0F 0xFA/FB/D4/FE）与 `vpmulld`（0F38 0x40），支持 merge/zero；夹具验证 256 位 masked `vpsubd`/`vpmulld`。
 - **AVX2 gather（`tests/native-x86-avx.mjs`）**：`vpgatherdd`（0F 38 90 W=0）已支持 VSIB 向量索引寻址：`vsib()` 单独解析 SIB.index 的向量寄存器、scale、base+disp；按 mask lane 符号位条件读取并保留未选目标 lane，完成后清零 mask 寄存器；`vpgatherdq`（W=1、0x90）、`vpgatherqq`（W=1、0x91）与 `vpgatherqd`（W=0、0x91）也已实现，AVX2 四个 gather 变体齐全，只剩 EVEX 版本未实现。夹具来自 clang `-mavx2` i386 内联汇编，覆盖部分 mask/索引 0..15/out-of-line 目标以及 64 位索引/32 位数据。
 - **基准机器的噪声口径**：本轮在 4 核容器里跑 `bench-native`，同一份代码连续两次能差 ±10%（108 vs 119ns/指令），比原开发机的 ±2% 大得多，而且绝对值慢 3~4 倍（~120ns vs ~34ns/指令）。在这种环境下 3% 的门槛无法用 3 轮判定；要么先把机器负载清干净（`uptime` 的 1 分钟负载 < 0.5、没有并行的 `capture-screenshots` / `smoke`）再跑，要么把轮数加到 ≥6 并只看中位数。
 - **覆盖率基线**：599 个类 / 14848 个方法键（`npm run docs:coverage`；新增 Preference* 等宿主类）。

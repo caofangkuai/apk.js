@@ -635,7 +635,9 @@ export class X86Cpu {
           this.rexB = (p0 & 0x20) ? 0 : 8;
           if (w) this.operandSize = 64;
           const opcode = this.fetch8();
-          if ((aaa !== 0 || z !== 0) && !(mm === 1 && opcode === 0xfe)) {
+          const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe))
+            || (mm === 2 && opcode === 0x40);
+          if ((aaa !== 0 || z !== 0) && !maskAllowed) {
             throw new Error(`暂不支持该指令的 EVEX 掩码 @0x${(this.rip - 5).toString(16)}`);
           }
           const vex = { mm, r: this.rexR, x: this.rexX, b: this.rexB, w, vvvv: vvvvLow, l: ll === 1 ? 1 : 0, pp, evex: true, aaa, z };
@@ -3546,7 +3548,7 @@ export class X86Cpu {
           const out = new Uint8Array(total);
           const o = new Int32Array(out.buffer);
           for (let i = 0; i < total / 4; i += 1) o[i] = Math.imul(a[i], b[i]);
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 4);
           return;
         }
         case 0x58: { // vpbroadcastd
