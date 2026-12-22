@@ -1927,6 +1927,30 @@ export class Arm64Cpu {
   /** 三同源：ADD/SUB/MLA/MLS/MUL/SMAX/SMIN 与对应的浮点算术。 */
   simdThreeSame(instr, ctx) {
     const { q, u, size, elemBits, lanes, rn, rd, rm, opcode } = ctx;
+    if (opcode === 0x08) {
+      // SSHL/USHL：按每个元素给出的有符号移位量左移，负数表示右移。
+      const width = BigInt(elemBits);
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const rawA = this.getSimdLane(rn, elemBits, lane);
+        const count = BigInt.asIntN(elemBits, this.getSimdLane(rm, elemBits, lane));
+        let value;
+        if (count >= width) {
+          value = 0n;
+        } else if (count >= 0n) {
+          value = rawA << count;
+        } else {
+          const shift = -count;
+          if (shift >= width) {
+            value = u === 0 && BigInt.asIntN(elemBits, rawA) < 0n ? -1n : 0n;
+          } else {
+            value = u === 0 ? BigInt.asIntN(elemBits, rawA) >> shift : rawA >> shift;
+          }
+        }
+        this.setSimdLane(rd, elemBits, lane, value);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode === 0x04) {
       // SHSUB/UHSUB：减半相减。无符号按 ISA 定义先做整数差，再算术右移并截断。
       for (let lane = 0; lane < lanes; lane += 1) {
