@@ -1536,4 +1536,23 @@ const CMPGT_BLOB = ''
   assert.deepEqual(read32(), a32.map((v, i) => v > b32[i] ? 0xffffffff : 0), 'vpcmpgtd256 结果不符');
 }
 
+
+/** AVX/SSE4.1 vinsertps（VEX 128 位）。 */
+const INSERTPS_BLOB = '8b44240c8b4c24088b542404c5f81002c4e3792141040ac5f81100c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20390000;
+  runtime.memory.writeBytes(code, hexToBytes(INSERTPS_BLOB));
+  const aAddr = 0x203a0000, bAddr = 0x203a0040, outAddr = 0x203a0080;
+  const writeU32 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 4); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setUint32(i * 4, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  writeU32(aAddr, [1, 2, 3, 4]); writeU32(bAddr, [5, 6, 7, 8]);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  assert.deepEqual(Array.from({ length: 4 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [6, 0, 3, 0], 'vinsertps 结果不符');
+}
+
 console.log('native-x86-avx: ok');

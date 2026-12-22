@@ -3024,6 +3024,21 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x21: { // vinsertps：src1 复制后插入 src2 的一个 dword，再按 imm 低位清零
+          const info = this.modrm();
+          const imm = this.fetch8();
+          if (total !== 16) throw new Error('vinsertps 仅支持 128 位');
+          const src1 = this.vecBytes(vex.vvvv, 16);
+          const src2 = info.isReg ? this.vecBytes(info.rm, 4) : this.readVecBytes(info, 4);
+          const out = new Uint8Array(16);
+          out.set(src1);
+          const dstIdx = (imm >>> 4) & 3;
+          const srcIdx = (imm >>> 6) & 3;
+          out.set(src2.subarray(srcIdx * 4, srcIdx * 4 + 4), dstIdx * 4);
+          for (let i = 0; i < 4; i += 1) if (imm & (1 << i)) out.fill(0, i * 4, i * 4 + 4);
+          this.writeVecBytes(info.reg, out, 16);
+          return;
+        }
         case 0x0f: { // vpalignr：每个 128 位通道把 src1(高)/src2(低) 拼接后按 imm8 字节右移
           const info = this.modrm();
           const imm = this.fetch8();
