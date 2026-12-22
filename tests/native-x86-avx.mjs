@@ -1572,4 +1572,35 @@ const EXTRACTPS_BLOB = '8b4424088b4c2404c5f81001c4e37917c1028908c3';
   assert.equal(runtime.memory.readU32(outAddr), 3, 'vextractps 结果不符');
 }
 
+
+/** F16C：vcvtph2ps 与 vcvtps2ph（就近取偶）。 */
+const F16C_BLOB = ''
+  + '8b4424088b4c2404c4e27d1301c5fc1100c5f877c390909090909090909090909090'
+  + '8b4424088b4c2404c5fc1001c4e37d1d0000c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x203d0000;
+  runtime.memory.writeBytes(code, hexToBytes(F16C_BLOB));
+  const inAddr = 0x203e0000, outAddr = 0x203e0040;
+  const writeU16s = (addr, vals) => {
+    const bytes = new Uint8Array(vals.length * 2); const view = new DataView(bytes.buffer);
+    vals.forEach((v, i) => view.setUint16(i * 2, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const writeF32s = (addr, vals) => {
+    const bytes = new Uint8Array(vals.length * 4); const view = new DataView(bytes.buffer);
+    vals.forEach((v, i) => view.setFloat32(i * 4, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  writeU16s(inAddr, [0x0000, 0x3c00, 0xc000, 0x7c00, 0xfc00, 0x7e00, 0x3555, 0x0001]);
+  call(0x00);
+  const gotF32 = Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4));
+  assert.deepEqual(gotF32, [0, 0x3f800000, 0xc0000000, 0x7f800000, 0xff800000, 0x7fc00000, 0x3eaaa000, 0x33800000], 'vcvtph2ps256 结果不符');
+  writeF32s(inAddr, [1, -2, 0, 65504, 65520, 1 / 16777216, 1 / 33554432, 0.333251953125]);
+  call(0x20);
+  const gotH = Array.from({ length: 8 }, (_, i) => runtime.memory.readU16(outAddr + i * 2));
+  assert.deepEqual(gotH, [0x3c00, 0xc000, 0x0000, 0x7bff, 0x7c00, 0x0001, 0x0000, 0x3555], 'vcvtps2ph256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

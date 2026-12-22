@@ -44,6 +44,67 @@ function roundNearestEven(value) {
   return floor % 2 === 0 ? floor : floor + 1;
 }
 
+/** IEEE754 half（16 位）位模式转 float32 位模式。 */
+function halfToFloatBits(h) {
+  const sign = (h & 0x8000) << 16;
+  const exp = (h >>> 10) & 0x1f;
+  const frac = h & 0x3ff;
+  if (exp === 0) {
+    if (frac === 0) return sign >>> 0;
+    let m = frac;
+    let e = -14;
+    while ((m & 0x400) === 0) { m <<= 1; e -= 1; }
+    m &= 0x3ff;
+    return (sign | ((e + 127) << 23) | (m << 13)) >>> 0;
+  }
+  if (exp === 31) return (sign | 0x7f800000 | (frac << 13)) >>> 0;
+  return (sign | ((exp - 15 + 127) << 23) | (frac << 13)) >>> 0;
+}
+
+/** 按指定舍入模式右移并舍入（0=就近取偶，1=floor，2=ceil，3=截断）。 */
+function roundShiftMode(v, shift, mode, negative) {
+  if (shift <= 0) return (v << -shift) >>> 0;
+  const q = v >>> shift;
+  const mask = (1 << shift) - 1;
+  const rem = v & mask;
+  if (rem === 0 || mode === 3) return q;
+  if (mode === 0) {
+    const half = 1 << (shift - 1);
+    if (rem > half || (rem === half && (q & 1))) return q + 1;
+    return q;
+  }
+  const away = mode === 1 ? negative : !negative;
+  return away ? q + 1 : q;
+}
+
+/** float32 位模式转 IEEE754 half 位模式（含 NaN/Inf/次正规数）。 */
+function floatToHalfBits(bits, mode = 0) {
+  bits >>>= 0;
+  const sign = (bits >>> 16) & 0x8000;
+  const exp = (bits >>> 23) & 0xff;
+  const frac = bits & 0x7fffff;
+  if (exp === 0xff) return (sign | (frac ? 0x7e00 : 0x7c00)) >>> 0;
+  if (exp === 0) return sign >>> 0;
+  const e = exp - 127;
+  if (e > 15) return (sign | 0x7c00) >>> 0;
+  if (e < -24) return sign >>> 0;
+  const mant = frac | 0x800000;
+  const negative = (sign & 0x8000) !== 0;
+  if (e < -14) {
+    const q = roundShiftMode(mant, -(e + 1), mode, negative);
+    if (q >= 0x400) return (sign | 0x0400) >>> 0;
+    return (sign | q) >>> 0;
+  }
+  let q = roundShiftMode(mant, 13, mode, negative);
+  let hexp = e + 15;
+  if (q >= 0x800) {
+    hexp += 1;
+    q >>>= 1;
+    if (hexp >= 31) return (sign | 0x7c00) >>> 0;
+  }
+  return (sign | (hexp << 10) | (q & 0x3ff)) >>> 0;
+}
+
 /**
  * x86 的条件码（Jcc / SETcc / CMOVcc 共用）。
  *
@@ -2565,6 +2626,19 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x13: { // vcvtph2ps：每 16 位 half 转 float32
+          const info = this.modrm();
+          const halfBytes = total / 2;
+          const src = this.readVecBytes(info, halfBytes);
+          const sdv = new DataView(src.buffer);
+          const out = new Uint8Array(total);
+          const odv = new DataView(out.buffer);
+          for (let i = 0; i < halfBytes / 2; i += 1) {
+            odv.setUint32(i * 4, halfToFloatBits(sdv.getUint16(i * 2, true)), true);
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x0c: case 0x0d: { // vpermilps / vpermilpd（变量控制）
           const info = this.modrm();
           const data = this.vecBytes(vex.vvvv, total);
@@ -3087,6 +3161,28 @@ export class X86Cpu {
             }
           }
           this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x1d: { // vcvtps2ph：float32 转 half，imm[1:0] 选舍入模式
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src = this.vecBytes(info.reg, total);
+          const sview = new DataView(src.buffer);
+          const out = new Uint8Array(16);
+          const mode = imm & 3;
+          for (let i = 0; i < total / 4; i += 1) {
+            const h = floatToHalfBits(sview.getUint32(i * 4, true), mode);
+            out[i * 2] = h & 0xff;
+            out[i * 2 + 1] = (h >>> 8) & 0xff;
+          }
+          const halfBytes = total / 2;
+          if (info.isReg) {
+            const padded = new Uint8Array(16);
+            padded.set(out.subarray(0, halfBytes));
+            this.writeVecBytes(info.rm, padded, 16);
+          } else {
+            for (let i = 0; i < halfBytes; i += 1) this.writeU8(info.addr + i, out[i]);
+          }
           return;
         }
         case 0x17: { // vextractps：从 xmm 取一个 dword 写入 GPR 或内存
