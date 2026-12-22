@@ -2561,6 +2561,20 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x17: { // vptest：设置 ZF（AND 全零）与 CF（src1 & ~src2 全零）
+          const info = this.modrm();
+          const src1 = this.vecBytes(info.reg, total);
+          const src2 = this.readVecBytes(info, total);
+          let andAll = 0;
+          let andnAll = 0;
+          for (let i = 0; i < total; i += 1) {
+            andAll |= src1[i] & src2[i];
+            andnAll |= (~src1[i] & 0xff) & src2[i];
+          }
+          this.zf = andAll === 0 ? 1 : 0;
+          this.cf = andnAll === 0 ? 1 : 0;
+          return;
+        }
         case 0x16: case 0x36: { // vpermps / vpermd：dst[i] = rm[ src1[i] & (lanes-1) ]
           const info = this.modrm();
           const index = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);

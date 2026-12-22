@@ -1340,4 +1340,33 @@ const SRAVQ_BLOB = '8b44240c8b4c24088b542404c5fe6f0262f2fd284601c5fe7f00c5f877c3
   assert.deepEqual(readQ(4), expected, 'vpsravq256 结果不符');
 }
 
+
+/** AVX2 vptest：ZF 与 CF 掩码测试。 */
+const PTEST_BLOB = ''
+  + '8b4424048b4c2408c5fe6f0131c9c4e27d17008b44240c0f94c18908c5f877c3'
+  + '8b4424088b4c2404c5fe6f0131c9c4e27d17008b44240c0f92c18908c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x202d0000;
+  runtime.memory.writeBytes(code, hexToBytes(PTEST_BLOB));
+  const aAddr = 0x202e0000, bAddr = 0x202e0040, outAddr = 0x202e0080;
+  const writeQ = (addr, values) => {
+    const bytes = new Uint8Array(32); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setBigInt64(i * 8, BigInt(v), true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  writeQ(aAddr, [1n, 0n, 0n, 0n]); writeQ(bAddr, [1n, 2n, 0n, 0n]);
+  call(0x00);
+  assert.equal(runtime.memory.readU32(outAddr), 0, 'vptest ZF 结果不符');
+  call(0x20);
+  assert.equal(runtime.memory.readU32(outAddr), 0, 'vptest CF 结果不符');
+  writeQ(aAddr, [0n, 0n, 0n, 0n]); writeQ(bAddr, [1n, 2n, 0n, 0n]);
+  call(0x00);
+  assert.equal(runtime.memory.readU32(outAddr), 1, 'vptest 全零 ZF 结果不符');
+  call(0x20);
+  assert.equal(runtime.memory.readU32(outAddr), 0, 'vptest 全零 CF 结果不符');
+}
+
 console.log('native-x86-avx: ok');
