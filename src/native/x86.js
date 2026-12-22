@@ -2828,7 +2828,7 @@ export class X86Cpu {
             if (sub === 7) out.set(src.subarray(base, base + 16 - shift), base + shift);
             else out.set(src.subarray(base + shift, base + 16), base);
           }
-          this.writeVecBytes(info.rm, out, total);
+          this.writeVecBytes(vex.vvvv, out, total);
           return;
         }
         const elemBytes = opcode === 0x71 ? 2 : opcode === 0x72 ? 4 : 8;
@@ -2861,7 +2861,7 @@ export class X86Cpu {
         }
         // DataView 写入的是 src 的副本（view 绑定 src.buffer），结果已在 out 中同步。
         out.set(src);
-        this.writeVecBytes(info.rm, out, total);
+        this.writeVecBytes(vex.vvvv, out, total);
         return;
       }
       case 0xe4: case 0xe5: case 0xf4: { // vpmulhuw / vpmulhw / vpmuludq

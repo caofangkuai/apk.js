@@ -2134,4 +2134,19 @@ const EVEXMASK9_BLOB = '8b4424108b4c24088b542404c5fe6f02c4e1f9904c240c62f37da90f
   assert.equal(got[1], 0, 'EVEX 掩码 vpalignr 未选 byte 未清零');
 }
 
+
+/** VEX 立即数移位的目标寄存器来自 vvvv（与源 rm 不同时应写 vvvv）。 */
+const SHIFTIMM_DISTINCT_BLOB = '8b4424088b4c2404c5fc1001c5f572f001c5fc1108c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20730000;
+  runtime.memory.writeBytes(code, hexToBytes(SHIFTIMM_DISTINCT_BLOB));
+  const inAddr = 0x20740000, outAddr = 0x20740040;
+  const b = new Uint8Array(32); const v = new DataView(b.buffer);
+  [1,2,3,4,5,6,7,8].forEach((x, i) => v.setUint32(i * 4, x, true));
+  runtime.memory.writeBytes(inAddr, b);
+  runtime.callNative(MACHINE.I386, code, [{ size: 1, value: inAddr }, { size: 1, value: outAddr }], 'V');
+  assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [2,4,6,8,10,12,14,16], 'vpslld 不同源/目标寄存器结果不符');
+}
+
 console.log('native-x86-avx: ok');
