@@ -1870,4 +1870,25 @@ const VMOVD_BLOB = '8b4424048b4c2408c5f96ec0c5f81101c3';
   assert.deepEqual(Array.from({ length: 4 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [99, 0, 0, 0], 'vmovd 结果不符');
 }
 
+
+/** AVX 非临时/非对齐搬运：vlddqu、vmovntdqa、vmovntps。 */
+const NT_BLOB = '8b4424088b4c2404c5fff001c5fd1100c5f877c39090909090909090909090908b4424088b4c2404c4e27d2a01c5fe7f00c5f877c390909090909090909090908b4424048b4c2408c5fc1001c5fc2b00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20570000;
+  runtime.memory.writeBytes(code, hexToBytes(NT_BLOB));
+  const aAddr = 0x20580000, outAddr = 0x20580040;
+  const writeU32 = (addr, vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setUint32(i * 4, x, true)); runtime.memory.writeBytes(addr, b); };
+  const readU32 = (addr) => Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(addr + i * 4));
+  const vals = [1,2,3,4,5,6,7,8];
+  writeU32(aAddr, vals);
+  runtime.callNative(MACHINE.I386, code, [{ size: 1, value: aAddr }, { size: 1, value: outAddr }], 'V');
+  assert.deepEqual(readU32(outAddr), vals, 'vlddqu 结果不符');
+  runtime.callNative(MACHINE.I386, code + 0x20, [{ size: 1, value: aAddr }, { size: 1, value: outAddr }], 'V');
+  assert.deepEqual(readU32(outAddr), vals, 'vmovntdqa 结果不符');
+  writeU32(aAddr, [0,0,0,0,0,0,0,0]); writeU32(outAddr, vals);
+  runtime.callNative(MACHINE.I386, code + 0x40, [{ size: 1, value: aAddr }, { size: 1, value: outAddr }], 'V');
+  assert.deepEqual(readU32(aAddr), vals, 'vmovntps 结果不符');
+}
+
 console.log('native-x86-avx: ok');

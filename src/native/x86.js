@@ -2180,6 +2180,21 @@ export class X86Cpu {
         this.writeReg(info.reg, 32, BigInt(mask));
         return;
       }
+      case 0xf0: { // vlddqu：非对齐加载（与 vmovdqu 结果一致）
+        const info = this.modrm();
+        this.writeVecBytes(info.reg, this.readVecBytes(info, total), total);
+        return;
+      }
+      case 0x2b: { // vmovntps / vmovntpd：非临时存储
+        const info = this.modrm();
+        this.storeVecBytes(info.reg, info, total);
+        return;
+      }
+      case 0xe7: { // vmovntdq：非临时整数存储
+        const info = this.modrm();
+        this.storeVecBytes(info.reg, info, total);
+        return;
+      }
       case 0x6e: { // vmovd / vmovq xmm, r/m32/64
         const info = this.modrm();
         const bits = vex.w ? 64 : 32;
@@ -3144,6 +3159,11 @@ export class X86Cpu {
           } else {
             this.writeVecBytes(info.reg, out, outTotal);
           }
+          return;
+        }
+        case 0x2a: { // vmovntdqa：非临时对齐加载
+          const info = this.modrm();
+          this.writeVecBytes(info.reg, this.readVecBytes(info, total), total);
           return;
         }
         case 0x2c: case 0x2d: { // vmaskmovps/pd 加载：按 mask lane 符号位读取，否则清零
