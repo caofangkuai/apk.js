@@ -200,4 +200,38 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // SSHLL/USHLL（向量长位移）：源 16 位选择低/高 64 位，扩展到 32 位。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20030000;
+  const inAddr = 0x20030200;
+  const outAddr = 0x20030080;
+  const blob = '2000c03d00a4120f0000803dc0035fd62000c03d00a4124f0000803dc0035fd62000c03d00a4122f0000803dc0035fd62000c03d00a4126f0000803dc0035fd6';
+  runtime.memory.writeBytes(codeAddr, hexToBytes(blob));
+  const src = new Uint8Array(16); const sv = new DataView(src.buffer);
+  [-2, 3, -4, 5, 6, -7, 8, 9].forEach((v, i) => sv.setInt16(i * 2, v, true));
+  runtime.memory.writeBytes(inAddr, src);
+  const expectBytes = (values, unsigned = false) => {
+    const b = new Uint8Array(16); const dv = new DataView(b.buffer);
+    values.forEach((v, i) => unsigned ? dv.setUint32(i * 4, v >>> 0, true) : dv.setInt32(i * 4, v, true));
+    return bytesToHex(b);
+  };
+  const cases = [
+    [0x00, expectBytes([-8, 12, -16, 20])],
+    [0x10, expectBytes([24, -28, 32, 36])],
+    [0x20, expectBytes([262136, 12, 262128, 20], true)],
+    [0x30, expectBytes([24, 262116, 32, 36], true)],
+  ];
+  for (const [offset, expected] of cases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    const actual = new Uint8Array(16);
+    for (let i = 0; i < 16; i += 1) actual[i] = runtime.memory.readU8(outAddr + i);
+    assert.equal(bytesToHex(actual), expected, `aarch64 长位移 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

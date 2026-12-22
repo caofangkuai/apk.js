@@ -1557,6 +1557,11 @@ export class Arm64Cpu {
         return;
       }
     }
+    // 长位移 SSHLL/USHLL：bits15..10 = 101001，Q 选择低/高 64 位源半。
+    if (immediateForm && ((instr >>> 10) & 0x3f) === 0x29) {
+      this.simdShiftLong(instr);
+      return;
+    }
     if (immediateForm) {
       this.simdImmediate(instr, pc);
       return;
@@ -1586,6 +1591,37 @@ export class Arm64Cpu {
       return;
     }
     this.simdThreeDifferent(instr, { q, u, size, elemBits, lanes, rn, rd, rm, opcode });
+  }
+
+  /**
+   * 高级 SIMD 长位移（SSHLL/USHLL，向量形式）。
+   *
+   * 编码：0 Q U 0 11110 immh immb 101001 Rn Rd；immh:immb（bits22..16）的
+   * 最高位决定源元素宽度（8/16/32），低 3 位给出左移量（imm - 源元素位数）。
+   * Q=0 取源向量低 64 位，Q=1 取高 64 位；U 选择无符号/有符号扩展。
+   */
+  simdShiftLong(instr) {
+    const q = (instr >>> 30) & 1;
+    const u = (instr >>> 29) & 1;
+    const imm = (instr >>> 16) & 0x7f;
+    const srcBits = 1 << (31 - Math.clz32(imm));
+    if (srcBits < 8 || srcBits > 32) throw new Error(`未实现的 A64 长位移 ${srcBits} 位`);
+    const shift = imm - srcBits;
+    const srcLanes = 64 / srcBits;
+    const targetBits = srcBits * 2;
+    const rn = (instr >>> 5) & 0x1f;
+    const rd = instr & 0x1f;
+    const laneBase = q ? srcLanes : 0;
+    // 先读完源 lane 再写目标：SSHLL 允许 Rd == Rn，边读边写会覆盖后续源数据。
+    const outputs = [];
+    for (let i = 0; i < srcLanes; i += 1) {
+      let value = this.getSimdLane(rn, srcBits, laneBase + i);
+      value = u ? BigInt.asUintN(srcBits, value) : BigInt.asIntN(srcBits, value);
+      outputs.push(value << BigInt(shift));
+    }
+    for (let i = 0; i < srcLanes; i += 1) {
+      this.setSimdLane(rd, targetBits, i, outputs[i]);
+    }
   }
 
   /**
