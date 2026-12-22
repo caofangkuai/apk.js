@@ -2168,6 +2168,55 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0x71: case 0x72: case 0x73: { // vpsrl/vpsra/vpsll 立即数（以及 vpsrldq/vpslldq）
+        const info = this.modrm();
+        const count = this.fetch8();
+        const sub = info.reg & 7;
+        if (opcode === 0x73 && (sub === 3 || sub === 7)) { // vpsrldq / vpslldq：每个 128 位通道按字节移位
+          const src = info.isReg ? this.vecBytes(info.rm, total) : this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          const shift = Math.min(count, 16);
+          for (let half = 0; half < total / 16; half += 1) {
+            const base = half * 16;
+            if (sub === 7) out.set(src.subarray(base, base + 16 - shift), base + shift);
+            else out.set(src.subarray(base + shift, base + 16), base);
+          }
+          this.writeVecBytes(info.rm, out, total);
+          return;
+        }
+        const elemBytes = opcode === 0x71 ? 2 : opcode === 0x72 ? 4 : 8;
+        const kind = sub === 2 ? 'r' : sub === 4 ? 'a' : sub === 6 ? 'l' : null;
+        if (!kind) throw new Error(`未实现的 AVX 打包移位 0F ${opcode.toString(16)} /${sub} @0x${(this.rip - 2).toString(16)}`);
+        const src = info.isReg ? this.vecBytes(info.rm, total) : this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        const view = new DataView(src.buffer);
+        const bits = BigInt(elemBytes * 8);
+        const mask = (1n << bits) - 1n;
+        const sign = 1n << (bits - 1n);
+        for (let i = 0; i < total / elemBytes; i += 1) {
+          const off = i * elemBytes;
+          let value;
+          if (elemBytes === 2) value = BigInt(view.getUint16(off, true));
+          else if (elemBytes === 4) value = BigInt(view.getUint32(off, true));
+          else value = view.getBigUint64(off, true);
+          let result;
+          if (kind === 'a') {
+            const signed = (value & sign) ? value - (1n << bits) : value;
+            result = count >= Number(bits) ? (signed < 0n ? mask : 0n) : (signed >> BigInt(count)) & mask;
+          } else if (kind === 'r') {
+            result = count >= Number(bits) ? 0n : value >> BigInt(count);
+          } else {
+            result = count >= Number(bits) ? 0n : (value << BigInt(count)) & mask;
+          }
+          if (elemBytes === 2) view.setUint16(off, Number(result), true);
+          else if (elemBytes === 4) view.setUint32(off, Number(result), true);
+          else view.setBigUint64(off, result, true);
+        }
+        // DataView 写入的是 src 的副本（view 绑定 src.buffer），结果已在 out 中同步。
+        out.set(src);
+        this.writeVecBytes(info.rm, out, total);
+        return;
+      }
       case 0x70: { // vpshufd（pp=1）；vpshufhw/vpshuflw 不走这条
         const info = this.modrm();
         const imm = this.fetch8();

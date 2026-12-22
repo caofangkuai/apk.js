@@ -589,4 +589,58 @@ const INT_BLOB = ''
   assert.deepEqual(read32(outAddr, 8), [6, -9, 12, -15, 18, -21, 24, -27], 'vpmulld256 结果不符');
 }
 
+
+/** AVX2 立即数打包移位：vpslld/vpsrlw/vpsrad 与 vpslldq/vpsrldq。 */
+const SHIFT_BLOB = ''
+  + '8b4424088b4c2404c5fe6f01c5fd72f003c5fe7f00c5f877c390909090909090'
+  + '8b4424088b4c2404c5fe6f01c5fd71d003c5fe7f00c5f877c390909090909090'
+  + '8b4424088b4c2404c5fe6f01c5fd72e003c5fe7f00c5f877c390909090909090'
+  + '8b4424088b4c2404c5fe6f01c5fd73f803c5fe7f00c5f877c390909090909090'
+  + '8b4424088b4c2404c5fe6f01c5fd73d803c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20130000;
+  runtime.memory.writeBytes(code, hexToBytes(SHIFT_BLOB));
+  const inAddr = 0x20140000;
+  const outAddr = 0x20140040;
+  const writeBytes = (addr, bytes) => runtime.memory.writeBytes(addr, bytes);
+  const readBytes = (addr, count) => Array.from({ length: count }, (_, i) => runtime.memory.readU8(addr + i));
+  const writeU32 = (values) => {
+    const bytes = new Uint8Array(32);
+    const view = new Uint32Array(bytes.buffer);
+    values.forEach((v, i) => { view[i] = v >>> 0; });
+    writeBytes(inAddr, bytes);
+  };
+  const readU32 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4));
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const src32 = [1, 0xffffffff, 3, 0xfffffffc, 0x12345678, 7, 8, 9];
+  writeU32(src32);
+  call(0x00);
+  assert.deepEqual(readU32(), [8, 0xfffffff8, 24, 0xffffffe0, 0x91a2b3c0, 56, 64, 72], 'vpslld256 结果不符');
+  const src16 = [1, 2, 3, 4, 5, 6, 7, 8, -1, -2, -3, -4, 100, 200, -100, -200];
+  const bytes16 = new Uint8Array(32);
+  const view16 = new DataView(bytes16.buffer);
+  src16.forEach((v, i) => view16.setInt16(i * 2, v, true));
+  writeBytes(inAddr, bytes16);
+  call(0x20);
+  const got16 = Array.from({ length: 16 }, (_, i) => runtime.memory.readU16(outAddr + i * 2));
+  assert.deepEqual(got16, src16.map((v) => (v & 0xffff) >>> 3), 'vpsrlw256 结果不符');
+  writeU32([8, 0xfffffff8, 24, 0xffffffe0, 100, 0xffffff9c, 0x7fffffff, 0x80000000]);
+  call(0x40);
+  const expectedSra = [8, 0xfffffff8, 24, 0xffffffe0, 100, 0xffffff9c, 0x7fffffff, 0x80000000].map((v) => (v | 0) >> 3 >>> 0);
+  assert.deepEqual(readU32(), expectedSra, 'vpsrad256 结果不符');
+  const bytes = new Uint8Array(Array.from({ length: 32 }, (_, i) => i));
+  writeBytes(inAddr, bytes);
+  call(0x60);
+  const expectL = new Uint8Array(32);
+  for (let h = 0; h < 2; h += 1) for (let i = 0; i < 16; i += 1) if (i >= 3) expectL[h * 16 + i] = bytes[h * 16 + i - 3];
+  assert.deepEqual(readBytes(outAddr, 32), Array.from(expectL), 'vpslldq256 结果不符');
+  call(0x80);
+  const expectR = new Uint8Array(32);
+  for (let h = 0; h < 2; h += 1) for (let i = 0; i < 16; i += 1) if (i + 3 < 16) expectR[h * 16 + i] = bytes[h * 16 + i + 3];
+  assert.deepEqual(readBytes(outAddr, 32), Array.from(expectR), 'vpsrldq256 结果不符');
+}
+
 console.log('native-x86-avx: ok');
