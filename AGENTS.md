@@ -185,6 +185,7 @@ node tools/bench-native.mjs                   # 原生解释器吞吐（3D 页�
 - **AVX2 最小值/最大值（`tests/native-x86-avx.mjs`）**：`vpminub/vpmaxub`（0xDA/0xDE）、`vpminsw/vpmaxsw`（0xEA/0xEE）、`vpminsd/vpmaxsd`（0F38 0x39/0x3D）、`vpminuw/vpmaxuw`（0x3A/0x3E）、`vpminud/vpmaxud`（0x3B/0x3F）已实现；夹具覆盖有/无符号 byte/word/dword 比较。
 - **AVX2 qword 重排与 64 位比较（`tests/native-x86-avx.mjs`）**：`vpermq`/`vpermpd`（0F3A 0x00/0x01，按 imm 每 2 位选 64 位 lane）、`vpcmpeqq`（0F38 0x29）、`vpcmpgtq`（0x37，有符号比较）已实现；夹具覆盖反转置换与相等/大于掩码。
 - **AVX2 字节掩码提取（`tests/native-x86-avx.mjs`）**：`vpmovmskb`（0xD7）已实现，收集 32 个字节最高位写入 GPR；夹具取每字节高位并对比期望掩码。
+- **AVX2 扩展搬运（`tests/native-x86-avx.mjs`）**：`vpmovzxbw/bd/bq`、`vpmovzxwd/wq/dq`（0x30~0x35）与 `vpmovsxbw/bd/bq`、`vpmovsxwd/wq/dq`（0x20~0x25）已实现；按 128 位/256 位目标从内存或 xmm 低半读取源元素并零扩展/符号扩展，夹具覆盖全部 12 种。
 - **AVX2 gather（`tests/native-x86-avx.mjs`）**：`vpgatherdd`（0F 38 90 W=0）已支持 VSIB 向量索引寻址：`vsib()` 单独解析 SIB.index 的向量寄存器、scale、base+disp；按 mask lane 符号位条件读取并保留未选目标 lane，完成后清零 mask 寄存器；`vpgatherdq`（W=1、0x90）、`vpgatherqq`（W=1、0x91）与 `vpgatherqd`（W=0、0x91）也已实现，AVX2 四个 gather 变体齐全，只剩 EVEX 版本未实现。夹具来自 clang `-mavx2` i386 内联汇编，覆盖部分 mask/索引 0..15/out-of-line 目标以及 64 位索引/32 位数据。
 - **基准机器的噪声口径**：本轮在 4 核容器里跑 `bench-native`，同一份代码连续两次能差 ±10%（108 vs 119ns/指令），比原开发机的 ±2% 大得多，而且绝对值慢 3~4 倍（~120ns vs ~34ns/指令）。在这种环境下 3% 的门槛无法用 3 轮判定；要么先把机器负载清干净（`uptime` 的 1 分钟负载 < 0.5、没有并行的 `capture-screenshots` / `smoke`）再跑，要么把轮数加到 ≥6 并只看中位数。
 - **覆盖率基线**：599 个类 / 14848 个方法键（`npm run docs:coverage`；新增 Preference* 等宿主类）。

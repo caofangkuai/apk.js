@@ -2481,6 +2481,32 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:
+        case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: { // vpmovsx*/vpmovzx* 扩展搬运
+          const info = this.modrm();
+          const variant = opcode & 0x0f;
+          const signed = opcode < 0x30;
+          const srcElem = variant <= 2 ? 1 : variant <= 4 ? 2 : 4;
+          const dstElem = variant === 0 ? 2 : variant === 1 || variant === 3 ? 4 : 8;
+          const count = total / dstElem;
+          const srcBytes = count * srcElem;
+          const src = info.isReg ? this.vecBytes(info.rm, srcBytes) : this.readVecBytes(info, srcBytes);
+          const out = new Uint8Array(total);
+          const S8 = signed ? Int8Array : Uint8Array, S16 = signed ? Int16Array : Uint16Array, S32 = signed ? Int32Array : Uint32Array;
+          const sv = srcElem === 1 ? new S8(src.buffer) : srcElem === 2 ? new S16(src.buffer) : new S32(src.buffer);
+          if (dstElem === 2) {
+            const ov = signed ? new Int16Array(out.buffer) : new Uint16Array(out.buffer);
+            for (let i = 0; i < count; i += 1) ov[i] = sv[i];
+          } else if (dstElem === 4) {
+            const ov = signed ? new Int32Array(out.buffer) : new Uint32Array(out.buffer);
+            for (let i = 0; i < count; i += 1) ov[i] = sv[i];
+          } else {
+            const ov = signed ? new BigInt64Array(out.buffer) : new BigUint64Array(out.buffer);
+            for (let i = 0; i < count; i += 1) ov[i] = BigInt(sv[i]);
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x16: case 0x36: { // vpermps / vpermd：dst[i] = rm[ src1[i] & (lanes-1) ]
           const info = this.modrm();
           const index = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);

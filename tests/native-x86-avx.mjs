@@ -1205,4 +1205,71 @@ const MOVEMASK_BLOB = '8b4424088b4c2404c5fe6f01c5fdd7c88908c5f877c3';
   assert.equal(runtime.memory.readU32(outAddr), expected >>> 0, 'vpmovmskb256 结果不符');
 }
 
+
+/** AVX2 扩展搬运：vpmovsx 与 vpmovzx 的 byte/word/dword 加宽。 */
+const WIDEN_BLOB = ''
+  + '8b4424088b4c2404c4e27d3001c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d3101c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d3201c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d3301c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d3401c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d3501c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d2001c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d2101c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d2201c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d2301c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d2401c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d2501c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20270000;
+  runtime.memory.writeBytes(code, hexToBytes(WIDEN_BLOB));
+  const inAddr = 0x20280000, outAddr = 0x20280040;
+  const writeBytes = (values) => runtime.memory.writeBytes(inAddr, new Uint8Array(values));
+  const write16 = (values) => {
+    const bytes = new Uint8Array(values.length * 2); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt16(i * 2, v, true)); runtime.memory.writeBytes(inAddr, bytes);
+  };
+  const write32 = (values) => {
+    const bytes = new Uint8Array(values.length * 4); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt32(i * 4, v, true)); runtime.memory.writeBytes(inAddr, bytes);
+  };
+  const readU16 = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU16(outAddr + i * 2));
+  const readU32 = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU32(outAddr + i * 4));
+  const readU64 = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU64(outAddr + i * 8));
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const src8 = [0, 1, 127, 128, 255, 0x80, 0x7f, 42, 250, 10, 20, 30, 40, 50, 60, 70];
+  writeBytes(src8);
+  call(0x00);
+  assert.deepEqual(readU16(16), src8.map((v) => v & 0xff), 'vpmovzxbw256 结果不符');
+  call(0x20);
+  assert.deepEqual(readU32(8), src8.slice(0, 8), 'vpmovzxbd256 结果不符');
+  call(0x40);
+  assert.deepEqual(readU64(4), src8.slice(0, 4).map((v) => BigInt(v)), 'vpmovzxbq256 结果不符');
+  const src8signed16 = src8.map((v) => (v & 0x80) ? v - 256 : v);
+  const src8signed = src8signed16.slice(0, 8);
+  const src16 = [0, 1, 0x7fff, 0x8000, 0xffff, 0x1234, 0xfffe, 0x7ffe, 0, 1, 2, 3, 4, 5, 6, 7];
+  write16(src16);
+  call(0x60);
+  assert.deepEqual(readU32(8), src16.slice(0, 8), 'vpmovzxwd256 结果不符');
+  call(0x80);
+  assert.deepEqual(readU64(4), [src16[0], src16[1], src16[2], src16[3]].map((v) => BigInt(v)), 'vpmovzxwq256 结果不符');
+  const src32 = [0, 1, 0x7fffffff, 0x80000000];
+  write32(src32);
+  call(0xa0);
+  assert.deepEqual(readU64(4), src32.map((v) => BigInt(v)), 'vpmovzxdq256 结果不符');
+  // signed variants
+  writeBytes(src8.map((v) => v & 0xff));
+  call(0xc0);
+  assert.deepEqual(readU16(16).map((v) => (v & 0x8000 ? v - 0x10000 : v)), src8signed16, 'vpmovsxbw256 结果不符');
+  writeBytes(src8.slice(0, 8).map((v) => v & 0xff));
+  call(0xe0);
+  assert.deepEqual(readU32(8).map((v) => v | 0), src8signed, 'vpmovsxbd256 结果不符');
+  writeBytes(src8.slice(0, 4).map((v) => v & 0xff));
+  call(0x100);
+  assert.deepEqual(readU64(4).map((v) => BigInt.asIntN(64, v)), src8.slice(0, 4).map((v) => BigInt((v & 0x80) ? v - 256 : v)), 'vpmovsxbq256 结果不符');
+}
+
 console.log('native-x86-avx: ok');
