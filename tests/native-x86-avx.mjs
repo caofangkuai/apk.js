@@ -431,4 +431,37 @@ const GATHERQD_BLOB = '57568b4424108b4c24148b54240c8b7424188b7c241cc5fe6f00c5fa6
   assert.deepEqual(readInts(moutAddr), [0, 0, 0, 0], 'vpgatherqd 完成后 mask 应清零');
 }
 
+
+/** AVX2 整数 128 位跨 lane：vperm2i128 / vinserti128 / vextracti128 的硬编码 opcode 回归。 */
+const LANE_BLOB = ''
+  + '8b4424088b4c24048b54240cc5fc1001c4e37d460021c5fc1102c5f877c390908b4424088b4c24048b54240cc5fc1001c4e3'
+  + '7d380001c5fc1102c5f877c390908b4424048b4c2408c5fc1000c4e37d390101c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x200b0000;
+  runtime.memory.writeBytes(code, hexToBytes(LANE_BLOB));
+  const aAddr = 0x200c0000;
+  const bAddr = 0x200c0040;
+  const outAddr = 0x200c0080;
+  const writeLongs = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 8);
+    const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setBigInt64(i * 8, BigInt(v), true));
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const readLongs = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU64(outAddr + i * 8));
+  writeLongs(aAddr, [1n, 2n, 3n, 4n]);
+  writeLongs(bAddr, [5n, 6n, 7n, 8n]);
+  runtime.memory.writeBytes(outAddr, new Uint8Array(32));
+  const call = (offset, args, count) => {
+    runtime.callNative(MACHINE.I386, code + offset, args.map((v) => ({ size: 1, value: v })), 'V');
+    return readLongs(count);
+  };
+  assert.deepEqual(call(0x00, [aAddr, bAddr, outAddr], 4), [3n, 4n, 5n, 6n], 'vperm2i128 imm=0x21 结果不符');
+  runtime.memory.writeBytes(outAddr, new Uint8Array(32));
+  assert.deepEqual(call(0x20, [aAddr, bAddr, outAddr], 4), [1n, 2n, 5n, 6n], 'vinserti128 高半插入结果不符');
+  runtime.memory.writeBytes(outAddr, new Uint8Array(32));
+  assert.deepEqual(call(0x40, [aAddr, outAddr], 2), [3n, 4n], 'vextracti128 高半提取结果不符');
+}
+
 console.log('native-x86-avx: ok');

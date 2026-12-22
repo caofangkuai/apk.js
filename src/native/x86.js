@@ -2349,7 +2349,7 @@ export class X86Cpu {
     }
     if (vex.mm === 3) {
       switch (opcode) {
-        case 0x06: { // vperm2f128：imm 低 4 位选低半、高 4 位选高半，bit3/bit7 表示置零
+        case 0x06: case 0x46: { // vperm2f128 / vperm2i128：imm 低 4 位选低半、高 4 位选高半，bit3/bit7 表示置零
           const info = this.modrm();
           const imm = this.fetch8();
           const src1 = this.vecBytes(vex.vvvv, 32);
@@ -2405,7 +2405,7 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
-        case 0x18: { // vinsertf128：把 128 位插入 dst 的某一半
+        case 0x18: case 0x38: { // vinsertf128 / vinserti128：把 128 位插入 dst 的某一半
           const info = this.modrm();
           const imm = this.fetch8();
           const src1 = this.vecBytes(vex.vvvv, total);
@@ -2416,7 +2416,7 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
-        case 0x19: { // vextractf128：把某一半存到 r/m128
+        case 0x19: case 0x39: { // vextractf128 / vextracti128：把某一半存到 r/m128
           const info = this.modrm();
           const imm = this.fetch8();
           const src = this.vecBytes(vex.vvvv, total);
