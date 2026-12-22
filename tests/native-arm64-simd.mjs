@@ -443,4 +443,35 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // BSL / BIT / BIF（按位选择/插入）。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20038000;
+  const aAddr = 0x20038200;
+  const bAddr = 0x20038220;
+  const outAddr = 0x20038080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('410840ad2000c03d201c626e0000803dc0035fd6410840ad2000c03d201ca26e0000803dc0035fd6410840ad2000c03d201ce26e0000803dc0035fd6'));
+  const a = Uint8Array.from([0x0f, 0xf0, 0xaa, 0x55, 0x33, 0xcc, 0x00, 0xff, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0]);
+  const x = Uint8Array.from({ length: 16 }, (_, i) => (i * 37 + 5) & 0xff);
+  const y = Uint8Array.from({ length: 16 }, (_, i) => (i * 19 + 0x80) & 0xff);
+  runtime.memory.writeBytes(aAddr, a);
+  const b = new Uint8Array(32); b.set(x, 0); b.set(y, 16);
+  runtime.memory.writeBytes(bAddr, b);
+  const expected = [
+    Uint8Array.from(a, (v, i) => ((v & x[i]) | (~v & y[i])) & 0xff),
+    Uint8Array.from(a, (v, i) => ((v & ~x[i]) | (y[i] & x[i])) & 0xff),
+    Uint8Array.from(a, (v, i) => ((v & x[i]) | (y[i] & ~x[i])) & 0xff),
+  ];
+  [0x00, 0x14, 0x28].forEach((offset, index) => {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+    ], 'V');
+    const actual = new Uint8Array(16);
+    for (let i = 0; i < 16; i += 1) actual[i] = runtime.memory.readU8(outAddr + i);
+    assert.equal(bytesToHex(actual), bytesToHex(expected[index]), `aarch64 BSL/BIT/BIF 0x${offset.toString(16)} 结果不符`);
+  });
+}
+
 console.log('native-arm64-simd: ok');
