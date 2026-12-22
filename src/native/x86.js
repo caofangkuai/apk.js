@@ -637,6 +637,7 @@ export class X86Cpu {
           const opcode = this.fetch8();
           const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
             || opcode === 0x70 || opcode === 0x71 || opcode === 0x72 || opcode === 0x73 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef
+            || opcode === 0x63 || opcode === 0x67 || opcode === 0x6b
             || opcode === 0x51 || opcode === 0x58 || opcode === 0x59 || opcode === 0x5c || opcode === 0x5d || opcode === 0x5e || opcode === 0x5f
             || opcode === 0xf5 || opcode === 0xe0 || opcode === 0xe3 || opcode === 0xf6 || opcode === 0xd5
             || opcode === 0xf8 || opcode === 0xf9 || opcode === 0xfc || opcode === 0xfd
@@ -2975,7 +2976,7 @@ export class X86Cpu {
             write(outBase + (perLaneOut / 2 + i) * outElem, Math.max(min, Math.min(max, b)));
           }
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecEvex(info.reg, out, total, vex, outElem);
         return;
       }
       case 0x70: { // vpshufd（6F=pp1）、vpshuflw（F2=pp3）、vpshufhw（F3=pp2）
