@@ -2209,6 +2209,29 @@ export class X86Cpu {
         this.writeReg(info.reg, 32, BigInt(mask >>> 0));
         return;
       }
+      case 0xe0: case 0xe3: case 0xf6: { // vpavgb / vpavgw / vpsadbw
+        const info = this.modrm();
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        if (opcode === 0xe0) {
+          const a = new Uint8Array(src1.buffer), b = new Uint8Array(src2.buffer), o = new Uint8Array(out.buffer);
+          for (let i = 0; i < total; i += 1) o[i] = (a[i] + b[i] + 1) >>> 1;
+        } else if (opcode === 0xe3) {
+          const a = new Uint16Array(src1.buffer), b = new Uint16Array(src2.buffer), o = new Uint16Array(out.buffer);
+          for (let i = 0; i < total / 2; i += 1) o[i] = (a[i] + b[i] + 1) >>> 1;
+        } else {
+          const a = new Uint8Array(src1.buffer), b = new Uint8Array(src2.buffer);
+          const o = new DataView(out.buffer);
+          for (let i = 0; i < total / 8; i += 1) {
+            let sum = 0;
+            for (let j = 0; j < 8; j += 1) sum += Math.abs(a[i * 8 + j] - b[i * 8 + j]);
+            o.setBigUint64(i * 8, BigInt(sum), true);
+          }
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
       case 0x74: case 0x75: case 0x76: { // vpcmpeqb/w/d
         const info = this.modrm();
         const elem = opcode === 0x74 ? 1 : opcode === 0x75 ? 2 : 4;
