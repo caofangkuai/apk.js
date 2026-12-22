@@ -635,7 +635,8 @@ export class X86Cpu {
           this.rexB = (p0 & 0x20) ? 0 : 8;
           if (w) this.operandSize = 64;
           const opcode = this.fetch8();
-          const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe))
+          const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
+            || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
             || (mm === 2 && opcode === 0x40);
           if ((aaa !== 0 || z !== 0) && !maskAllowed) {
             throw new Error(`暂不支持该指令的 EVEX 掩码 @0x${(this.rip - 5).toString(16)}`);
@@ -2649,7 +2650,7 @@ export class X86Cpu {
           else if (or) out[i] = src1[i] | src2[i];
           else out[i] = src1[i] ^ src2[i];
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecEvex(info.reg, out, total, vex, vex.w ? 8 : 4);
         return;
       }
       case 0xfe: case 0xfa: case 0xfb: case 0xd4: { // vpaddd / vpsubd / vpsubq / vpaddq
