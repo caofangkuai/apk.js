@@ -642,7 +642,8 @@ export class X86Cpu {
             || opcode === 0xf8 || opcode === 0xf9 || opcode === 0xfc || opcode === 0xfd
             || opcode === 0xe4 || opcode === 0xe5 || opcode === 0xf4
             || opcode === 0xd8 || opcode === 0xd9 || opcode === 0xdc || opcode === 0xdd
-            || opcode === 0xe8 || opcode === 0xe9 || opcode === 0xec || opcode === 0xed))
+            || opcode === 0xe8 || opcode === 0xe9 || opcode === 0xec || opcode === 0xed
+            || opcode === 0xda || opcode === 0xde || opcode === 0xea || opcode === 0xee))
             || (mm === 2 && (opcode === 0x04 || opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47 || opcode === 0x28
               || opcode === 0x1c || opcode === 0x1d || opcode === 0x1e
               || opcode === 0x38 || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3c
@@ -2758,7 +2759,7 @@ export class X86Cpu {
           const a = new Int16Array(src1.buffer), b = new Int16Array(src2.buffer), o = new Int16Array(out.buffer);
           for (let i = 0; i < total / 2; i += 1) o[i] = max ? Math.max(a[i], b[i]) : Math.min(a[i], b[i]);
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecEvex(info.reg, out, total, vex, word ? 2 : 1);
         return;
       }
       case 0xd7: { // vpmovmskb：收集每个字节最高位到 GPR
