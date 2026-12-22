@@ -13935,6 +13935,39 @@ function preferenceSpinnerText(vm, pref) {
   return '';
 }
 
+function preferencePersistBoolean(vm, key, value) {
+  if (!key) return;
+  try {
+    const prefs = sharedPreferencesFor(vm, `${vm.packageName || 'app'}_preferences`);
+    const editor = vm.invokeByName('edit', '()Landroid/content/SharedPreferences$Editor;', prefs, []);
+    vm.invokeByName('putBoolean', '(Ljava/lang/String;Z)Landroid/content/SharedPreferences$Editor;', editor, [String(key), !!value]);
+    vm.invokeByName('apply', '()V', editor, []);
+  } catch (_error) {
+    void _error;
+  }
+}
+
+function preferenceToggleTwoState(vm, pref, peer, title) {
+  const next = !peer.checked;
+  if (peer.listener) {
+    try {
+      const accepted = vm.invokeInterface(peer.listener, 'onPreferenceChange',
+        '(Landroid/preference/Preference;Ljava/lang/Object;)Z', [pref, next]);
+      if (accepted === 0 || accepted === false) return;
+    } catch (_error) {
+      void _error;
+    }
+  }
+  peer.checked = next;
+  peer.value = next;
+  preferencePersistBoolean(vm, peer.key, next);
+  if (title) {
+    title.text = `${peer.title || ''}${next ? '  [开]' : '  [关]'}`;
+    title.invalidate();
+  }
+  vm.screen?.invalidate?.();
+}
+
 function preferenceRow(vm, pref, density) {
   const peer = pref?.$peer || pref || {};
   const row = new LinearLayout({ vm });
@@ -13953,6 +13986,9 @@ function preferenceRow(vm, pref, density) {
     ? theme.textColorPrimary >>> 0 : 0xff212121;
   title.layoutParams = { width: -1, height: -2, weight: 0, gravity: -1, leftMargin: 0, topMargin: 0, rightMargin: 0, bottomMargin: 0 };
   row.addView(title);
+  if (isTwoState && peer.key) {
+    row.setOnClickListener(() => preferenceToggleTwoState(vm, pref, peer, title));
+  }
   if (peer.summary) {
     const summary = new TextView({ vm });
     summary.text = peer.summary;

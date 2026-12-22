@@ -113,5 +113,20 @@ assert.ok(settingsRow || findOne((view) => view.constructor?.name === 'TextView'
 const upButton = findOne((view) => view.clickable && label(view) === '转到上一层级');
 assert.ok(upButton, 'SettingsActivity 的 ActionBar 应保留返回箭头');
 
+// 4) 开关偏好项可点击切换并写入 SharedPreferences。
+const i2cTitle = findOne((view) => view.constructor?.name === 'TextView' && label(view) === '显示i2c地址  [关]');
+assert.ok(i2cTitle, '设置页应显示 i2c 开关初始为关');
+let i2cRow = i2cTitle;
+while (i2cRow && !i2cRow.clickable) i2cRow = i2cRow.parent;
+assert.ok(i2cRow, 'i2c 开关行应可点击');
+i2cRow.performClick();
+await pump(200);
+const i2cOn = findOne((view) => view.constructor?.name === 'TextView' && label(view) === '显示i2c地址  [开]');
+assert.ok(i2cOn || i2cTitle.text.includes('[开]'), '点击后 i2c 开关标题应变为 [开]');
+const prefs = vm.$prefsObjects?.get(`${vm.packageName}_preferences`);
+assert.ok(prefs, '应存在默认 SharedPreferences');
+const stored = vm.invokeByName('getBoolean', '(Ljava/lang/String;Z)Z', prefs, ['append_i2c_address', false]);
+assert.equal(stored ? 1 : 0, 1, 'i2c 开关应持久化到 SharedPreferences');
+
 console.log('devinfo-ui: ok');
 process.exit(0);
