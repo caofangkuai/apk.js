@@ -1906,4 +1906,25 @@ const VCMPPD_BLOB = '8b44240c8b4c24088b542404c5fd1002c5fdc20101c5fd1100c5f877c3'
   assert.deepEqual(got, [0n, 0xffffffffffffffffn, 0n, 0xffffffffffffffffn], 'vcmppd 结果不符');
 }
 
+
+/** AVX vcvtdq2pd / vcvtpd2dq / vcvttpd2dq。 */
+const VCVTINT_BLOB = '8b4424088b4c2404c5fee601c5fc1100c5f877c39090909090909090909090908b4424088b4c2404c5ffe601c5f81100c39090909090909090909090909090908b4424088b4c2404c5fde601c5f91100c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x205b0000;
+  runtime.memory.writeBytes(code, hexToBytes(VCVTINT_BLOB));
+  const aAddr = 0x205c0000, outAddr = 0x205c0040;
+  const writeI32 = (vals) => { const b = new Uint8Array(16); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setInt32(i * 4, x, true)); runtime.memory.writeBytes(aAddr, b); };
+  const writeF64 = (vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat64(i * 8, x, true)); runtime.memory.writeBytes(aAddr, b); };
+  const readI32 = () => Array.from({ length: 4 }, (_, i) => { const raw = runtime.memory.readU32(outAddr + i * 4); const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true); return new DataView(t.buffer).getInt32(0, true); });
+  const call = (off) => runtime.callNative(MACHINE.I386, code + off, [{ size: 1, value: aAddr }, { size: 1, value: outAddr }], 'V');
+  writeI32([1, -2, 3, -4]); call(0x00);
+  const dbl = Array.from({ length: 4 }, (_, i) => { const raw = runtime.memory.readU64(outAddr + i * 8); const t = new Uint8Array(8); new DataView(t.buffer).setBigUint64(0, raw, true); return new DataView(t.buffer).getFloat64(0, true); });
+  assert.deepEqual(dbl, [1, -2, 3, -4], 'vcvtdq2pd 结果不符');
+  writeF64([1.5, -2.5, 3.5, -4.5]); call(0x20);
+  assert.deepEqual(readI32(), [2, -2, 4, -4], 'vcvtpd2dq 结果不符');
+  writeF64([1.5, -2.5, 3.5, -4.5]); call(0x40);
+  assert.deepEqual(readI32(), [1, -2, 3, -4], 'vcvttpd2dq 结果不符');
+}
+
 console.log('native-x86-avx: ok');

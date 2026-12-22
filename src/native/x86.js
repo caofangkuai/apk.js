@@ -2313,6 +2313,36 @@ export class X86Cpu {
         }
         throw new Error(`未实现的 AVX 0F 5a pp=${vex.pp}`);
       }
+      case 0xe6: { // vcvtdq2pd / vcvtpd2dq / vcvttpd2dq
+        const info = this.modrm();
+        if (vex.pp === 2) { // vcvtdq2pd：源为 2/4 个 int32，目标为 2/4 个 double
+          const count = total / 8;
+          const srcBytes = count * 4;
+          const src = info.isReg ? this.vecBytes(info.rm, 16).subarray(0, srcBytes) : this.readVecBytes(info, srcBytes);
+          const sdv = new DataView(src.buffer, src.byteOffset, src.byteLength);
+          const out = new Uint8Array(total);
+          const odv = new DataView(out.buffer);
+          for (let i = 0; i < count; i += 1) odv.setFloat64(i * 8, sdv.getInt32(i * 4, true), true);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        if (vex.pp === 1 || vex.pp === 3) { // vcvtpd2dq / vcvttpd2dq
+          const count = total / 8;
+          const src = this.readVecBytes(info, total);
+          const sdv = new DataView(src.buffer, src.byteOffset, src.byteLength);
+          const out = new Uint8Array(16);
+          const odv = new DataView(out.buffer);
+          for (let i = 0; i < count; i += 1) {
+            const f = sdv.getFloat64(i * 8, true);
+            const v = vex.pp === 1 ? Math.trunc(f) : roundNearestEven(f);
+            const iv = (!Number.isFinite(v) || v >= 2147483648 || v < -2147483648) ? -2147483648 : v;
+            odv.setInt32(i * 4, iv, true);
+          }
+          this.writeVecBytes(info.reg, out, 16);
+          return;
+        }
+        throw new Error(`未实现的 AVX 转换 0F E6 pp=${vex.pp} w=${vex.w}`);
+      }
       case 0x5b: { // vcvtdq2ps / vcvtps2dq / vcvttps2dq
         const info = this.modrm();
         const src = this.readVecBytes(info, total);
