@@ -647,11 +647,11 @@ export class X86Cpu {
             || opcode === 0xd8 || opcode === 0xd9 || opcode === 0xdc || opcode === 0xdd
             || opcode === 0xe8 || opcode === 0xe9 || opcode === 0xec || opcode === 0xed
             || opcode === 0xda || opcode === 0xde || opcode === 0xea || opcode === 0xee))
-            || (mm === 2 && (opcode === 0x04 || opcode === 0x08 || opcode === 0x09 || opcode === 0x0a || opcode === 0x0b || opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47 || opcode === 0x28
+            || (mm === 2 && (opcode === 0x04 || opcode === 0x08 || opcode === 0x09 || opcode === 0x0a || opcode === 0x0b || opcode === 0x0c || opcode === 0x0d || opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47 || opcode === 0x28
               || opcode === 0x1c || opcode === 0x1d || opcode === 0x1e
               || opcode === 0x38 || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3c
               || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
-            || (mm === 3 && (opcode === 0x00 || opcode === 0x01 || opcode === 0x0f || opcode === 0x25));
+            || (mm === 3 && (opcode === 0x00 || opcode === 0x01 || opcode === 0x04 || opcode === 0x05 || opcode === 0x0f || opcode === 0x25));
           if ((aaa !== 0 || z !== 0) && !maskAllowed) {
             throw new Error(`暂不支持该指令的 EVEX 掩码 @0x${(this.rip - 5).toString(16)}`);
           }
@@ -3150,7 +3150,7 @@ export class X86Cpu {
               }
             }
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, opcode === 0x0c ? 4 : 8);
           return;
         }
         case 0x0b: { // vpmulhrsw：((a*b >> 14) + 1) >> 1，饱和到 int16
@@ -3697,7 +3697,7 @@ export class X86Cpu {
             const sel = (imm >> i) & 1;
             out.set(src.subarray((half * 2 + sel) * 8, (half * 2 + sel) * 8 + 8), i * 8);
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 8);
           return;
         }
         case 0x06: case 0x46: { // vperm2f128 / vperm2i128：imm 低 4 位选低半、高 4 位选高半，bit3/bit7 表示置零
@@ -3779,7 +3779,7 @@ export class X86Cpu {
               out.set(src.subarray(half * 16 + sel, half * 16 + sel + 4), half * 16 + i * 4);
             }
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 4);
           return;
         }
         case 0x4a: case 0x4b: case 0x4c: { // vblendvps / vblendvpd / vpblendvb（mask 寄存器在 imm[7:4]）

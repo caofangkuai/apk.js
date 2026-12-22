@@ -2393,4 +2393,22 @@ const EVEXMASK22_BLOB = '8b4424108b4c24088b542404c5fe6f02c4e1f9904c240c62f17da96
   assert.equal(got[1], 0, 'EVEX 掩码 vpunpcklbw 未选 byte 未清零');
 }
 
+
+/** EVEX 掩码 vpermilps 立即数。 */
+const EVEXMASK23_BLOB = '8b44240c8b4c24040fb6542408c5f892ca62f37da904011bc5fc1100c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x208f0000;
+  runtime.memory.writeBytes(code, hexToBytes(EVEXMASK23_BLOB));
+  const aAddr = 0x20900000, outAddr = 0x20900080;
+  const inb = new Uint8Array(32); const inv = new DataView(inb.buffer);
+  [1,2,3,4,5,6,7,8].forEach((x, i) => inv.setFloat32(i * 4, x, true));
+  runtime.memory.writeBytes(aAddr, inb);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: 5 }, { size: 1, value: outAddr },
+  ], 'V');
+  const expected = new Uint32Array(new Float32Array([4,0,2,0,0,0,0,0]).buffer);
+  assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4) >>> 0), Array.from(expected), 'EVEX 掩码 vpermilps 结果不符');
+}
+
 console.log('native-x86-avx: ok');
