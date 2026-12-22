@@ -192,6 +192,7 @@ node tools/bench-native.mjs                   # 原生解释器吞吐（3D 页�
 - **AVX2 有符号 byte min/max 与 packusdw（`tests/native-x86-avx.mjs`）**：`vpminsb/vpmaxsb`（0F38 0x38/0x3C）与 `vpackusdw`（0x2B，有符号 32 位饱和打包为无符号 16 位）已实现；夹具覆盖有符号字节比较与 32→16 饱和边界。
 - **AVX 通道复制（`tests/native-x86-avx.mjs`）**：`vmovddup`（VEX F2 0F 12，每个 128 位通道复制低 qword）、`vmovsldup`（F3 0F 12，[0,0,2,2] dword）与 `vmovshdup`（F3 0F 16，[1,1,3,3] dword）已实现；夹具验证 256 位与原始位模式。
 - **AVX2 变量 lane 置换（`tests/native-x86-avx.mjs`）**：`vpermilps`（0F38 0x0C，控制 dword 低 2 位选 lane）与 `vpermilpd`（0x0D，控制 qword bit1 选 lane）已实现；同时保留原有立即数 `vpermilps`（0F3A 0x04）。夹具验证 256 位每 128 位通道独立选择。
+- **AVX2 vpermilpd 立即数（`tests/native-x86-avx.mjs`）**：`vpermilpd`（0F3A 0x05）立即数形式已实现，`imm` 的每个 bit 对应一个 qword，在各自 128 位通道内选低/高 qword；夹具验证 `imm=4` 的 256 位结果。
 - **AVX2 gather（`tests/native-x86-avx.mjs`）**：`vpgatherdd`（0F 38 90 W=0）已支持 VSIB 向量索引寻址：`vsib()` 单独解析 SIB.index 的向量寄存器、scale、base+disp；按 mask lane 符号位条件读取并保留未选目标 lane，完成后清零 mask 寄存器；`vpgatherdq`（W=1、0x90）、`vpgatherqq`（W=1、0x91）与 `vpgatherqd`（W=0、0x91）也已实现，AVX2 四个 gather 变体齐全，只剩 EVEX 版本未实现。夹具来自 clang `-mavx2` i386 内联汇编，覆盖部分 mask/索引 0..15/out-of-line 目标以及 64 位索引/32 位数据。
 - **基准机器的噪声口径**：本轮在 4 核容器里跑 `bench-native`，同一份代码连续两次能差 ±10%（108 vs 119ns/指令），比原开发机的 ±2% 大得多，而且绝对值慢 3~4 倍（~120ns vs ~34ns/指令）。在这种环境下 3% 的门槛无法用 3 轮判定；要么先把机器负载清干净（`uptime` 的 1 分钟负载 < 0.5、没有并行的 `capture-screenshots` / `smoke`）再跑，要么把轮数加到 ≥6 并只看中位数。
 - **覆盖率基线**：599 个类 / 14848 个方法键（`npm run docs:coverage`；新增 Preference* 等宿主类）。

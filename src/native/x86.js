@@ -2970,6 +2970,19 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x05: { // vpermilpd 立即数：每 qword 用 imm 的对应位在其 128 位通道内选低/高 qword
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          for (let i = 0; i < total / 8; i += 1) {
+            const half = i >> 1;
+            const sel = (imm >> i) & 1;
+            out.set(src.subarray((half * 2 + sel) * 8, (half * 2 + sel) * 8 + 8), i * 8);
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x06: case 0x46: { // vperm2f128 / vperm2i128：imm 低 4 位选低半、高 4 位选高半，bit3/bit7 表示置零
           const info = this.modrm();
           const imm = this.fetch8();

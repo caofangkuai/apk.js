@@ -1474,4 +1474,22 @@ const PERMIL_BLOB = ''
   assert.deepEqual(readQ(), [20n, 10n, 40n, 30n], 'vpermilpd256 结果不符');
 }
 
+
+/** AVX2 vpermilpd 立即数。 */
+const PERMILPD_IMM_BLOB = '8b4424088b4c2404c4e37d050104c5fd1100c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20350000;
+  runtime.memory.writeBytes(code, hexToBytes(PERMILPD_IMM_BLOB));
+  const inAddr = 0x20360000, outAddr = 0x20360040;
+  const bytes = new Uint8Array(32); const view = new DataView(bytes.buffer);
+  [10n, 20n, 30n, 40n].forEach((v, i) => view.setBigUint64(i * 8, v, true));
+  runtime.memory.writeBytes(inAddr, bytes);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const got = Array.from({ length: 4 }, (_, i) => runtime.memory.readU64(outAddr + i * 8));
+  assert.deepEqual(got, [10n, 10n, 40n, 30n], 'vpermilpd 立即数 256 结果不符');
+}
+
 console.log('native-x86-avx: ok');
