@@ -299,4 +299,28 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // SHRN / RSHRN（窄化右移），16→8 位、移位量 2，输出低 64 位。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20033000;
+  const inAddr = 0x20033200;
+  const outAddr = 0x20033080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d00840e0f000000fdc0035fd62000c03d008c0e0f000000fdc0035fd6'));
+  const src = new Uint8Array(16); const sv = new DataView(src.buffer);
+  [0xffff, 3, 0xfffc, 5, 6, 0xfff9, 8, 9].forEach((v, i) => sv.setUint16(i * 2, v, true));
+  runtime.memory.writeBytes(inAddr, src);
+  const expected = [bytesToHex(Uint8Array.from([0xff, 0, 0xff, 1, 1, 0xfe, 2, 2])),
+    bytesToHex(Uint8Array.from([0, 1, 0xff, 1, 2, 0xfe, 2, 2]))];
+  [0x00, 0x10].forEach((offset, index) => {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    const actual = new Uint8Array(8);
+    for (let i = 0; i < 8; i += 1) actual[i] = runtime.memory.readU8(outAddr + i);
+    assert.equal(bytesToHex(actual), expected[index], `aarch64 SHRN/RSHRN 0x${offset.toString(16)} 结果不符`);
+  });
+}
+
 console.log('native-arm64-simd: ok');

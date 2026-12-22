@@ -1571,6 +1571,11 @@ export class Arm64Cpu {
       this.simdShiftImmediate(instr, true);
       return;
     }
+    if (immediateForm && ((instr >>> 16) & 0x7f) !== 0
+      && (((instr >>> 10) & 0x3f) === 0x21 || ((instr >>> 10) & 0x3f) === 0x23)) {
+      this.simdShiftNarrow(instr, ((instr >>> 10) & 0x3f) === 0x23);
+      return;
+    }
     if (immediateForm) {
       this.simdImmediate(instr, pc);
       return;
@@ -1616,6 +1621,33 @@ export class Arm64Cpu {
    * `2 * 元素位数 - 右移量`；U 位区分有符号/无符号右移。Q=0 只处理低 64 位，
    * 高 64 位清零。
    */
+  /**
+   * 窄化右移：SHRN（bits15..10=0x21）/ RSHRN（0x23）。
+   * 源向量 128 位，结果写入目标向量的低 64 位（Q=0）或高 64 位（Q=1，
+   * 此时低 64 位保持）；Q=0 写完后清零目标高 64 位。imm=源位数-右移量，
+   * 因此源位数是 imm 最高位对应 2 的幂的两倍。
+   */
+  simdShiftNarrow(instr, round) {
+    const q = (instr >>> 30) & 1;
+    const imm = (instr >>> 16) & 0x7f;
+    const srcBits = (1 << (31 - Math.clz32(imm))) * 2;
+    if (srcBits < 16 || srcBits > 64) throw new Error(`未实现的 A64 窄化移位 ${srcBits} 位`);
+    const shift = srcBits - imm;
+    const dstBits = srcBits / 2;
+    const srcLanes = 128 / srcBits;
+    const rn = (instr >>> 5) & 0x1f;
+    const rd = instr & 0x1f;
+    const base = q ? srcLanes : 0;
+    const outputs = [];
+    for (let i = 0; i < srcLanes; i += 1) {
+      let value = this.getSimdLane(rn, srcBits, i);
+      if (round) value += 1n << BigInt(shift - 1);
+      outputs.push(value >> BigInt(shift));
+    }
+    for (let i = 0; i < srcLanes; i += 1) this.setSimdLane(rd, dstBits, base + i, outputs[i]);
+    if (!q) this.zeroSimdUpper(rd, 64);
+  }
+
   simdShiftImmediate(instr, left) {
     const q = (instr >>> 30) & 1;
     const u = (instr >>> 29) & 1;
