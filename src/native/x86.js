@@ -2201,6 +2201,14 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0xd7: { // vpmovmskb：收集每个字节最高位到 GPR
+        const info = this.modrm();
+        const src = info.isReg ? this.vecBytes(info.rm, total) : this.readVecBytes(info, total);
+        let mask = 0;
+        for (let i = 0; i < total; i += 1) if (src[i] & 0x80) mask |= 1 << i;
+        this.writeReg(info.reg, 32, BigInt(mask >>> 0));
+        return;
+      }
       case 0x74: case 0x75: case 0x76: { // vpcmpeqb/w/d
         const info = this.modrm();
         const elem = opcode === 0x74 ? 1 : opcode === 0x75 ? 2 : 4;

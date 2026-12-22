@@ -1186,4 +1186,23 @@ const PERM_BLOB = ''
   assert.deepEqual(readQ(4), [0n, 0n, 0n, 0xffffffffffffffffn], 'vpcmpgtq256 结果不符');
 }
 
+
+/** AVX2 vpmovmskb：32 个字节最高位打包进 GPR。 */
+const MOVEMASK_BLOB = '8b4424088b4c2404c5fe6f01c5fdd7c88908c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20250000;
+  runtime.memory.writeBytes(code, hexToBytes(MOVEMASK_BLOB));
+  const inAddr = 0x20260000, outAddr = 0x20260040;
+  const bytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i += 1) bytes[i] = (i % 3 === 0 || i === 31) ? 0x80 : (i % 3 === 1 ? 0x7f : 0);
+  runtime.memory.writeBytes(inAddr, bytes);
+  let expected = 0;
+  for (let i = 0; i < 32; i += 1) if (bytes[i] & 0x80) expected |= 1 << i;
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  assert.equal(runtime.memory.readU32(outAddr), expected >>> 0, 'vpmovmskb256 结果不符');
+}
+
 console.log('native-x86-avx: ok');
