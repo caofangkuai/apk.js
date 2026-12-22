@@ -636,7 +636,8 @@ export class X86Cpu {
           if (w) this.operandSize = 64;
           const opcode = this.fetch8();
           const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
-            || opcode === 0x70 || opcode === 0x71 || opcode === 0x72 || opcode === 0x73 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
+            || opcode === 0x70 || opcode === 0x71 || opcode === 0x72 || opcode === 0x73 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef
+            || opcode === 0x51 || opcode === 0x58 || opcode === 0x59 || opcode === 0x5c || opcode === 0x5d || opcode === 0x5e || opcode === 0x5f))
             || (mm === 2 && (opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
               || opcode === 0x1c || opcode === 0x1d || opcode === 0x1e
               || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
@@ -2293,8 +2294,12 @@ export class X86Cpu {
       case 0x58: case 0x59: case 0x5c: case 0x5e:
       case 0x51: case 0x5d: case 0x5f: { // vaddps/pd、vmulps/pd、vsubps/pd、vdivps/pd、vsqrtps/pd、vminps/pd、vmaxps/pd（以及 ss/sd）
         const info = this.modrm();
-        const elem = vex.w ? 8 : 4;
-        const scalar = vex.pp !== 0;
+        const isDouble = vex.pp === 1 || vex.pp === 3;
+        const scalar = vex.pp === 2 || vex.pp === 3;
+        const elem = isDouble ? 8 : 4;
+        if (vex.evex && (vex.aaa || vex.z) && scalar) {
+          throw new Error('暂不支持标量 EVEX 掩码');
+        }
         const src1 = this.vecBytes(vex.vvvv, total);
         const src2 = this.readVecBytes(info, total);
         const out = new Uint8Array(total);
@@ -2319,7 +2324,7 @@ export class X86Cpu {
         } else {
           for (let i = 0; i < total / elem; i += 1) view[i] = compute(a[i], b[i]);
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecEvex(info.reg, out, total, vex, elem);
         return;
       }
       case 0x90: case 0x91: { // kmovd（opmask 与 GPR/内存）

@@ -2183,4 +2183,28 @@ const EVEXMASK11_BLOB = '8b44240c8b4c24040fb6542408c5f892ca62f27da91e01c5fe7f00c
   assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [1,0,3,0,0,0,0,0], 'EVEX 掩码 vpabsd 结果不符');
 }
 
+
+/** EVEX 掩码 vaddps 与 pp=1 双精度 vaddpd。 */
+const EVEXMASK12_BLOB = '8b4424108b4c24088b542404c5fc10020fb654240cc5f892ca62f17ca95801c5fc1100c5f877c39090909090909090908b44240c8b4c24088b542404c5fd1002c5fd5801c5fd1100c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20790000;
+  runtime.memory.writeBytes(code, hexToBytes(EVEXMASK12_BLOB));
+  const aAddr = 0x207a0000, bAddr = 0x207a0040, outAddr = 0x207a0080;
+  const wf32 = (addr, vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat32(i * 4, x, true)); runtime.memory.writeBytes(addr, b); };
+  wf32(aAddr, [1,2,3,4,5,6,7,8]); wf32(bAddr, [10,20,30,40,50,60,70,80]);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: 5 }, { size: 1, value: outAddr },
+  ], 'V');
+  const g32 = Array.from({ length: 8 }, (_, i) => { const raw = runtime.memory.readU32(outAddr + i * 4); const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true); return new DataView(t.buffer).getFloat32(0, true); });
+  assert.deepEqual(g32, [11,0,33,0,0,0,0,0], 'EVEX 掩码 vaddps 结果不符');
+  const wf64 = (addr, vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat64(i * 8, x, true)); runtime.memory.writeBytes(addr, b); };
+  wf64(aAddr, [1.5,2.5,3.5,4.5]); wf64(bAddr, [10.25,20.25,30.25,40.25]);
+  runtime.callNative(MACHINE.I386, code + 0x30, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const g64 = Array.from({ length: 4 }, (_, i) => { const raw = runtime.memory.readU64(outAddr + i * 8); const t = new Uint8Array(8); new DataView(t.buffer).setBigUint64(0, raw, true); return new DataView(t.buffer).getFloat64(0, true); });
+  assert.deepEqual(g64, [11.75,22.75,33.75,44.75], 'vaddpd 双精度结果不符');
+}
+
 console.log('native-x86-avx: ok');
