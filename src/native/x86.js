@@ -106,6 +106,13 @@ function floatToHalfBits(bits, mode = 0) {
 }
 
 /** 按 x86 ROUND 的 2 位立即数舍入：0=就近取偶，1=floor，2=ceil，3=截断。 */
+/** x86 CRC32C 单字节更新（Castagnoli，反射多项式 0x82f63b78）。 */
+function crc32cByte(crc, byte) {
+  let c = (crc ^ byte) >>> 0;
+  for (let i = 0; i < 8; i += 1) c = (c >>> 1) ^ ((c & 1) ? 0x82f63b78 : 0);
+  return c >>> 0;
+}
+
 function roundFloat(v, mode) {
   if (!Number.isFinite(v)) return v;
   let r;
@@ -1329,6 +1336,20 @@ export class X86Cpu {
           const selected = mask[i + elem - 1] & 0x80;
           for (let j = 0; j < elem; j += 1) out[i + j] = selected ? src[i + j] : dst[i + j];
         }
+        break;
+      }
+      case 0xf0: case 0xf1: { // crc32b / crc32w/l/q
+        if (this.repPrefix !== 0xf2) throw new Error(`未知的 x86 0F 38 指令 0x${opcode.toString(16)}`);
+        const srcBits = opcode === 0xf0 ? 8 : this.operandSizeOverride ? 16 : this.rexW ? 64 : 32;
+        const src = this.readRm(srcBits, info);
+        let value = BigInt.asUintN(srcBits, src);
+        let crc = Number(this.readReg(info.reg, 32) & 0xffffffffn) >>> 0;
+        for (let i = 0; i < srcBits / 8; i += 1) {
+          crc = crc32cByte(crc, Number(value & 0xffn));
+          value >>= 8n;
+        }
+        const dstBits = this.rexW ? 64 : 32;
+        this.writeReg(info.reg, dstBits, BigInt(crc));
         break;
       }
       case 0x2a: { // movntdqa：非临时对齐加载

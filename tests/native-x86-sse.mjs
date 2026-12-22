@@ -387,4 +387,29 @@ const BITCNT_BLOB = '8b442408f30fb84c24048908c39090908b442408f30fbc4c24048908c39
   assert.equal(call(0x20, 0), 32, 'lzcnt(0) 结果不符');
 }
 
+
+/** F2 0F 38 F0/F1：CRC32C（byte/word/dword）。 */
+const CRC32_BLOB = '8b44240c8b4c2404f20f38f04c24088908c390909090909090909090909090908b44240c8b4c240466f20f38f14c24088908c3909090909090909090909090908b44240c8b4c2404f20f38f14c24088908c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(CRC32_BLOB));
+  const crcRef = (crc, value, bytes) => {
+    let c = crc >>> 0;
+    for (let i = 0; i < bytes; i += 1) {
+      c ^= (value >>> (i * 8)) & 0xff;
+      for (let j = 0; j < 8; j += 1) c = ((c >>> 1) ^ ((c & 1) ? 0x82f63b78 : 0)) >>> 0;
+    }
+    return c >>> 0;
+  };
+  const call = (off, crc, value) => {
+    runtime.callNative(MACHINE.I386, CODE_ADDR + off, [
+      { size: 1, value: crc }, { size: 1, value: value }, { size: 1, value: OUT_ADDR },
+    ], 'V');
+    return runtime.memory.readU32(OUT_ADDR) >>> 0;
+  };
+  assert.equal(call(0x00, 0xffffffff, 0x01), crcRef(0xffffffff, 0x01, 1), 'crc32b 结果不符');
+  assert.equal(call(0x20, 0xffffffff, 0x1234), crcRef(0xffffffff, 0x1234, 2), 'crc32w 结果不符');
+  assert.equal(call(0x40, 0xffffffff, 0x12345678), crcRef(0xffffffff, 0x12345678, 4), 'crc32l 结果不符');
+}
+
 console.log('native-x86-sse: ok');
