@@ -758,4 +758,61 @@ const BYTE_BLOB = ''
   assert.deepEqual(readInt32(8), [1, 102, 3, 104, 5, 106, 7, 108], 'vpblendps256 结果不符');
 }
 
+
+/** AVX2 半通道字重排与整数绝对值：vpshuflw/hw、vpabsb/w/d。 */
+const SHUF_BLOB = ''
+  + '8b4424088b4c2404c5fe70011bc5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c5ff70011bc5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d1c01c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d1d01c5fe7f00c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e27d1e01c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20190000;
+  runtime.memory.writeBytes(code, hexToBytes(SHUF_BLOB));
+  const inAddr = 0x201a0000;
+  const outAddr = 0x201a0040;
+  const write16 = (values) => {
+    const bytes = new Uint8Array(32);
+    const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt16(i * 2, v, true));
+    runtime.memory.writeBytes(inAddr, bytes);
+  };
+  const read16 = (count) => Array.from({ length: count }, (_, i) => {
+    const v = runtime.memory.readU16(outAddr + i * 2);
+    return (v & 0x8000) ? v - 0x10000 : v;
+  });
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  write16(Array.from({ length: 16 }, (_, i) => i + 1));
+  call(0x00);
+  assert.deepEqual(read16(16), [1, 2, 3, 4, 8, 7, 6, 5, 9, 10, 11, 12, 16, 15, 14, 13], 'vpshufhw256 结果不符');
+  call(0x20);
+  assert.deepEqual(read16(16), [4, 3, 2, 1, 5, 6, 7, 8, 12, 11, 10, 9, 13, 14, 15, 16], 'vpshuflw256 结果不符');
+  const bytes8 = new Uint8Array(32);
+  for (let i = 0; i < 32; i += 1) bytes8[i] = (i % 2 ? -1 : 1) * (i + 1) & 0xff;
+  runtime.memory.writeBytes(inAddr, bytes8);
+  call(0x40);
+  for (let i = 0; i < 32; i += 1) {
+    const signed = bytes8[i] & 0x80 ? bytes8[i] - 256 : bytes8[i];
+    const expected = Math.abs(signed) & 0xff;
+    assert.equal(runtime.memory.readU8(outAddr + i), expected, `vpabsb256 lane ${i} 结果不符`);
+  }
+  const bytes16 = new Uint8Array(32);
+  const view16 = new DataView(bytes16.buffer);
+  const s16 = Array.from({ length: 16 }, (_, i) => (i % 2 ? -1 : 1) * (i * 100 + 7));
+  s16.forEach((v, i) => view16.setInt16(i * 2, v, true));
+  runtime.memory.writeBytes(inAddr, bytes16);
+  call(0x60);
+  assert.deepEqual(read16(16), s16.map((v) => Math.abs(v)), 'vpabsw256 结果不符');
+  const bytes32 = new Uint8Array(32);
+  const view32 = new DataView(bytes32.buffer);
+  const s32 = Array.from({ length: 8 }, (_, i) => (i % 2 ? -1 : 1) * (i * 1000 + 9));
+  s32.forEach((v, i) => view32.setInt32(i * 4, v, true));
+  runtime.memory.writeBytes(inAddr, bytes32);
+  call(0x80);
+  assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4) | 0), s32.map((v) => Math.abs(v)), 'vpabsd256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

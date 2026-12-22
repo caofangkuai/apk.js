@@ -2239,15 +2239,29 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
-      case 0x70: { // vpshufd（pp=1）；vpshufhw/vpshuflw 不走这条
+      case 0x70: { // vpshufd（6F=pp1）、vpshuflw（F2=pp3）、vpshufhw（F3=pp2）
         const info = this.modrm();
         const imm = this.fetch8();
         const src = this.readVecBytes(info, total);
         const out = new Uint8Array(total);
-        for (let half = 0; half < total / 16; half += 1) {
-          for (let i = 0; i < 4; i += 1) {
-            const sel = ((imm >> (i * 2)) & 3) * 4;
-            out.set(src.subarray(half * 16 + sel, half * 16 + sel + 4), half * 16 + i * 4);
+        if (vex.pp === 1) {
+          for (let half = 0; half < total / 16; half += 1) {
+            for (let i = 0; i < 4; i += 1) {
+              const sel = ((imm >> (i * 2)) & 3) * 4;
+              out.set(src.subarray(half * 16 + sel, half * 16 + sel + 4), half * 16 + i * 4);
+            }
+          }
+        } else {
+          out.set(src);
+          const base = vex.pp === 3 ? 0 : 8; // pp=3 是 F2(pshuflw)，pp=2 是 F3(pshufhw)
+          for (let half = 0; half < total / 16; half += 1) {
+            for (let i = 0; i < 4; i += 1) {
+              const sel = ((imm >> (i * 2)) & 3) * 2;
+              const at = half * 16 + base + i * 2;
+              const from = half * 16 + base + sel;
+              out[at] = src[from];
+              out[at + 1] = src[from + 1];
+            }
           }
         }
         this.writeVecBytes(info.reg, out, total);
@@ -2485,6 +2499,24 @@ export class X86Cpu {
           const out = new Uint8Array(total);
           const o = new BigUint64Array(out.buffer);
           for (let i = 0; i < total / 8; i += 1) o[i] = BigInt.asUintN(64, BigInt(a[i * 2]) * BigInt(b[i * 2]));
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x1c: case 0x1d: case 0x1e: { // vpabsb / vpabsw / vpabsd
+          const info = this.modrm();
+          const elem = opcode === 0x1c ? 1 : opcode === 0x1d ? 2 : 4;
+          const src = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          if (elem === 1) {
+            const a = new Int8Array(src.buffer), o = new Int8Array(out.buffer);
+            for (let i = 0; i < total; i += 1) o[i] = Math.abs(a[i]);
+          } else if (elem === 2) {
+            const a = new Int16Array(src.buffer), o = new Int16Array(out.buffer);
+            for (let i = 0; i < total / 2; i += 1) o[i] = Math.abs(a[i]);
+          } else {
+            const a = new Int32Array(src.buffer), o = new Int32Array(out.buffer);
+            for (let i = 0; i < total / 4; i += 1) o[i] = a[i] === -2147483648 ? -2147483648 : Math.abs(a[i]);
+          }
           this.writeVecBytes(info.reg, out, total);
           return;
         }
