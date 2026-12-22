@@ -1831,4 +1831,31 @@ const PEXTRD_BLOB = '8b4424088b4c2404c5f81001c4e37916c1028908c3';
   assert.equal(runtime.memory.readU32(outAddr), 3, 'vpextrd 结果不符');
 }
 
+
+/** AVX vmaskmovps/pd 加载/存储。 */
+const VMASKMOV_BLOB = '8b44240c8b4c24048b542408c5fc1002c4e27d2c01c5fc1100c5f877c39090908b4424048b4c240c8b542408c5fc1002c5fc1009c4e27d2e08c5f877c39090908b44240c8b4c24048b542408c5fd1002c4e27d2d01c5fd1100c5f877c39090908b4424048b4c240c8b542408c5fd1002c5fd1009c4e27d2f08c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20530000;
+  runtime.memory.writeBytes(code, hexToBytes(VMASKMOV_BLOB));
+  const aAddr = 0x20540000, mAddr = 0x20540040, outAddr = 0x20540080;
+  const w32 = (addr, vals) => { const b = new Uint8Array(vals.length * 4); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setUint32(i * 4, x, true)); runtime.memory.writeBytes(addr, b); };
+  const w64 = (addr, vals) => { const b = new Uint8Array(vals.length * 8); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setBigUint64(i * 8, BigInt(x), true)); runtime.memory.writeBytes(addr, b); };
+  const r32 = (addr, n) => Array.from({ length: n }, (_, i) => runtime.memory.readU32(addr + i * 4));
+  const r64 = (addr, n) => Array.from({ length: n }, (_, i) => runtime.memory.readU64(addr + i * 8));
+  const call = (off, args) => runtime.callNative(MACHINE.I386, code + off, args.map((v) => ({ size: 1, value: v })), 'V');
+  w32(aAddr, [1,2,3,4,5,6,7,8]); w32(mAddr, [0x80000000,0,0x80000000,0,0,0x80000000,0,0x80000000]);
+  call(0x00, [aAddr, mAddr, outAddr]);
+  assert.deepEqual(r32(outAddr, 8), [1,0,3,0,0,6,0,8], 'vmaskmovps load 结果不符');
+  w32(aAddr, [10,20,30,40,50,60,70,80]); w32(outAddr, [1,2,3,4,5,6,7,8]);
+  call(0x20, [aAddr, mAddr, outAddr]);
+  assert.deepEqual(r32(aAddr, 8), [1,20,3,40,50,6,70,8], 'vmaskmovps store 结果不符');
+  w64(aAddr, [1n,2n,3n,4n]); w64(mAddr, [0x8000000000000000n,0n,0x8000000000000000n,0n]);
+  call(0x40, [aAddr, mAddr, outAddr]);
+  assert.deepEqual(r64(outAddr, 4), [1n,0n,3n,0n], 'vmaskmovpd load 结果不符');
+  w64(aAddr, [10n,20n,30n,40n]); w64(outAddr, [1n,2n,3n,4n]);
+  call(0x60, [aAddr, mAddr, outAddr]);
+  assert.deepEqual(r64(aAddr, 4), [1n,20n,3n,40n], 'vmaskmovpd store 结果不符');
+}
+
 console.log('native-x86-avx: ok');

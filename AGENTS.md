@@ -206,6 +206,7 @@ node tools/bench-native.mjs                   # 原生解释器吞吐（3D 页�
 - **AVX 水平加减与交替加减（`tests/native-x86-avx.mjs`）**：`vhaddps/pd`、`vhsubps/pd`（VEX 0F 0x7C/0x7D）与 `vaddsubps/pd`（0xD0）已实现；`vaddsub` 偶数 lane 相减、奇数 lane 相加；夹具覆盖 256 位 ps/pd。
 - **VEX vpinsrd/q（`tests/native-x86-avx.mjs`）**：`vpinsrd`/`vpinsrq`（VEX 0F3A 0x22，W=0/1）已实现，从 GPR/内存插入 dword/qword，`imm[1:0]`（qword 用 imm[0]）选目标 lane；夹具验证 `vpinsrd` 插入 lane 2。
 - **VEX vpextrd/q（`tests/native-x86-avx.mjs`）**：`vpextrd`/`vpextrq`（VEX 0F3A 0x16，W=0/1）已实现，按 `imm[1:0]`/`imm[0]` 从 xmm 取 dword/qword 写入 GPR 或内存；夹具验证 lane 2。
+- **AVX 掩码访存（`tests/native-x86-avx.mjs`）**：`vmaskmovps/pd`（0F38 0x2C/0x2D 加载、0x2E/0x2F 存储）已实现，按 mask lane 符号位条件读/写，未选加载 lane 清零、未选存储 lane 保留内存；夹具覆盖 256 位 ps/pd。
 - **AVX2 gather（`tests/native-x86-avx.mjs`）**：`vpgatherdd`（0F 38 90 W=0）已支持 VSIB 向量索引寻址：`vsib()` 单独解析 SIB.index 的向量寄存器、scale、base+disp；按 mask lane 符号位条件读取并保留未选目标 lane，完成后清零 mask 寄存器；`vpgatherdq`（W=1、0x90）、`vpgatherqq`（W=1、0x91）与 `vpgatherqd`（W=0、0x91）也已实现，AVX2 四个 gather 变体齐全，只剩 EVEX 版本未实现。夹具来自 clang `-mavx2` i386 内联汇编，覆盖部分 mask/索引 0..15/out-of-line 目标以及 64 位索引/32 位数据。
 - **基准机器的噪声口径**：本轮在 4 核容器里跑 `bench-native`，同一份代码连续两次能差 ±10%（108 vs 119ns/指令），比原开发机的 ±2% 大得多，而且绝对值慢 3~4 倍（~120ns vs ~34ns/指令）。在这种环境下 3% 的门槛无法用 3 轮判定；要么先把机器负载清干净（`uptime` 的 1 分钟负载 < 0.5、没有并行的 `capture-screenshots` / `smoke`）再跑，要么把轮数加到 ≥6 并只看中位数。
 - **覆盖率基线**：599 个类 / 14848 个方法键（`npm run docs:coverage`；新增 Preference* 等宿主类）。

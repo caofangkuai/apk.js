@@ -3124,6 +3124,32 @@ export class X86Cpu {
           }
           return;
         }
+        case 0x2c: case 0x2d: { // vmaskmovps/pd 加载：按 mask lane 符号位读取，否则清零
+          const info = this.modrm();
+          if (info.isReg) throw new Error(`vmaskmov 需要内存操作数 @0x${(this.rip - 1).toString(16)}`);
+          const elem = opcode === 0x2d ? 8 : 4;
+          const mask = this.vecBytes(vex.vvvv, total);
+          const out = new Uint8Array(total);
+          for (let lane = 0; lane < total / elem; lane += 1) {
+            if (mask[lane * elem + elem - 1] & 0x80) {
+              for (let j = 0; j < elem; j += 1) out[lane * elem + j] = this.readU8(info.addr + lane * elem + j);
+            }
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x2e: case 0x2f: { // vmaskmovps/pd 存储：只写 mask 符号位为 1 的 lane
+          const info = this.modrm();
+          if (info.isReg) throw new Error(`vmaskmov 需要内存操作数 @0x${(this.rip - 1).toString(16)}`);
+          const elem = opcode === 0x2f ? 8 : 4;
+          const mask = this.vecBytes(vex.vvvv, total);
+          const data = this.vecBytes(info.reg, total);
+          for (let lane = 0; lane < total / elem; lane += 1) {
+            if (!(mask[lane * elem + elem - 1] & 0x80)) continue;
+            for (let j = 0; j < elem; j += 1) this.writeU8(info.addr + lane * elem + j, data[lane * elem + j]);
+          }
+          return;
+        }
         case 0x2b: { // vpackusdw：有符号 32 位饱和打包为无符号 16 位
           const info = this.modrm();
           const src1 = this.vecBytes(vex.vvvv, total);
