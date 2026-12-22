@@ -648,4 +648,39 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // FRINTN / FRINTP / FRINTM / FRINTZ / FRINTA（32 位浮点取整）。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x2003d000;
+  const inAddr = 0x2003d200;
+  const outAddr = 0x2003d080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d0088214e0000803dc0035fd62000c03d0088a14e0000803dc0035fd62000c03d0098214e0000803dc0035fd62000c03d0098a14e0000803dc0035fd62000c03d0088216e0000803dc0035fd6'));
+  const writeF32 = (values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setFloat32(i * 4, v, true));
+    runtime.memory.writeBytes(inAddr, buf);
+  };
+  const readF32 = () => Array.from({ length: 4 }, (_, i) => {
+    const raw = runtime.memory.readU32(outAddr + i * 4);
+    const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true);
+    return new DataView(t.buffer).getFloat32(0, true);
+  });
+  const cases = [
+    [0x00, [2.5, -2.5, 3.5, -3.5], [2, -2, 4, -4]],
+    [0x10, [2.1, -2.1, 2.9, -2.9], [3, -2, 3, -2]],
+    [0x20, [2.1, -2.1, 2.9, -2.9], [2, -3, 2, -3]],
+    [0x30, [2.1, -2.1, 2.9, -2.9], [2, -2, 2, -2]],
+    [0x40, [2.5, -2.5, 2.1, -2.9], [3, -3, 2, -3]],
+  ];
+  for (const [offset, values, expected] of cases) {
+    writeF32(values);
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    assert.deepEqual(readF32(), expected, `aarch64 FRINT 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

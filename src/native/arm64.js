@@ -2062,6 +2062,33 @@ export class Arm64Cpu {
   simdTwoRegMisc(instr, ctx) {
     const { q, u, elemBits, lanes, rn, rd, opcode } = ctx;
     const opcode6 = (((instr >>> 16) & 1) << 5) | opcode;
+    if (opcode6 === 0x31 || opcode6 === 0x33) {
+      // FRINTN/P/A（0x31）与 FRINTM/Z/X/I（0x33），U 与 bit23 区分。
+      const bits = ((instr >>> 22) & 1) ? 64 : 32;
+      const cvtLanes = (q ? 128 : 64) / bits;
+      const bit23 = ((instr >>> 23) & 1) !== 0;
+      for (let lane = 0; lane < cvtLanes; lane += 1) {
+        const x = this.simdFloatLane(rn, bits, lane);
+        let value;
+        if (opcode6 === 0x31) {
+          if (u === 1) value = Math.sign(x) * Math.round(Math.abs(x)); // FRINTA
+          else if (bit23) value = Math.ceil(x); // FRINTP
+          else { // FRINTN：就近取偶
+            const floor = Math.floor(x);
+            value = Math.abs(x - floor) === 0.5 ? (Math.abs(floor % 2) === 0 ? floor : floor + 1) : Math.round(x);
+          }
+        } else if (u === 1) {
+          // FRINTX/FRINTI：默认按当前舍入模式（就近取偶）近似
+          const floor = Math.floor(x);
+          value = Math.abs(x - floor) === 0.5 ? (Math.abs(floor % 2) === 0 ? floor : floor + 1) : Math.round(x);
+        } else {
+          value = bit23 ? Math.trunc(x) : Math.floor(x); // FRINTZ / FRINTM
+        }
+        this.simdSetFloatLane(rd, bits, lane, value);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode6 === 0x37 && ((instr >>> 20) & 1) === 0) {
       // FCVTZS/FCVTZU：浮点转整数（向零取整）；bit22 选 64 位，U 选无符号。
       const bits = ((instr >>> 22) & 1) ? 64 : 32;
