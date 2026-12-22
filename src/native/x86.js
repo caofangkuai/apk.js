@@ -2180,6 +2180,55 @@ export class X86Cpu {
         this.writeReg(info.reg, 32, BigInt(mask));
         return;
       }
+      case 0x7c: case 0x7d: { // vhaddps/pd、vhsubps/pd（按 128 位通道水平加减）
+        const info = this.modrm();
+        const elem = vex.pp === 1 ? 8 : 4;
+        const subtract = opcode === 0x7d;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+        const get = (b, i) => elem === 4 ? dv(b).getFloat32(i * 4, true) : dv(b).getFloat64(i * 8, true);
+        const out = new Uint8Array(total);
+        const odv = new DataView(out.buffer);
+        const perHalf = 16 / elem;
+        for (let half = 0; half < total / 16; half += 1) {
+          for (let i = 0; i < perHalf / 2; i += 1) {
+            const a0 = get(src1, half * perHalf + i * 2);
+            const a1 = get(src1, half * perHalf + i * 2 + 1);
+            const b0 = get(src2, half * perHalf + i * 2);
+            const b1 = get(src2, half * perHalf + i * 2 + 1);
+            const ra = subtract ? a0 - a1 : a0 + a1;
+            const rb = subtract ? b0 - b1 : b0 + b1;
+            if (elem === 4) {
+              odv.setFloat32((half * perHalf + i) * 4, ra, true);
+              odv.setFloat32((half * perHalf + perHalf / 2 + i) * 4, rb, true);
+            } else {
+              odv.setFloat64((half * perHalf + i) * 8, ra, true);
+              odv.setFloat64((half * perHalf + perHalf / 2 + i) * 8, rb, true);
+            }
+          }
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0xd0: { // vaddsubps/pd：偶数 lane 相减、奇数 lane 相加
+        const info = this.modrm();
+        const elem = vex.pp === 1 ? 8 : 4;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+        const get = (b, i) => elem === 4 ? dv(b).getFloat32(i * 4, true) : dv(b).getFloat64(i * 8, true);
+        const out = new Uint8Array(total);
+        const odv = new DataView(out.buffer);
+        for (let i = 0; i < total / elem; i += 1) {
+          const a = get(src1, i);
+          const b = get(src2, i);
+          const r = (i & 1) ? a + b : a - b;
+          if (elem === 4) odv.setFloat32(i * 4, r, true); else odv.setFloat64(i * 8, r, true);
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
       case 0x5a: { // vcvtps2pd（pp=0）/ vcvtpd2ps（pp=1）
         const info = this.modrm();
         if (vex.pp === 0) {

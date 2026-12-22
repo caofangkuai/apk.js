@@ -1778,4 +1778,29 @@ const BCASTI_BLOB = '8b4424048b4c2408c4e27d5a00c5fc1101c5f877c3';
   assert.deepEqual(got, [1, 2, 3, 4, 1, 2, 3, 4], 'vbroadcasti128 结果不符');
 }
 
+
+/** AVX vhaddps/hsubps/haddpd/hsubpd 与 vaddsubps/pd。 */
+const HORIZ_BLOB = '8b4424088b4c2404c5fc1001c5ff7c008b44240cc5fc1100c5f877c3909090908b4424088b4c2404c5fc1001c5ff7d008b44240cc5fc1100c5f877c3909090908b4424088b4c2404c5fd1001c5fd7c008b44240cc5fd1100c5f877c3909090908b4424088b4c2404c5fd1001c5fd7d008b44240cc5fd1100c5f877c3909090908b44240c8b4c24088b542404c5fc1002c5ffd001c5fc1100c5f877c3909090908b44240c8b4c24088b542404c5fd1002c5fdd001c5fd1100c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x204d0000;
+  runtime.memory.writeBytes(code, hexToBytes(HORIZ_BLOB));
+  const aAddr = 0x204e0000, bAddr = 0x204e0040, outAddr = 0x204e0080;
+  const writeF32 = (addr, vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat32(i * 4, x, true)); runtime.memory.writeBytes(addr, b); };
+  const writeF64 = (addr, vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat64(i * 8, x, true)); runtime.memory.writeBytes(addr, b); };
+  const readF32 = () => Array.from({ length: 8 }, (_, i) => { const raw = runtime.memory.readU32(outAddr + i * 4); const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true); return new DataView(t.buffer).getFloat32(0, true); });
+  const readF64 = () => Array.from({ length: 4 }, (_, i) => { const raw = runtime.memory.readU64(outAddr + i * 8); const t = new Uint8Array(8); new DataView(t.buffer).setBigUint64(0, raw, true); return new DataView(t.buffer).getFloat64(0, true); });
+  const a = [1,2,3,4,5,6,7,8], b = [10,20,30,40,50,60,70,80];
+  writeF32(aAddr, a); writeF32(bAddr, b);
+  const call = (off) => runtime.callNative(MACHINE.I386, code + off, [{ size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr }], 'V');
+  call(0x00); assert.deepEqual(readF32(), [3,7,30,70,11,15,110,150], 'vhaddps 结果不符');
+  call(0x20); assert.deepEqual(readF32(), [-1,-1,-10,-10,-1,-1,-10,-10], 'vhsubps 结果不符');
+  call(0x80); assert.deepEqual(readF32(), [-9,22,-27,44,-45,66,-63,88], 'vaddsubps 结果不符');
+  const da=[1,2,3,4], db=[10,20,30,40];
+  writeF64(aAddr, da); writeF64(bAddr, db);
+  call(0x40); assert.deepEqual(readF64(), [3,30,7,70], 'vhaddpd 结果不符');
+  call(0x60); assert.deepEqual(readF64(), [-1,-10,-1,-10], 'vhsubpd 结果不符');
+  call(0xa0); assert.deepEqual(readF64(), [-9,22,-27,44], 'vaddsubpd 结果不符');
+}
+
 console.log('native-x86-avx: ok');
