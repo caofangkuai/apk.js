@@ -522,9 +522,16 @@ export class X86Cpu {
       if (byte === 0xf2 || byte === 0xf3) { this.repPrefix = byte; this.rip = (this.rip + 1) >>> 0; continue; }
       if (byte === 0xc4 || byte === 0xc5) {
         // VEX 前缀：后面紧跟 opcode（没有 0F 字节），由 vex.mm 决定映射表。
+        // 不能 continue 回前缀循环：VEX opcode 本身可能是 0x67（vpackuswb）等
+        // 与 legacy 前缀同值的字节，继续扫描会把它当地址/操作数前缀吞掉。
         this.rip = (this.rip + 1) >>> 0;
         this.readVex(byte);
-        continue;
+        const vex = this.vex;
+        this.vex = null;
+        const opcode = this.fetch8();
+        if (vex.mm === 1) this.executeVex(opcode, vex);
+        else this.executeVexMap(opcode, vex);
+        return;
       }
       if (this.bits === 64 && byte >= 0x40 && byte <= 0x4f) {
         this.rex = byte;
@@ -2235,6 +2242,61 @@ export class X86Cpu {
           const b = new Uint32Array(src2.buffer);
           const o = new BigUint64Array(out.buffer);
           for (let i = 0; i < total / 8; i += 1) o[i] = BigInt(a[i * 2]) * BigInt(b[i * 2]);
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0x14: case 0x15: // vunpcklps / vunpckhps
+      case 0x60: case 0x61: case 0x62: case 0x6c: // vpunpcklbw / lwd / ldq / lqdq
+      case 0x68: case 0x69: case 0x6a: case 0x6d: { // vpunpckhbw / hwd / hdq / hqdq
+        const info = this.modrm();
+        const elem = (opcode === 0x14 || opcode === 0x15 || opcode === 0x62 || opcode === 0x6a) ? 4
+          : (opcode === 0x60 || opcode === 0x68) ? 1
+            : (opcode === 0x61 || opcode === 0x69) ? 2 : 8;
+        const high = opcode === 0x15 || opcode === 0x68 || opcode === 0x69 || opcode === 0x6a || opcode === 0x6d;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        const n = 16 / elem;
+        const half = n / 2;
+        for (let lane = 0; lane < total / 16; lane += 1) {
+          for (let i = 0; i < half; i += 1) {
+            const from = (high ? half : 0) + i;
+            const at = lane * 16 + i * 2 * elem;
+            out.set(src1.subarray(lane * 16 + from * elem, lane * 16 + (from + 1) * elem), at);
+            out.set(src2.subarray(lane * 16 + from * elem, lane * 16 + (from + 1) * elem), at + elem);
+          }
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
+      case 0x63: case 0x67: case 0x6b: { // vpacksswb / vpackuswb / vpackssdw
+        const info = this.modrm();
+        const from = opcode === 0x6b ? 4 : 2;
+        const outElem = from / 2;
+        const unsigned = opcode === 0x67;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        const v1 = new DataView(src1.buffer), v2 = new DataView(src2.buffer), vo = new DataView(out.buffer);
+        const read = (view, off) => from === 2 ? view.getInt16(off, true) : view.getInt32(off, true);
+        const write = (off, value) => {
+          if (outElem === 1) vo.setInt8(off, value);
+          else vo.setInt16(off, value, true);
+        };
+        const min = unsigned ? 0 : (outElem === 1 ? -128 : -32768);
+        const max = unsigned ? (outElem === 1 ? 255 : 65535) : (outElem === 1 ? 127 : 32767);
+        const perLaneSrc = 16 / from;
+        const perLaneOut = 16 / outElem;
+        for (let lane = 0; lane < total / 16; lane += 1) {
+          const outBase = lane * 16;
+          const inBase = lane * 16;
+          for (let i = 0; i < perLaneSrc; i += 1) {
+            const a = read(v1, inBase + i * from);
+            const b = read(v2, inBase + i * from);
+            write(outBase + i * outElem, Math.max(min, Math.min(max, a)));
+            write(outBase + (perLaneOut / 2 + i) * outElem, Math.max(min, Math.min(max, b)));
+          }
         }
         this.writeVecBytes(info.reg, out, total);
         return;

@@ -924,4 +924,102 @@ const HADD_BLOB = ''
   assert.deepEqual(read16(16), expectMul, 'vpmulhrsw256 结果不符');
 }
 
+
+/** AVX2 打包/解包与饱和：vpunpck*、vpacksswb/uswb/ssdw。 */
+const UNPACK_BLOB = ''
+  + '8b44240c8b4c24088b542404c5fe6f02c5fd6001c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fd6801c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fd6101c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fd6901c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fc1002c5fc1401c5fc1100c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fc1002c5fc1501c5fc1100c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fd6301c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fd6701c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fd6b01c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x201d0000;
+  runtime.memory.writeBytes(code, hexToBytes(UNPACK_BLOB));
+  const aAddr = 0x201e0000, bAddr = 0x201e0040, outAddr = 0x201e0080;
+  const writeBytes = (addr, values) => runtime.memory.writeBytes(addr, new Uint8Array(values));
+  const write16 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 2); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt16(i * 2, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const write32 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 4); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt32(i * 4, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const read16 = (count) => Array.from({ length: count }, (_, i) => {
+    const v = runtime.memory.readU16(outAddr + i * 2); return (v & 0x8000) ? v - 0x10000 : v;
+  });
+  const read32 = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU32(outAddr + i * 4) | 0);
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const a8 = Array.from({ length: 32 }, (_, i) => i);
+  const b8 = Array.from({ length: 32 }, (_, i) => 100 + i);
+  writeBytes(aAddr, a8); writeBytes(bAddr, b8);
+  call(0x00);
+  const expectLbw = [];
+  for (let lane = 0; lane < 2; lane += 1) for (let i = 0; i < 8; i += 1) expectLbw.push(a8[lane * 16 + i], b8[lane * 16 + i]);
+  assert.deepEqual(Array.from({ length: 32 }, (_, i) => runtime.memory.readU8(outAddr + i)), expectLbw, 'vpunpcklbw256 结果不符');
+  call(0x20);
+  const expectHbw = [];
+  for (let lane = 0; lane < 2; lane += 1) for (let i = 8; i < 16; i += 1) expectHbw.push(a8[lane * 16 + i], b8[lane * 16 + i]);
+  assert.deepEqual(Array.from({ length: 32 }, (_, i) => runtime.memory.readU8(outAddr + i)), expectHbw, 'vpunpckhbw256 结果不符');
+  const a16 = Array.from({ length: 16 }, (_, i) => i + 1), b16 = Array.from({ length: 16 }, (_, i) => 101 + i);
+  write16(aAddr, a16); write16(bAddr, b16);
+  call(0x40);
+  const expectLwd = [];
+  for (let lane = 0; lane < 2; lane += 1) for (let i = 0; i < 4; i += 1) expectLwd.push(a16[lane * 8 + i], b16[lane * 8 + i]);
+  assert.deepEqual(read16(16), expectLwd, 'vpunpcklwd256 结果不符');
+  call(0x60);
+  const expectHwd = [];
+  for (let lane = 0; lane < 2; lane += 1) for (let i = 4; i < 8; i += 1) expectHwd.push(a16[lane * 8 + i], b16[lane * 8 + i]);
+  assert.deepEqual(read16(16), expectHwd, 'vpunpckhwd256 结果不符');
+  const a32 = Array.from({ length: 8 }, (_, i) => i + 1), b32 = Array.from({ length: 8 }, (_, i) => 101 + i);
+  write32(aAddr, a32); write32(bAddr, b32);
+  call(0x80);
+  const expectLdq = [];
+  for (let lane = 0; lane < 2; lane += 1) for (let i = 0; i < 2; i += 1) expectLdq.push(a32[lane * 4 + i], b32[lane * 4 + i]);
+  assert.deepEqual(read32(8), expectLdq, 'vunpcklps256 结果不符');
+  call(0xa0);
+  const expectHdq = [];
+  for (let lane = 0; lane < 2; lane += 1) for (let i = 2; i < 4; i += 1) expectHdq.push(a32[lane * 4 + i], b32[lane * 4 + i]);
+  assert.deepEqual(read32(8), expectHdq, 'vunpckhps256 结果不符');
+  // pack
+  const pa16 = [100, 200, 300, -300, -129, 128, 0, 32767, 1, -1, 255, 256, -255, -256, 10, 20];
+  const pb16 = [101, 201, 301, -301, -128, 127, 5, 32766, 2, -2, 254, 257, -254, -257, 30, 40];
+  write16(aAddr, pa16); write16(bAddr, pb16);
+  call(0xc0);
+  const sat = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const expectedPack = new Array(32).fill(0);
+  for (let lane = 0; lane < 2; lane += 1) {
+    for (let i = 0; i < 8; i += 1) {
+      expectedPack[lane * 16 + i] = sat(pa16[lane * 8 + i], -128, 127) & 0xff;
+      expectedPack[lane * 16 + 8 + i] = sat(pb16[lane * 8 + i], -128, 127) & 0xff;
+    }
+  }
+  assert.deepEqual(Array.from({ length: 32 }, (_, i) => runtime.memory.readU8(outAddr + i)), expectedPack, 'vpacksswb256 结果不符');
+  call(0xe0);
+  for (let lane = 0; lane < 2; lane += 1) {
+    for (let i = 0; i < 8; i += 1) {
+      expectedPack[lane * 16 + i] = sat(pa16[lane * 8 + i], 0, 255);
+      expectedPack[lane * 16 + 8 + i] = sat(pb16[lane * 8 + i], 0, 255);
+    }
+  }
+  assert.deepEqual(Array.from({ length: 32 }, (_, i) => runtime.memory.readU8(outAddr + i)), expectedPack, 'vpackuswb256 结果不符');
+  const pa32 = [1000, -1000, 40000, -40000, 32767, -32768, 123456, -123456];
+  const pb32 = [-1, 1, 65536, -65536, 30000, -30000, 999999, -999999];
+  write32(aAddr, pa32); write32(bAddr, pb32);
+  call(0x100);
+  const expectedPackDw = [];
+  for (let lane = 0; lane < 2; lane += 1) {
+    for (let i = 0; i < 4; i += 1) expectedPackDw.push(sat(pa32[lane * 4 + i], -32768, 32767));
+    for (let i = 0; i < 4; i += 1) expectedPackDw.push(sat(pb32[lane * 4 + i], -32768, 32767));
+  }
+  assert.deepEqual(read16(16), expectedPackDw, 'vpackssdw256 结果不符');
+}
+
 console.log('native-x86-avx: ok');
