@@ -571,4 +571,41 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // ADDP：32 位与 16 位元素的两两相邻相加。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x2003b000;
+  const aAddr = 0x2003b200;
+  const bAddr = 0x2003b210;
+  const outAddr = 0x2003b080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d4100c03d00bca14e0000803dc0035fd62000c03d4100c03d00bc614e0000803dc0035fd6'));
+  const writeI32 = (addr, values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setInt32(i * 4, v, true));
+    runtime.memory.writeBytes(addr, buf);
+  };
+  const writeI16 = (addr, values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setInt16(i * 2, v, true));
+    runtime.memory.writeBytes(addr, buf);
+  };
+  const readI32 = () => Array.from({ length: 4 }, (_, i) => runtime.memory.readI32(outAddr + i * 4));
+  const readI16 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readI16(outAddr + i * 2));
+  writeI32(aAddr, [1, 2, 3, 4]);
+  writeI32(bAddr, [10, 20, 30, 40]);
+  runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+  runtime.callNative(MACHINE.AARCH64, codeAddr, [
+    { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+  ], 'V');
+  assert.deepEqual(readI32(), [3, 7, 30, 70], 'aarch64 ADDP 32 位结果不符');
+  writeI16(aAddr, [1, 2, 3, 4, 5, 6, 7, 8]);
+  writeI16(bAddr, [10, 20, 30, 40, 50, 60, 70, 80]);
+  runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+  runtime.callNative(MACHINE.AARCH64, codeAddr + 0x14, [
+    { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+  ], 'V');
+  assert.deepEqual(readI16(), [3, 7, 11, 15, 30, 70, 110, 150], 'aarch64 ADDP 16 位结果不符');
+}
+
 console.log('native-arm64-simd: ok');
