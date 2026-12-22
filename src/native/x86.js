@@ -2626,6 +2626,23 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x0e: case 0x0f: { // vtestps / vtestpd：只按各 lane 的符号位测试并设置 ZF/CF
+          const info = this.modrm();
+          const elem = opcode === 0x0e ? 4 : 8;
+          const src1 = this.vecBytes(info.reg, total);
+          const src2 = this.readVecBytes(info, total);
+          let andSign = 0;
+          let andnSign = 0;
+          for (let lane = 0; lane < total / elem; lane += 1) {
+            const s1 = src1[lane * elem + elem - 1] & 0x80;
+            const s2 = src2[lane * elem + elem - 1] & 0x80;
+            andSign |= s1 & s2;
+            andnSign |= (~s1 & 0x80) & s2;
+          }
+          this.zf = andSign === 0 ? 1 : 0;
+          this.cf = andnSign === 0 ? 1 : 0;
+          return;
+        }
         case 0x13: { // vcvtph2ps：每 16 位 half 转 float32
           const info = this.modrm();
           const halfBytes = total / 2;

@@ -1603,4 +1603,36 @@ const F16C_BLOB = ''
   assert.deepEqual(gotH, [0x3c00, 0xc000, 0x0000, 0x7bff, 0x7c00, 0x0001, 0x0000, 0x3555], 'vcvtps2ph256 结果不符');
 }
 
+
+/** AVX vtestps：只测试符号位，设置 ZF/CF。 */
+const VTESTPS_BLOB = ''
+  + '8b44240c8b4c24048b542408c5fc100231d2c4e27d0e010f94c28910c5f877c3'
+  + '8b44240c8b4c24088b542404c5fc100231d2c4e27d0e010f92c28910c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x203f0000;
+  runtime.memory.writeBytes(code, hexToBytes(VTESTPS_BLOB));
+  const aAddr = 0x20400000, bAddr = 0x20400040, outAddr = 0x20400080;
+  const writeU32 = (addr, values) => {
+    const bytes = new Uint8Array(32); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setUint32(i * 4, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const neg = 0xbf800000, pos = 0x3f800000;
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const cases = [
+    [Array(8).fill(neg), Array(8).fill(neg), 0, 0, 1],
+    [Array(8).fill(neg), Array(8).fill(pos), 1, 1, 1],
+    [Array(8).fill(pos), Array(8).fill(neg), 2, 1, 0],
+  ];
+  for (const [a, b, idx, ez, ec] of cases) {
+    writeU32(aAddr, a); writeU32(bAddr, b);
+    call(0x00);
+    assert.equal(runtime.memory.readU32(outAddr), ez, `vtestps ZF 用例 ${idx} 不符`);
+    call(0x20);
+    assert.equal(runtime.memory.readU32(outAddr), ec, `vtestps CF 用例 ${idx} 不符`);
+  }
+}
+
 console.log('native-x86-avx: ok');
