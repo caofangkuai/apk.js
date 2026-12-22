@@ -641,6 +641,7 @@ export class X86Cpu {
             || opcode === 0x60 || opcode === 0x61 || opcode === 0x62 || opcode === 0x6c
             || opcode === 0x68 || opcode === 0x69 || opcode === 0x6a || opcode === 0x6d
             || opcode === 0x51 || opcode === 0x58 || opcode === 0x59 || opcode === 0x5c || opcode === 0x5d || opcode === 0x5e || opcode === 0x5f
+            || opcode === 0xc6
             || opcode === 0xf5 || opcode === 0xe0 || opcode === 0xe3 || opcode === 0xf6 || opcode === 0xd5
             || opcode === 0xf8 || opcode === 0xf9 || opcode === 0xfc || opcode === 0xfd
             || opcode === 0xe4 || opcode === 0xe5 || opcode === 0xf4
@@ -2388,7 +2389,7 @@ export class X86Cpu {
             set(base + 3, get(src2, base + ((imm >> 6) & 3)));
           }
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecEvex(info.reg, out, total, vex, elem);
         return;
       }
       case 0xc2: { // vcmpps/pd（imm8 谓词）：结果 lane 全 1 或全 0；pp=2/3 为标量
