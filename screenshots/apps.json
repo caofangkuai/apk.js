@@ -161,6 +161,18 @@
           "steps": [
             { "click": "温度" }
           ]
+        },
+        {
+          "slug": "history",
+          "label": { "en": "History", "zh": "历史记录" },
+          "fresh": true,
+          "steps": [
+            { "click": "7" },
+            { "click": "+" },
+            { "click": "8" },
+            { "click": "=" },
+            { "click": "历史记录" }
+          ]
         }
       ]
     },
