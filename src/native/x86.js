@@ -638,8 +638,8 @@ export class X86Cpu {
           const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
             || opcode === 0x70 || opcode === 0x71 || opcode === 0x72 || opcode === 0x73 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef
             || opcode === 0x51 || opcode === 0x58 || opcode === 0x59 || opcode === 0x5c || opcode === 0x5d || opcode === 0x5e || opcode === 0x5f
-            || opcode === 0xf5))
-            || (mm === 2 && (opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
+            || opcode === 0xf5 || opcode === 0xe0 || opcode === 0xe3 || opcode === 0xf6))
+            || (mm === 2 && (opcode === 0x04 || opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
               || opcode === 0x1c || opcode === 0x1d || opcode === 0x1e
               || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
             || (mm === 3 && (opcode === 0x00 || opcode === 0x01 || opcode === 0x0f || opcode === 0x25));
@@ -2784,7 +2784,7 @@ export class X86Cpu {
             o.setBigUint64(i * 8, BigInt(sum), true);
           }
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecEvex(info.reg, out, total, vex, opcode === 0xe0 ? 1 : opcode === 0xe3 ? 2 : 8);
         return;
       }
       case 0x64: case 0x65: case 0x66: { // vpcmpgtb/w/d（有符号）
@@ -3040,7 +3040,7 @@ export class X86Cpu {
             const sum = a[i * 2] * vb.getInt8(i * 2) + a[i * 2 + 1] * vb.getInt8(i * 2 + 1);
             vo.setInt16(i * 2, Math.max(-32768, Math.min(32767, sum)), true);
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 2);
           return;
         }
         case 0x01: case 0x02: case 0x05: case 0x06: { // vphaddw/d、vphsubw/d
