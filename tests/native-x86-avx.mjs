@@ -2071,4 +2071,29 @@ const EVEXMASK6_BLOB = '8b4424108b4c24048b542408c5fe6f020fb654240cc5f892ca62f27d
   assert.deepEqual(Array.from({ length: 4 }, (_, i) => runtime.memory.readU64(outAddr + i * 8)), [4n,0n,2n,0n], 'EVEX 掩码 vpermq 结果不符');
 }
 
+
+/** EVEX 掩码 vpshufd / vpshufb。 */
+const EVEXMASK7_BLOB = '8b44240c8b4c24040fb6542408c5fb92ca62f17da970011bc5fe7f00c5f877c38b4424108b4c24088b542404c5fe6f02c4e1f9904c240c62f27da90001c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x206d0000;
+  runtime.memory.writeBytes(code, hexToBytes(EVEXMASK7_BLOB));
+  const aAddr = 0x206e0000, bAddr = 0x206e0040, outAddr = 0x206e0080;
+  const w32 = (addr, vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setUint32(i * 4, x, true)); runtime.memory.writeBytes(addr, b); };
+  w32(aAddr, [1,2,3,4,5,6,7,8]);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: 5 }, { size: 1, value: outAddr },
+  ], 'V');
+  assert.deepEqual(Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [4,0,2,0,0,0,0,0], 'EVEX 掩码 vpshufd 结果不符');
+  const aBytes = new Uint8Array(32); for (let i = 0; i < 32; i += 1) aBytes[i] = i;
+  runtime.memory.writeBytes(aAddr, aBytes); runtime.memory.writeBytes(bAddr, new Uint8Array(32));
+  runtime.callNative(MACHINE.I386, code + 0x20, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: 0x10001 }, { size: 1, value: outAddr },
+  ], 'V');
+  const got = Array.from({ length: 32 }, (_, i) => runtime.memory.readU8(outAddr + i));
+  assert.equal(got[0], 0, 'EVEX 掩码 vpshufb byte0 不符');
+  assert.equal(got[16], 16, 'EVEX 掩码 vpshufb byte16 不符');
+  assert.equal(got[1], 0, 'EVEX 掩码 vpshufb 未选 byte 未清零');
+}
+
 console.log('native-x86-avx: ok');

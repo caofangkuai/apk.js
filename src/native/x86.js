@@ -636,8 +636,8 @@ export class X86Cpu {
           if (w) this.operandSize = 64;
           const opcode = this.fetch8();
           const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
-            || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
-            || (mm === 2 && (opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
+            || opcode === 0x70 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
+            || (mm === 2 && (opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
               || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
             || (mm === 3 && (opcode === 0x00 || opcode === 0x01));
           if ((aaa !== 0 || z !== 0) && !maskAllowed) {
@@ -2321,13 +2321,24 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
-      case 0x92: case 0x93: { // kmovw（opmask 与 GPR/内存）
+      case 0x90: case 0x91: { // kmovd（opmask 与 GPR/内存）
         const info = this.modrm();
-        if (opcode === 0x92) {
-          const value = this.readRm(16, info);
+        if (opcode === 0x90) {
+          const value = this.readRm(32, info);
           this.k[info.reg & 7] = BigInt.asUintN(64, value);
         } else {
           this.writeRm(32, info, this.k[info.reg & 7]);
+        }
+        return;
+      }
+      case 0x92: case 0x93: { // kmovb/w/d/q（opmask 与 GPR/内存）
+        const info = this.modrm();
+        const size = vex.pp === 3 ? (vex.w ? 64 : 32) : vex.pp === 1 ? 8 : 16;
+        if (opcode === 0x92) {
+          const value = this.readRm(size, info);
+          this.k[info.reg & 7] = BigInt.asUintN(64, value);
+        } else {
+          this.writeRm(size, info, this.k[info.reg & 7]);
         }
         return;
       }
@@ -2979,7 +2990,7 @@ export class X86Cpu {
             }
           }
         }
-        this.writeVecBytes(info.reg, out, total);
+        this.writeVecEvex(info.reg, out, total, vex, vex.pp === 1 ? 4 : 2);
         return;
       }
       case 0x77: { // vzeroupper / vzeroall
@@ -3008,7 +3019,7 @@ export class X86Cpu {
               out[half * 16 + i] = (c & 0x80) ? 0 : data[half * 16 + (c & 0x0f)];
             }
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 1);
           return;
         }
         case 0x04: { // vpmaddubsw：无符号字节 × 有符号字节，成对相加并饱和到 int16
