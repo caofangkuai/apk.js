@@ -2019,6 +2019,21 @@ export class Arm64Cpu {
       }
       return;
     }
+    if (opcode6 === 0x1f) { // FABS（u=0）/ FNEG（u=1）
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const value = this.simdFloatLane(rn, elemBits, lane);
+        this.simdSetFloatLane(rd, elemBits, lane, u === 0 ? Math.abs(value) : -value);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
+    if (opcode6 === 0x3f) { // FSQRT
+      for (let lane = 0; lane < lanes; lane += 1) {
+        this.simdSetFloatLane(rd, elemBits, lane, Math.sqrt(this.simdFloatLane(rn, elemBits, lane)));
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode6 === 0x17) { // ABS（u=0）/ NEG（u=1）
       for (let lane = 0; lane < lanes; lane += 1) {
         const raw = this.getSimdLane(rn, elemBits, lane);

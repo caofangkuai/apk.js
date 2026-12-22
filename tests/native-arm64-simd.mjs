@@ -406,4 +406,41 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // 浮点向量 FABS / FNEG / FSQRT（32 位）。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20037000;
+  const inAddr = 0x20037200;
+  const outAddr = 0x20037080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d00f8a04e0000803dc0035fd62000c03d00f8a06e0000803dc0035fd62000c03d00f8a16e0000803dc0035fd6'));
+  const writeF32 = (values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setFloat32(i * 4, v, true));
+    runtime.memory.writeBytes(inAddr, buf);
+  };
+  const readHex = () => {
+    const actual = new Uint8Array(16);
+    for (let i = 0; i < 16; i += 1) actual[i] = runtime.memory.readU8(outAddr + i);
+    return bytesToHex(actual);
+  };
+  const expectF32 = (values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setFloat32(i * 4, v, true));
+    return bytesToHex(buf);
+  };
+  for (const [offset, values, expected] of [
+    [0x00, [-1.5, 2.5, -3.5, 4.5], expectF32([1.5, 2.5, 3.5, 4.5])],
+    [0x10, [-1.5, 2.5, -3.5, 4.5], expectF32([1.5, -2.5, 3.5, -4.5])],
+    [0x20, [1, 4, 9, 16], expectF32([1, 2, 3, 4])],
+  ]) {
+    writeF32(values);
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    assert.equal(readHex(), expected, `aarch64 浮点向量 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');
