@@ -990,4 +990,31 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // SRSHR / SRSRA / SSRA：16 位有符号舍入右移与累加。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const outAddr = 0x20047080;
+  const inAddr = 0x20047200;
+  const src = new Uint8Array(16); const sv = new DataView(src.buffer);
+  [-2, 3, -4, 5, 6, -7, 8, 9].forEach((v, i) => sv.setInt16(i * 2, v, true));
+  runtime.memory.writeBytes(inAddr, src);
+  const accBuf = new Uint8Array(16); const av = new DataView(accBuf.buffer);
+  [10, 20, 30, 40, 50, 60, 70, 80].forEach((v, i) => av.setInt16(i * 2, v, true));
+  const readI16 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readI16(outAddr + i * 2));
+  const cases = [
+    [0x20047000, '2000c03d00241e4f0000803dc0035fd6', false, [0, 1, -1, 1, 2, -2, 2, 2]],
+    [0x20047020, '0000c03d2100c03d20341e4f0000803dc0035fd6', true, [10, 21, 29, 41, 52, 58, 72, 82]],
+    [0x20047040, '0000c03d2100c03d20141e4f0000803dc0035fd6', true, [9, 20, 29, 41, 51, 58, 72, 82]],
+  ];
+  for (const [codeAddr, hex, useAcc, expected] of cases) {
+    runtime.memory.writeBytes(codeAddr, hexToBytes(hex));
+    if (useAcc) runtime.memory.writeBytes(outAddr, accBuf);
+    runtime.callNative(MACHINE.AARCH64, codeAddr, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    assert.deepEqual(readI16(), expected, `aarch64 SRSHR/SRSRA/SSRA 0x${codeAddr.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

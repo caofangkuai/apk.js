@@ -1572,6 +1572,13 @@ export class Arm64Cpu {
       return;
     }
     if (immediateForm && ((instr >>> 16) & 0x7f) !== 0
+      && (((instr >>> 10) & 0x3f) === 0x09 || ((instr >>> 10) & 0x3f) === 0x05
+        || ((instr >>> 10) & 0x3f) === 0x0d)) {
+      const op6 = (instr >>> 10) & 0x3f;
+      this.simdShiftRightAccumulate(instr, op6 === 0x09 || op6 === 0x0d, op6 === 0x05 || op6 === 0x0d);
+      return;
+    }
+    if (immediateForm && ((instr >>> 16) & 0x7f) !== 0
       && (((instr >>> 10) & 0x3f) === 0x21 || ((instr >>> 10) & 0x3f) === 0x23)) {
       this.simdShiftNarrow(instr, ((instr >>> 10) & 0x3f) === 0x23);
       return;
@@ -1627,6 +1634,33 @@ export class Arm64Cpu {
    * 此时低 64 位保持）；Q=0 写完后清零目标高 64 位。imm=源位数-右移量，
    * 因此源位数是 imm 最高位对应 2 的幂的两倍。
    */
+  /**
+   * 有/无符号舍入右移与右移累加（SRSHR/URSHR、SSRA/USRA、SRSRA/URSRA）。
+   * 右侧立即数解码同 SSHR：bits 为 imm 最高位对应 2 的幂，shift = 2*bits - imm。
+   */
+  simdShiftRightAccumulate(instr, rounded, accumulate) {
+    const q = (instr >>> 30) & 1;
+    const u = (instr >>> 29) & 1;
+    const imm = (instr >>> 16) & 0x7f;
+    const bits = 1 << (31 - Math.clz32(imm));
+    if (bits < 8 || bits > 64) throw new Error(`未实现的 A64 舍入移位 ${bits} 位`);
+    const shift = 2 * bits - imm;
+    const lanes = (q ? 128 : 64) / bits;
+    const rn = (instr >>> 5) & 0x1f;
+    const rd = instr & 0x1f;
+    const roundConst = rounded ? 1n << BigInt(shift - 1) : 0n;
+    const outputs = [];
+    for (let lane = 0; lane < lanes; lane += 1) {
+      let value = this.getSimdLane(rn, bits, lane);
+      value = (u === 1 ? value : BigInt.asIntN(bits, value)) + roundConst;
+      value >>= BigInt(shift);
+      if (accumulate) value += this.getSimdLane(rd, bits, lane);
+      outputs.push(value);
+    }
+    for (let lane = 0; lane < lanes; lane += 1) this.setSimdLane(rd, bits, lane, outputs[lane]);
+    if (!q) this.zeroSimdUpper(rd, 64);
+  }
+
   simdShiftNarrow(instr, round) {
     const q = (instr >>> 30) & 1;
     const imm = (instr >>> 16) & 0x7f;
