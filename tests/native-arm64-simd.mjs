@@ -683,4 +683,28 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // SADDLP / UADDLP：相邻元素相加并扩展到 32 位。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x2003e000;
+  const inAddr = 0x2003e200;
+  const outAddr = 0x2003e080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d0028604e0000803dc0035fd62000c03d0028606e0000803dc0035fd6'));
+  const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+  [-2, 3, -4, 5, 6, -7, 8, 9].forEach((v, i) => dv.setInt16(i * 2, v, true));
+  runtime.memory.writeBytes(inAddr, buf);
+  const readI32 = () => Array.from({ length: 4 }, (_, i) => runtime.memory.readI32(outAddr + i * 4));
+  runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+  runtime.callNative(MACHINE.AARCH64, codeAddr, [
+    { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+  ], 'V');
+  assert.deepEqual(readI32(), [1, 1, -1, 17], 'aarch64 SADDLP 结果不符');
+  runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+  runtime.callNative(MACHINE.AARCH64, codeAddr + 0x10, [
+    { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+  ], 'V');
+  assert.deepEqual(readI32(), [65537, 65537, 65535, 17], 'aarch64 UADDLP 结果不符');
+}
+
 console.log('native-arm64-simd: ok');

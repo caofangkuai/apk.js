@@ -2062,6 +2062,23 @@ export class Arm64Cpu {
   simdTwoRegMisc(instr, ctx) {
     const { q, u, elemBits, lanes, rn, rd, opcode } = ctx;
     const opcode6 = (((instr >>> 16) & 1) << 5) | opcode;
+    if (opcode6 === 0x05) { // SADDLP / UADDLP：相邻两元素相加并扩展到宽一倍元素
+      if (elemBits >= 64) throw new Error(`未实现的 A64 ADDLP ${elemBits} 位`);
+      const wideBits = elemBits * 2;
+      const srcLanes = lanes;
+      const dstLanes = srcLanes / 2;
+      const source = [];
+      for (let lane = 0; lane < srcLanes; lane += 1) {
+        const raw = this.getSimdLane(rn, elemBits, lane);
+        source.push(u === 1 ? raw : BigInt.asIntN(elemBits, raw));
+      }
+      for (let lane = 0; lane < dstLanes; lane += 1) {
+        const sum = source[lane * 2] + source[lane * 2 + 1];
+        this.setSimdLane(rd, wideBits, lane, sum);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode6 === 0x31 || opcode6 === 0x33) {
       // FRINTN/P/A（0x31）与 FRINTM/Z/X/I（0x33），U 与 bit23 区分。
       const bits = ((instr >>> 22) & 1) ? 64 : 32;
