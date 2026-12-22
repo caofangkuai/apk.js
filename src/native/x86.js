@@ -3313,6 +3313,21 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x22: { // vpinsrd / vpinsrq：从 GPR/内存插入一个 dword/qword
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const elem = vex.w ? 8 : 4;
+          const val = info.isReg
+            ? this.readReg(info.rm, vex.w ? 64 : 32)
+            : (vex.w ? this.readU64(info.addr) : BigInt(this.readU32(info.addr)));
+          const out = this.vecBytes(vex.vvvv, 16);
+          const dstIdx = elem === 8 ? (imm & 1) : (imm & 3);
+          const ov = new DataView(out.buffer);
+          if (elem === 8) ov.setBigUint64(dstIdx * 8, BigInt.asUintN(64, val), true);
+          else ov.setUint32(dstIdx * 4, Number(val & 0xffffffffn), true);
+          this.writeVecBytes(info.reg, out, 16);
+          return;
+        }
         case 0x21: { // vinsertps：src1 复制后插入 src2 的一个 dword，再按 imm 低位清零
           const info = this.modrm();
           const imm = this.fetch8();

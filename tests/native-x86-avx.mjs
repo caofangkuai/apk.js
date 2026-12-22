@@ -1803,4 +1803,18 @@ const HORIZ_BLOB = '8b4424088b4c2404c5fc1001c5ff7c008b44240cc5fc1100c5f877c39090
   call(0xa0); assert.deepEqual(readF64(), [-9,22,-27,44], 'vaddsubpd 结果不符');
 }
 
+
+/** VEX vpinsrd。 */
+const PINSRD_BLOB = '8b44240c8b4c24048b542408c5f810028b09c4e37922c102c5f81100c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x204f0000;
+  runtime.memory.writeBytes(code, hexToBytes(PINSRD_BLOB));
+  const srcAddr = 0x20500000, aAddr = 0x20500040, outAddr = 0x20500080;
+  const w32 = (addr, vals) => { const b = new Uint8Array(vals.length * 4); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setUint32(i * 4, x, true)); runtime.memory.writeBytes(addr, b); };
+  w32(srcAddr, [99]); w32(aAddr, [1, 2, 3, 4]);
+  runtime.callNative(MACHINE.I386, code, [{ size: 1, value: srcAddr }, { size: 1, value: aAddr }, { size: 1, value: outAddr }], 'V');
+  assert.deepEqual(Array.from({ length: 4 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [1, 2, 99, 4], 'vpinsrd 结果不符');
+}
+
 console.log('native-x86-avx: ok');
