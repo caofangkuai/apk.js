@@ -507,4 +507,68 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // 浮点向量算术与比较：FADD/FSUB/FMUL/FDIV/FMAX/FMIN + FCMEQ/FCMGE/FCMGT。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const opsCode = 0x2003a000;
+  const maxCode = 0x2003a080;
+  const cmpCode = 0x2003a100;
+  const outAddr = 0x2003a200;
+  const aAddr = 0x2003a300;
+  const bAddr = 0x2003a310;
+  runtime.memory.writeBytes(opsCode, hexToBytes('2000c03d4100c03d00d4a14e0000803dc0035fd62000c03d4100c03d00dc216e0000803dc0035fd62000c03d4100c03d00fc216e0000803dc0035fd6'));
+  runtime.memory.writeBytes(maxCode, hexToBytes('2000c03d4100c03d00f4214e0000803dc0035fd62000c03d4100c03d00f4a14e0000803dc0035fd62000c03d4100c03d00d4214e0000803dc0035fd6'));
+  runtime.memory.writeBytes(cmpCode, hexToBytes('2000c03d4100c03d00e4214e0000803dc0035fd62000c03d4100c03d00e4a16e0000803dc0035fd62000c03d4100c03d00e4216e0000803dc0035fd6'));
+  const writeF32 = (addr, values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setFloat32(i * 4, v, true));
+    runtime.memory.writeBytes(addr, buf);
+  };
+  const readF32 = () => Array.from({ length: 4 }, (_, i) => {
+    const raw = runtime.memory.readU32(outAddr + i * 4);
+    const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true);
+    return new DataView(t.buffer).getFloat32(0, true);
+  });
+  const expectU32 = (values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setUint32(i * 4, v >>> 0, true));
+    return bytesToHex(buf);
+  };
+  const readHex = () => {
+    const actual = new Uint8Array(16);
+    for (let i = 0; i < 16; i += 1) actual[i] = runtime.memory.readU8(outAddr + i);
+    return bytesToHex(actual);
+  };
+  writeF32(aAddr, [1, 2, 3, 4]);
+  writeF32(bAddr, [2, 2, 2, 2]);
+  const fpCases = [
+    [opsCode + 0x00, [-1, 0, 1, 2]],
+    [opsCode + 0x14, [2, 4, 6, 8]],
+    [opsCode + 0x28, [0.5, 1, 1.5, 2]],
+    [maxCode + 0x00, [2, 2, 3, 4]],
+    [maxCode + 0x14, [1, 2, 2, 2]],
+    [maxCode + 0x28, [3, 4, 5, 6]],
+  ];
+  for (const [addr, expected] of fpCases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, addr, [
+      { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+    ], 'V');
+    assert.deepEqual(readF32(), expected, `aarch64 浮点算术 0x${(addr & 0xff).toString(16)} 结果不符`);
+  }
+  const cmpCases = [
+    [cmpCode + 0x00, [0, 0xffffffff, 0, 0]],
+    [cmpCode + 0x14, [0, 0, 0xffffffff, 0xffffffff]],
+    [cmpCode + 0x28, [0, 0xffffffff, 0xffffffff, 0xffffffff]],
+  ];
+  for (const [addr, expected] of cmpCases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, addr, [
+      { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+    ], 'V');
+    assert.equal(readHex(), expectU32(expected), `aarch64 浮点比较 0x${(addr & 0xff).toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

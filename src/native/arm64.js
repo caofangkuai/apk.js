@@ -2003,18 +2003,45 @@ export class Arm64Cpu {
       if (!q) this.zeroSimdUpper(rd, 64);
       return;
     }
-    if (opcode === 0x1a || opcode === 0x1b || opcode === 0x1c || opcode === 0x1d) {
-      // 浮点：FADD/FSUB、FMUL/FDIV、FMAX/FMIN
-      for (let lane = 0; lane < lanes; lane += 1) {
-        const a = this.simdFloatLane(rn, elemBits, lane);
-        const b = this.simdFloatLane(rm, elemBits, lane);
+    if (opcode === 0x1a || opcode === 0x1b || opcode === 0x1f
+      || opcode === 0x1e || opcode === 0x18) {
+      // 浮点算术：FADD/FSUB(0x1a)、FMUL(0x1b)、FDIV(0x1f)、
+      // FMAX/FMIN(0x1e)、FMAXNM/FMINNM(0x18)。bit23 是减/取小标志，bit22 是 64 位标志。
+      const bits = (instr >>> 22) & 1 ? 64 : 32;
+      const fpLanes = (q ? 128 : 64) / bits;
+      const isSub = ((instr >>> 23) & 1) !== 0;
+      for (let lane = 0; lane < fpLanes; lane += 1) {
+        const a = this.simdFloatLane(rn, bits, lane);
+        const b = this.simdFloatLane(rm, bits, lane);
         let value;
-        if (opcode === 0x1a) value = u === 0 ? a + b : a - b;
-        else if (opcode === 0x1b) value = u === 0 ? a * b : a / b;
-        else if (opcode === 0x1c) value = u === 0 ? Math.max(a, b) : Math.min(a, b);
-        else value = u === 0 ? Math.min(a, b) : Math.max(a, b);
-        this.simdSetFloatLane(rd, elemBits, lane, value);
+        if (opcode === 0x1a) value = isSub ? a - b : a + b;
+        else if (opcode === 0x1b) value = a * b;
+        else if (opcode === 0x1f) value = a / b;
+        else if (opcode === 0x18) {
+          if (Number.isNaN(a)) value = b;
+          else if (Number.isNaN(b)) value = a;
+          else value = isSub ? Math.min(a, b) : Math.max(a, b);
+        } else value = isSub ? Math.min(a, b) : Math.max(a, b);
+        this.simdSetFloatLane(rd, bits, lane, value);
       }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
+    if (opcode === 0x1c) {
+      // 浮点比较：FCMEQ（U=0）/ FCMGE（U=1,bit23=0）/ FCMGT（U=1,bit23=1）
+      const bits = (instr >>> 22) & 1 ? 64 : 32;
+      const fpLanes = (q ? 128 : 64) / bits;
+      const mask = (1n << BigInt(bits)) - 1n;
+      const gt = ((instr >>> 23) & 1) !== 0;
+      for (let lane = 0; lane < fpLanes; lane += 1) {
+        const a = this.simdFloatLane(rn, bits, lane);
+        const b = this.simdFloatLane(rm, bits, lane);
+        let hit;
+        if (u === 0) hit = a === b;
+        else hit = gt ? a > b : a >= b;
+        this.setSimdLane(rd, bits, lane, hit ? mask : 0n);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
       return;
     }
     throw new Error(`未实现的 AArch64 向量三同源指令 0x${(instr >>> 0).toString(16)}`);
