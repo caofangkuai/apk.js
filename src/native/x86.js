@@ -637,8 +637,9 @@ export class X86Cpu {
           const opcode = this.fetch8();
           const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
             || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
-            || (mm === 2 && (opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
-              || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f));
+            || (mm === 2 && (opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
+              || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
+            || (mm === 3 && (opcode === 0x00 || opcode === 0x01));
           if ((aaa !== 0 || z !== 0) && !maskAllowed) {
             throw new Error(`暂不支持该指令的 EVEX 掩码 @0x${(this.rip - 5).toString(16)}`);
           }
@@ -3186,7 +3187,7 @@ export class X86Cpu {
           const dst = new Int32Array(out.buffer);
           const lanes = total / 4;
           for (let i = 0; i < lanes; i += 1) dst[i] = src[index[i] & (lanes - 1)];
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 4);
           return;
         }
         case 0x45: case 0x46: case 0x47: { // vpsrlvd / vpsravd / vpsllvd；W=1 时 45/47 是 64 位变体
@@ -3592,7 +3593,7 @@ export class X86Cpu {
             const sel = (imm >> (i * 2)) & 3;
             out.set(src.subarray(sel * 8, sel * 8 + 8), i * 8);
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, 8);
           return;
         }
         case 0x02: case 0x0c: { // vpblendd / vpblendps：imm 的位逐个选 32 位元素（256 位用 8 位）
