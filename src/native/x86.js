@@ -2132,6 +2132,39 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0xc6: { // vshufps / vshufpd
+        const info = this.modrm();
+        const imm = this.fetch8();
+        const isPd = vex.pp === 1;
+        const elem = isPd ? 8 : 4;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        const get = (b, i) => {
+          const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+          return isPd ? dv.getBigUint64(i * 8, true) : BigInt(dv.getUint32(i * 4, true));
+        };
+        const set = (i, v) => {
+          const dv = new DataView(out.buffer);
+          if (isPd) dv.setBigUint64(i * 8, v, true); else dv.setUint32(i * 4, Number(v), true);
+        };
+        for (let half = 0; half < total / 16; half += 1) {
+          if (isPd) {
+            const bits = (imm >> (half * 2)) & 3;
+            const base = half * 2;
+            set(base, get(src1, base + (bits & 1)));
+            set(base + 1, get(src2, base + ((bits >> 1) & 1)));
+          } else {
+            const base = half * 4;
+            set(base, get(src1, base + (imm & 3)));
+            set(base + 1, get(src1, base + ((imm >> 2) & 3)));
+            set(base + 2, get(src2, base + ((imm >> 4) & 3)));
+            set(base + 3, get(src2, base + ((imm >> 6) & 3)));
+          }
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
       case 0xc2: { // vcmpps/pd（imm8 谓词）：结果 lane 全 1 或全 0；pp=2/3 为标量
         const info = this.modrm();
         const imm = this.fetch8();

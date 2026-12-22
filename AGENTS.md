@@ -212,6 +212,7 @@ node tools/bench-native.mjs                   # 原生解释器吞吐（3D 页�
 - **VEX vcmp 修正（`tests/native-x86-avx.mjs`）**：`vcmpps/pd` 的 packed/scalar 与元素宽度改由 VEX.pp 判定（VEX 2 字节形式没有 W），修复 `vcmppd` 被当成标量且输出截断的问题；新增 packed double 夹具，验证比较掩码。
 - **VEX 整数/双精度转换（`tests/native-x86-avx.mjs`）**：`vcvtdq2pd`（0F E6 pp=2）、`vcvtpd2dq`（pp=3）与 `vcvttpd2dq`（pp=1）已实现，按 VEX.L 支持 128/256 位；`vcvtpd2dq` 就近取偶、`vcvttpd2dq` 截断，越界/NaN 写 `0x80000000`；夹具覆盖四 lane。
 - **VEX 标量整数/浮点转换（`tests/native-x86-avx.mjs`）**：`vcvtsi2ss/sd`（0F 0x2A，pp=2/3）、`vcvttss/sd2si` 与 `vcvtss/sd2si`（0x2C/0x2D）已实现，支持 W=0/1 的 32/64 位整数，标量舍入用就近取偶/截断，越界/NaN 写整数不定值；夹具覆盖 `3.5→4/3` 与 `42→42.0`。
+- **VEX 混洗（`tests/native-x86-avx.mjs`）**：`vshufps`/`vshufpd`（VEX 0F 0xC6，pp=0/1）已实现；`vshufps` 每个 128 位通道按 imm 选 src1/src2 的 dword，`vshufpd` 每个通道用 imm bits0-1/bits2-3 分别选左右 qword；夹具验证 256 位。
 - **AVX2 gather（`tests/native-x86-avx.mjs`）**：`vpgatherdd`（0F 38 90 W=0）已支持 VSIB 向量索引寻址：`vsib()` 单独解析 SIB.index 的向量寄存器、scale、base+disp；按 mask lane 符号位条件读取并保留未选目标 lane，完成后清零 mask 寄存器；`vpgatherdq`（W=1、0x90）、`vpgatherqq`（W=1、0x91）与 `vpgatherqd`（W=0、0x91）也已实现，AVX2 四个 gather 变体齐全，只剩 EVEX 版本未实现。夹具来自 clang `-mavx2` i386 内联汇编，覆盖部分 mask/索引 0..15/out-of-line 目标以及 64 位索引/32 位数据。
 - **基准机器的噪声口径**：本轮在 4 核容器里跑 `bench-native`，同一份代码连续两次能差 ±10%（108 vs 119ns/指令），比原开发机的 ±2% 大得多，而且绝对值慢 3~4 倍（~120ns vs ~34ns/指令）。在这种环境下 3% 的门槛无法用 3 轮判定；要么先把机器负载清干净（`uptime` 的 1 分钟负载 < 0.5、没有并行的 `capture-screenshots` / `smoke`）再跑，要么把轮数加到 ≥6 并只看中位数。
 - **覆盖率基线**：599 个类 / 14848 个方法键（`npm run docs:coverage`；新增 Preference* 等宿主类）。
