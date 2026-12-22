@@ -13788,6 +13788,27 @@ function preferenceLocalAttrName(attr) {
   return idx >= 0 ? name.slice(idx + 1) : name;
 }
 
+function preferenceArrayValues(vm, id) {
+  const entry = vm?.apk?.resourceTable?.getEntry?.(id >>> 0);
+  const items = entry?.value?.items || entry?.bag?.items;
+  if (!items) return [];
+  const out = [];
+  for (const [, item] of items) {
+    if (typeof item === 'string') out.push(item);
+    else if (item && typeof item === 'object' && item.reference !== undefined) {
+      const resolved = vm.resources?.getString?.(item.reference >>> 0)
+        ?? vm.resources?.resolve?.(item.reference >>> 0)
+        ?? '';
+      out.push(String(resolved));
+    } else if (typeof item === 'number') {
+      out.push(vm.resources?.getString?.(item >>> 0) ?? String(item));
+    } else if (item && typeof item === 'object' && item.string !== undefined) {
+      out.push(String(item.string));
+    } else out.push(String(item ?? ''));
+  }
+  return out;
+}
+
 function preferenceAttr(vm, node, name) {
   if (!node?.attrs) return undefined;
   const attr = node.attrs.find((a) => preferenceLocalAttrName(a) === name);
@@ -13796,7 +13817,8 @@ function preferenceAttr(vm, node, name) {
   if (value && typeof value === 'object' && value.reference !== undefined) {
     const id = value.reference >>> 0;
     const entry = vm?.apk?.resourceTable?.getEntry?.(id);
-    if (entry?.typeName === 'string' || entry?.typeName === 'array') {
+    if (entry?.typeName === 'array') return preferenceArrayValues(vm, id);
+    if (entry?.typeName === 'string') {
       return vm.resources.getText ? vm.resources.getText(id) : vm.resources.getString(id);
     }
     return vm.resources.resolve?.(id) ?? value;
@@ -13804,7 +13826,8 @@ function preferenceAttr(vm, node, name) {
   if (typeof value === 'number' && (attr.dataType & 0xff) === 0x01) {
     const id = value >>> 0;
     const entry = vm?.apk?.resourceTable?.getEntry?.(id);
-    if (entry?.typeName === 'string' || entry?.typeName === 'array') {
+    if (entry?.typeName === 'array') return preferenceArrayValues(vm, id);
+    if (entry?.typeName === 'string') {
       return vm.resources.getText ? vm.resources.getText(id) : vm.resources.getString(id);
     }
     return vm.resources.resolve?.(id) ?? value;
@@ -13842,6 +13865,7 @@ function makePreferenceObject(vm, descriptor, parent) {
     checked: false,
     value: null,
     listener: null,
+    descriptor,
   };
   object.$peer = peer;
   return object;
@@ -13867,7 +13891,8 @@ function buildPreferenceTree(vm, node, parentObject) {
   const object = makePreferenceObject(vm, descriptor, parentObject);
   const peer = object.$peer;
   peer.title = preferenceAttrText(vm, node, 'title', '');
-  peer.summary = preferenceAttrText(vm, node, 'summary', '');
+  const summaryText = preferenceAttrText(vm, node, 'summary', '');
+  peer.summary = summaryText === 'null' || summaryText === 'undefined' ? '' : summaryText;
   const key = preferenceAttr(vm, node, 'key');
   peer.key = key === undefined || key === null ? null : String(key);
   const defaultValue = preferenceAttrValue(vm, node, 'defaultValue');
@@ -13876,6 +13901,13 @@ function buildPreferenceTree(vm, node, parentObject) {
     peer.value = defaultValue;
     if (typeof defaultValue === 'boolean') peer.checked = defaultValue;
     if (typeof defaultValue === 'number') peer.checked = defaultValue !== 0;
+  }
+  if (descriptor.endsWith('/ListPreference;')) {
+    const entries = preferenceAttr(vm, node, 'entries');
+    const entryValues = preferenceAttr(vm, node, 'entryValues');
+    peer.entries = Array.isArray(entries) ? entries.map(String) : [];
+    peer.entryValues = Array.isArray(entryValues) ? entryValues.map(String) : [];
+    peer.value = peer.value === undefined || peer.value === null ? null : String(peer.value);
   }
   const children = node.children || [];
   for (const childNode of children) {
@@ -13929,10 +13961,53 @@ function preferenceApplyXmlTree(object, vm) {
   }
 }
 
-function preferenceSpinnerText(vm, pref) {
-  const peer = pref?.$peer || pref || {};
+function preferenceListEntryText(peer) {
+  const values = Array.isArray(peer.entryValues) ? peer.entryValues : [];
+  const entries = Array.isArray(peer.entries) ? peer.entries : [];
+  const index = values.indexOf(peer.value === undefined || peer.value === null ? '' : String(peer.value));
+  if (index >= 0 && entries[index] !== undefined) return entries[index];
   if (peer.value !== undefined && peer.value !== null) return String(peer.value);
-  return '';
+  return entries.length ? entries[0] : '';
+}
+
+function preferencePersistString(vm, key, value) {
+  if (!key) return;
+  try {
+    const prefs = sharedPreferencesFor(vm, `${vm.packageName || 'app'}_preferences`);
+    const editor = vm.invokeByName('edit', '()Landroid/content/SharedPreferences$Editor;', prefs, []);
+    vm.invokeByName('putString', '(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;', editor, [String(key), String(value)]);
+    vm.invokeByName('apply', '()V', editor, []);
+  } catch (_error) {
+    void _error;
+  }
+}
+
+function preferenceChooseList(vm, pref, peer, valueView) {
+  const entries = Array.isArray(peer.entries) ? peer.entries : [];
+  if (!entries.length) return;
+  dialogShow({
+    vm,
+    title: peer.title || '',
+    items: entries,
+    cancelable: true,
+    onItemSelected: (index) => {
+      const value = peer.entryValues?.[index] ?? entries[index];
+      if (peer.listener) {
+        try {
+          const accepted = vm.invokeInterface(peer.listener, 'onPreferenceChange',
+            '(Landroid/preference/Preference;Ljava/lang/Object;)Z', [pref, String(value)]);
+          if (accepted === 0 || accepted === false) return;
+        } catch (_error) { void _error; }
+      }
+      peer.value = String(value);
+      preferencePersistString(vm, peer.key, peer.value);
+      if (valueView) {
+        valueView.text = entries[index] ?? String(value);
+        valueView.invalidate();
+      }
+      vm.screen?.invalidate?.();
+    },
+  });
 }
 
 function preferencePersistBoolean(vm, key, value) {
@@ -13997,14 +14072,18 @@ function preferenceRow(vm, pref, density) {
     summary.layoutParams = { width: -1, height: -2, weight: 0, gravity: -1, leftMargin: 0, topMargin: Math.round(2 * density), rightMargin: 0, bottomMargin: 0 };
     row.addView(summary);
   }
-  const value = pref?.$descriptor?.includes('ListPreference') ? preferenceSpinnerText(vm, pref) : '';
-  if (value) {
-    const valueView = new TextView({ vm });
-    valueView.text = value;
+  const isList = String(pref?.$descriptor || peer.descriptor || '').includes('/ListPreference;');
+  let valueView = null;
+  if (isList && (peer.entries?.length || peer.entryValues?.length)) {
+    valueView = new TextView({ vm });
+    valueView.text = preferenceListEntryText(peer);
     valueView.textSize = Math.round(13 * density);
     valueView.textColor = 0xff01946f;
     valueView.layoutParams = { width: -1, height: -2, weight: 0, gravity: -1, leftMargin: 0, topMargin: Math.round(2 * density), rightMargin: 0, bottomMargin: 0 };
     row.addView(valueView);
+  }
+  if (isList && peer.key && peer.entries?.length) {
+    row.setOnClickListener(() => preferenceChooseList(vm, pref, peer, valueView));
   }
   return row;
 }
@@ -14069,10 +14148,10 @@ const PREFERENCE_SIMPLE_METHODS = {
   'getKey()Ljava/lang/String;': (self) => self.key ?? null,
   'setKey(Ljava/lang/String;)V': (self, [key]) => { self.key = key ?? null; },
   'getTitle()Ljava/lang/CharSequence;': (self) => self.title ?? null,
-  'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = jsString(title); },
+  'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = title === null || title === undefined ? '' : jsString(title); },
   'setTitle(I)V': (self, [resId], vm) => { self.title = vm.resources.getString(resId >>> 0); },
   'getSummary()Ljava/lang/CharSequence;': (self) => self.summary ?? null,
-  'setSummary(Ljava/lang/CharSequence;)V': (self, [summary]) => { self.summary = jsString(summary); },
+  'setSummary(Ljava/lang/CharSequence;)V': (self, [summary]) => { self.summary = summary === null || summary === undefined ? '' : jsString(summary); },
   'setSummary(I)V': (self, [resId], vm) => { self.summary = vm.resources.getString(resId >>> 0); },
   'getContext()Landroid/content/Context;': (self, _args, vm) => self.context ?? self.vm?.contextObject ?? vm?.contextObject ?? null,
   'setEnabled(Z)V': (self, [value]) => { self.enabled = !!value; },
@@ -14151,6 +14230,13 @@ function preferenceDefinitions(defs) {
       super: superDesc,
       methods: {
         ...PREFERENCE_SIMPLE_METHODS,
+        'findIndexOfValue(Ljava/lang/String;)I': (self, [value]) =>
+          (Array.isArray(self.entryValues) ? self.entryValues : []).indexOf(jsString(value)),
+        'getEntry()Ljava/lang/CharSequence;': (self) => preferenceListEntryText(self),
+        'setValueIndex(I)V': (self, [index]) => {
+          self.value = self.entryValues?.[index | 0] ?? self.value;
+          self.checked = self.value !== undefined && self.value !== null;
+        },
         'setChecked(Z)V': (self, [value]) => { self.checked = !!value; self.value = !!value; },
         'isChecked()Z': (self) => (self.checked ? 1 : 0),
         'setValue(Ljava/lang/String;)V': (self, [value]) => { self.value = value ?? null; },
@@ -18204,7 +18290,7 @@ function vmShowChild(self, index) {
         'setCanceledOnTouchOutside(Z)V': (self, [value]) => {
           self.canceledOnTouchOutside = !!value && self.cancelable !== false;
         },
-        'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = jsString(title); },
+        'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = title === null || title === undefined ? '' : jsString(title); },
         'setContentView(Landroid/view/View;)V': (self, [view]) => { self.contentView = view ?? null; },
         'findViewById(I)Landroid/view/View;': (self, [id], vm) => {
           const content = unwrapView(self.contentView);
@@ -18359,7 +18445,7 @@ function vmShowChild(self, index) {
         'show()V': (self, _args, vm) => { self.vm = vm; self.dialogObject = self.$object ?? self; dialogShow(self); },
         'dismiss()V': (self) => dialogDismiss(self),
         'isShowing()Z': (self) => (self.showing ? 1 : 0),
-        'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = jsString(title); },
+        'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = title === null || title === undefined ? '' : jsString(title); },
         'setMessage(Ljava/lang/CharSequence;)V': (self, [message]) => { self.message = jsString(message); },
         'getButton(I)Landroid/widget/Button;': (self, [which]) => {
           const peer = self.buttons?.[which | 0];
@@ -18476,7 +18562,7 @@ function vmShowChild(self, index) {
         'show()V': (self, _args, vm) => { self.vm = vm; self.dialogObject = self.$object ?? self; dialogShow(self); },
         'dismiss()V': (self) => dialogDismiss(self),
         'isShowing()Z': (self) => (self.showing ? 1 : 0),
-        'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = jsString(title); },
+        'setTitle(Ljava/lang/CharSequence;)V': (self, [title]) => { self.title = title === null || title === undefined ? '' : jsString(title); },
         'setMessage(Ljava/lang/CharSequence;)V': (self, [message]) => { self.message = jsString(message); },
         'setIndeterminate(Z)V': (self, [value]) => { self.indeterminate = !!value; },
         'isIndeterminate()Z': (self) => (self.indeterminate ? 1 : 0),

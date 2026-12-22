@@ -128,5 +128,27 @@ assert.ok(prefs, '应存在默认 SharedPreferences');
 const stored = vm.invokeByName('getBoolean', '(Ljava/lang/String;Z)Z', prefs, ['append_i2c_address', false]);
 assert.equal(stored ? 1 : 0, 1, 'i2c 开关应持久化到 SharedPreferences');
 
+// 5) ListPreference 点击后应弹出选项对话框，选中后回写值并持久化。
+const languageTitle = findOne((view) => view.constructor?.name === 'TextView' && label(view) === '语言');
+assert.ok(languageTitle, '设置页应显示语言列表项');
+let languageRow = languageTitle;
+while (languageRow && !languageRow.clickable) languageRow = languageRow.parent;
+assert.ok(languageRow, '语言列表项应可点击');
+languageRow.performClick();
+await pump(300);
+let listOverlay = null;
+for (const overlay of engine.screen.overlays || []) {
+  const items = overlay.getItems?.() || [];
+  if (items.length > 0) { listOverlay = overlay; break; }
+}
+assert.ok(listOverlay, '语言列表项点击后应弹出选项对话框');
+const englishItem = listOverlay.getItems().find((item) => item.label === 'English');
+assert.ok(englishItem, '语言选项对话框应包含 English');
+listOverlay.handleTouch({ action: 'up', x: (englishItem.left + englishItem.right) / 2, y: (englishItem.top + englishItem.bottom) / 2 });
+await pump(300);
+assert.ok(findOne((view) => view.constructor?.name === 'TextView' && label(view) === 'English'), '选中英文后设置项应显示 English');
+const languageValue = vm.invokeByName('getString', '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', prefs, ['language_list', null]);
+assert.equal(String(languageValue), '0', '语言列表选择应持久化到 SharedPreferences');
+
 console.log('devinfo-ui: ok');
 process.exit(0);
