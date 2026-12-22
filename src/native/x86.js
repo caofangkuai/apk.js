@@ -638,6 +638,7 @@ export class X86Cpu {
           const maskAllowed = (mm === 1 && (opcode === 0xfa || opcode === 0xfb || opcode === 0xd4 || opcode === 0xfe
             || opcode === 0x70 || opcode === 0x71 || opcode === 0x72 || opcode === 0x73 || opcode === 0xdb || opcode === 0xdf || opcode === 0xeb || opcode === 0xef))
             || (mm === 2 && (opcode === 0x00 || opcode === 0x16 || opcode === 0x36 || opcode === 0x40 || opcode === 0x45 || opcode === 0x46 || opcode === 0x47
+              || opcode === 0x1c || opcode === 0x1d || opcode === 0x1e
               || opcode === 0x39 || opcode === 0x3a || opcode === 0x3b || opcode === 0x3d || opcode === 0x3e || opcode === 0x3f))
             || (mm === 3 && (opcode === 0x00 || opcode === 0x01 || opcode === 0x0f || opcode === 0x25));
           if ((aaa !== 0 || z !== 0) && !maskAllowed) {
@@ -3552,7 +3553,7 @@ export class X86Cpu {
             const a = new Int32Array(src.buffer), o = new Int32Array(out.buffer);
             for (let i = 0; i < total / 4; i += 1) o[i] = a[i] === -2147483648 ? -2147483648 : Math.abs(a[i]);
           }
-          this.writeVecBytes(info.reg, out, total);
+          this.writeVecEvex(info.reg, out, total, vex, elem);
           return;
         }
         case 0x40: { // vpmulld：32 位 lane 有符号乘取低 32 位
