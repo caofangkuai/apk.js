@@ -177,6 +177,7 @@ node tools/bench-native.mjs                   # 原生解释器吞吐（3D 页�
 - **AVX2 整数算术（`tests/native-x86-avx.mjs`）**：VEX `vpsubq`（0xFB）、`vpaddb/w`（0xFC/0xFD）、`vpsubb/w`（0xF8/0xF9）、`vpmullw`（0xD5）与 `vpmulld`（0F38 0x40）已实现；测试覆盖 qword 加/减、word 加/减/乘与 dword 乘。
 - **AVX2 打包立即数移位（`tests/native-x86-avx.mjs`）**：VEX 0x71/0x72/0x73 的 `vpsrl/vpsra/vpsll` 立即数（word/dword/qword lane，计数超过位宽时按逻辑 0 / 算术符号填充）与 `vpsrldq/vpslldq`（每个 128 位通道按字节移位）已实现；夹具覆盖 `vpslld`、`vpsrlw`、`vpsrad` 及字节通道移位。
 - **AVX2 高位/宽乘法（`tests/native-x86-avx.mjs`）**：`vpmulhw`（0xE5）、`vpmulhuw`（0xE4）、`vpmuludq`（0xF4）、`vpmuldq`（0F38 0x28）已实现；测试覆盖有/无符号 16 位高半乘法与偶数 32 位 lane 的 64 位无/有符号乘积。
+- **AVX2 字节/混合操作（`tests/native-x86-avx.mjs`）**：`vpshufb`（0F38 0x00，按 16 字节 lane 控制表选择/清零）、`vpmaddubsw`（0x04，无符号×有符号饱和成对相加）、`vpblendw`（0F3A 0x0E）、`vpblendd`/`vpblendps`（0F3A 0x02/0x0C，按 imm 位选 32 位元素）已实现；夹具与宿主结果一致。
 - **AVX2 gather（`tests/native-x86-avx.mjs`）**：`vpgatherdd`（0F 38 90 W=0）已支持 VSIB 向量索引寻址：`vsib()` 单独解析 SIB.index 的向量寄存器、scale、base+disp；按 mask lane 符号位条件读取并保留未选目标 lane，完成后清零 mask 寄存器；`vpgatherdq`（W=1、0x90）、`vpgatherqq`（W=1、0x91）与 `vpgatherqd`（W=0、0x91）也已实现，AVX2 四个 gather 变体齐全，只剩 EVEX 版本未实现。夹具来自 clang `-mavx2` i386 内联汇编，覆盖部分 mask/索引 0..15/out-of-line 目标以及 64 位索引/32 位数据。
 - **基准机器的噪声口径**：本轮在 4 核容器里跑 `bench-native`，同一份代码连续两次能差 ±10%（108 vs 119ns/指令），比原开发机的 ±2% 大得多，而且绝对值慢 3~4 倍（~120ns vs ~34ns/指令）。在这种环境下 3% 的门槛无法用 3 轮判定；要么先把机器负载清干净（`uptime` 的 1 分钟负载 < 0.5、没有并行的 `capture-screenshots` / `smoke`）再跑，要么把轮数加到 ≥6 并只看中位数。
 - **覆盖率基线**：599 个类 / 14848 个方法键（`npm run docs:coverage`；新增 Preference* 等宿主类）。

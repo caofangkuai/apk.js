@@ -2268,6 +2268,34 @@ export class X86Cpu {
     const total = vex.l ? 32 : 16;
     if (vex.mm === 2) {
       switch (opcode) {
+        case 0x00: { // vpshufb：每个 128 位通道按控制字节选择源字节
+          const info = this.modrm();
+          const data = this.vecBytes(vex.vvvv, total);
+          const control = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          for (let half = 0; half < total / 16; half += 1) {
+            for (let i = 0; i < 16; i += 1) {
+              const c = control[half * 16 + i];
+              out[half * 16 + i] = (c & 0x80) ? 0 : data[half * 16 + (c & 0x0f)];
+            }
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x04: { // vpmaddubsw：无符号字节 × 有符号字节，成对相加并饱和到 int16
+          const info = this.modrm();
+          const a = this.vecBytes(vex.vvvv, total);
+          const b = this.readVecBytes(info, total);
+          const vb = new DataView(b.buffer);
+          const out = new Uint8Array(total);
+          const vo = new DataView(out.buffer);
+          for (let i = 0; i < total / 2; i += 1) {
+            const sum = a[i * 2] * vb.getInt8(i * 2) + a[i * 2 + 1] * vb.getInt8(i * 2 + 1);
+            vo.setInt16(i * 2, Math.max(-32768, Math.min(32767, sum)), true);
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x16: case 0x36: { // vpermps / vpermd：dst[i] = rm[ src1[i] & (lanes-1) ]
           const info = this.modrm();
           const index = new Int32Array(this.vecBytes(vex.vvvv, total).buffer);
@@ -2485,6 +2513,34 @@ export class X86Cpu {
     }
     if (vex.mm === 3) {
       switch (opcode) {
+        case 0x0e: { // vpblendw：imm 的 8 位在每个 128 位通道选 16 位元素
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src1 = this.vecBytes(vex.vvvv, total);
+          const src2 = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          for (let half = 0; half < total / 16; half += 1) {
+            for (let i = 0; i < 8; i += 1) {
+              const pick = (imm >> i) & 1 ? src2 : src1;
+              out.set(pick.subarray(half * 16 + i * 2, half * 16 + i * 2 + 2), half * 16 + i * 2);
+            }
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x02: case 0x0c: { // vpblendd / vpblendps：imm 的位逐个选 32 位元素（256 位用 8 位）
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src1 = this.vecBytes(vex.vvvv, total);
+          const src2 = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          for (let i = 0; i < total / 4; i += 1) {
+            const pick = (imm >> i) & 1 ? src2 : src1;
+            out.set(pick.subarray(i * 4, i * 4 + 4), i * 4);
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x06: case 0x46: { // vperm2f128 / vperm2i128：imm 低 4 位选低半、高 4 位选高半，bit3/bit7 表示置零
           const info = this.modrm();
           const imm = this.fetch8();
