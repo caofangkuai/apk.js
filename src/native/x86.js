@@ -2254,9 +2254,26 @@ export class X86Cpu {
           this.writeVecBytes(vex.vvvv, new Uint8Array(total), total);
           return;
         }
-        case 0x91: { // vpgatherqq（W=1，64 位数据/64 位索引）；W=0 的 vpgatherqd 未实现
-          if (!vex.w) throw new Error(`未实现的 AVX2 VPGATHERQD @0x${(this.rip - 1).toString(16)}`);
+        case 0x91: { // vpgatherqq（W=1，64 位数据/索引）；W=0 是 vpgatherqd（32 位数据、64 位索引）
           const info = this.vsib();
+          if (!vex.w) {
+            // VPGATHERQD：用 64 位索引加载 32 位数据；256 位形式用 ymm 索引、xmm 目标/mask。
+            const lanes = total / 8;
+            const idx = new BigInt64Array(this.vecBytes(info.indexVec, total).buffer);
+            const mask = new Int32Array(this.vecBytes(vex.vvvv, 16).buffer);
+            const dest = new Int32Array(this.vecBytes(info.reg, 16).buffer);
+            const base = BigInt(info.base);
+            const step = 1n << BigInt(info.scale);
+            for (let i = 0; i < lanes; i += 1) {
+              if (mask[i] < 0) {
+                const addr = Number(BigInt.asUintN(32, base + idx[i] * step));
+                dest[i] = this.readU32(addr) | 0;
+              }
+            }
+            this.writeVecBytes(info.reg, new Uint8Array(dest.buffer), 16);
+            this.writeVecBytes(vex.vvvv, new Uint8Array(16), 16);
+            return;
+          }
           const lanes = total / 8;
           const idx = new BigInt64Array(this.vecBytes(info.indexVec, total).buffer);
           const mask = new BigUint64Array(this.vecBytes(vex.vvvv, total).buffer);

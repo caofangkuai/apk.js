@@ -394,4 +394,41 @@ const GATHER64_BLOB = ''
   assert.deepEqual(readLongs(moutAddr, 4), [0n, 0n, 0n, 0n], 'gather 完成后 mask 应清零');
 }
 
+
+/** AVX2 VPGATHERQD：64 位索引加载 32 位数据（W=0，opcode 0x91，256 位形式用 xmm 目标）。 */
+const GATHERQD_BLOB = '57568b4424108b4c24148b54240c8b7424188b7c241cc5fe6f00c5fa6f09c5e9efd2c4e275911482c5fa7f16c5fa7f0f5e5fc5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20090000;
+  runtime.memory.writeBytes(code, hexToBytes(GATHERQD_BLOB));
+  const baseAddr = 0x200a0000;
+  const idxAddr = 0x200a0080;
+  const maskAddr = 0x200a00c0;
+  const outAddr = 0x200a0100;
+  const moutAddr = 0x200a0140;
+  const writeInts = (addr, list) => {
+    const bytes = new Uint8Array(list.length * 4);
+    const view = new Int32Array(bytes.buffer);
+    list.forEach((v, i) => { view[i] = v | 0; });
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  const writeLongs = (addr, list) => {
+    const bytes = new Uint8Array(list.length * 8);
+    const view = new DataView(bytes.buffer);
+    list.forEach((v, i) => view.setBigInt64(i * 8, BigInt(v), true));
+    runtime.memory.writeBytes(addr, bytes);
+  };
+  writeInts(baseAddr, Array.from({ length: 16 }, (_, i) => 200 + i));
+  writeLongs(idxAddr, [15n, 0n, 5n, 2n]);
+  writeInts(maskAddr, [0x80000001, 0x7fffffff, 0x80000003, 0x80000000].map((v) => v | 0));
+  writeInts(outAddr, [9, 9, 9, 9]);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: baseAddr }, { size: 1, value: idxAddr }, { size: 1, value: maskAddr },
+    { size: 1, value: outAddr }, { size: 1, value: moutAddr },
+  ], 'V');
+  const readInts = (addr) => Array.from({ length: 4 }, (_, i) => runtime.memory.readU32(addr + i * 4) | 0);
+  assert.deepEqual(readInts(outAddr), [215, 0, 205, 202], 'vpgatherqd 应按 64 位索引/32 位 mask 加载');
+  assert.deepEqual(readInts(moutAddr), [0, 0, 0, 0], 'vpgatherqd 完成后 mask 应清零');
+}
+
 console.log('native-x86-avx: ok');
