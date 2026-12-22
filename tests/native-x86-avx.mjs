@@ -1369,4 +1369,45 @@ const PTEST_BLOB = ''
   assert.equal(runtime.memory.readU32(outAddr), 0, 'vptest 全零 CF 结果不符');
 }
 
+
+/** AVX2 有符号 byte min/max 与 packusdw（s32->u16 饱和）。 */
+const MORE_BLOB = ''
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d3801c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d3c01c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d2b01c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x202f0000;
+  runtime.memory.writeBytes(code, hexToBytes(MORE_BLOB));
+  const aAddr = 0x20300000, bAddr = 0x20300040, outAddr = 0x20300080;
+  const writeBytes = (addr, values) => runtime.memory.writeBytes(addr, new Uint8Array(values));
+  const write32 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 4); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt32(i * 4, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const read8 = () => Array.from({ length: 32 }, (_, i) => runtime.memory.readU8(outAddr + i));
+  const read16 = () => Array.from({ length: 16 }, (_, i) => runtime.memory.readU16(outAddr + i * 2));
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const a = Array.from({ length: 32 }, (_, i) => (i % 2 ? 1 : -1) * ((i * 17) % 128));
+  const b = Array.from({ length: 32 }, (_, i) => (i % 2 ? -1 : 1) * ((i * 23) % 128));
+  writeBytes(aAddr, a.map((v) => v & 0xff)); writeBytes(bAddr, b.map((v) => v & 0xff));
+  call(0x00);
+  assert.deepEqual(read8().map((v) => (v & 0x80 ? v - 256 : v)), a.map((v, i) => Math.min(v, b[i]) + 0), 'vpminsb256 结果不符');
+  call(0x20);
+  assert.deepEqual(read8().map((v) => (v & 0x80 ? v - 256 : v)), a.map((v, i) => Math.max(v, b[i]) + 0), 'vpmaxsb256 结果不符');
+  const a32 = [-1, 0, 65535, 65536, 100000, -100000, 32768, -32768];
+  const b32 = [1, 70000, -5, 32767, 32768, 65535, -65536, 123456];
+  write32(aAddr, a32); write32(bAddr, b32);
+  call(0x40);
+  const clamp = (v) => Math.max(0, Math.min(65535, v));
+  const expected = [];
+  for (let lane = 0; lane < 2; lane += 1) {
+    for (let i = 0; i < 4; i += 1) expected.push(clamp(a32[lane * 4 + i]));
+    for (let i = 0; i < 4; i += 1) expected.push(clamp(b32[lane * 4 + i]));
+  }
+  assert.deepEqual(read16(), expected, 'vpackusdw256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

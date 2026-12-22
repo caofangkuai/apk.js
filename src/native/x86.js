@@ -2786,6 +2786,35 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x38: case 0x3c: { // vpminsb / vpmaxsb
+          const info = this.modrm();
+          const max = opcode === 0x3c;
+          const a = new Int8Array(this.vecBytes(vex.vvvv, total).buffer);
+          const b = new Int8Array(this.readVecBytes(info, total).buffer);
+          const out = new Uint8Array(total);
+          const o = new Int8Array(out.buffer);
+          for (let i = 0; i < total; i += 1) o[i] = max ? Math.max(a[i], b[i]) : Math.min(a[i], b[i]);
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x2b: { // vpackusdw：有符号 32 位饱和打包为无符号 16 位
+          const info = this.modrm();
+          const src1 = this.vecBytes(vex.vvvv, total);
+          const src2 = this.readVecBytes(info, total);
+          const v1 = new DataView(src1.buffer), v2 = new DataView(src2.buffer);
+          const out = new Uint8Array(total);
+          const vo = new DataView(out.buffer);
+          for (let lane = 0; lane < total / 16; lane += 1) {
+            for (let i = 0; i < 4; i += 1) {
+              const a = Math.max(0, Math.min(65535, v1.getInt32(lane * 16 + i * 4, true)));
+              const b = Math.max(0, Math.min(65535, v2.getInt32(lane * 16 + i * 4, true)));
+              vo.setUint16(lane * 16 + i * 2, a, true);
+              vo.setUint16(lane * 16 + 8 + i * 2, b, true);
+            }
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x39: case 0x3a: case 0x3b: case 0x3d: case 0x3e: case 0x3f: { // vpminsd/uw/ud、vpmaxsd/uw/ud
           const info = this.modrm();
           const max = opcode === 0x3d || opcode === 0x3e || opcode === 0x3f;
