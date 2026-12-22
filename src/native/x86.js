@@ -2184,6 +2184,23 @@ export class X86Cpu {
         this.writeVecBytes(info.reg, out, total);
         return;
       }
+      case 0xda: case 0xde: case 0xea: case 0xee: { // vpminub / vpmaxub / vpminsw / vpmaxsw
+        const info = this.modrm();
+        const word = opcode === 0xea || opcode === 0xee;
+        const max = opcode === 0xde || opcode === 0xee;
+        const src1 = this.vecBytes(vex.vvvv, total);
+        const src2 = this.readVecBytes(info, total);
+        const out = new Uint8Array(total);
+        if (!word) {
+          const a = new Uint8Array(src1.buffer), b = new Uint8Array(src2.buffer), o = new Uint8Array(out.buffer);
+          for (let i = 0; i < total; i += 1) o[i] = max ? Math.max(a[i], b[i]) : Math.min(a[i], b[i]);
+        } else {
+          const a = new Int16Array(src1.buffer), b = new Int16Array(src2.buffer), o = new Int16Array(out.buffer);
+          for (let i = 0; i < total / 2; i += 1) o[i] = max ? Math.max(a[i], b[i]) : Math.min(a[i], b[i]);
+        }
+        this.writeVecBytes(info.reg, out, total);
+        return;
+      }
       case 0x74: case 0x75: case 0x76: { // vpcmpeqb/w/d
         const info = this.modrm();
         const elem = opcode === 0x74 ? 1 : opcode === 0x75 ? 2 : 4;
@@ -2645,6 +2662,29 @@ export class X86Cpu {
           const out = new Uint8Array(total);
           const o = new BigUint64Array(out.buffer);
           for (let i = 0; i < total / 8; i += 1) o[i] = BigInt.asUintN(64, BigInt(a[i * 2]) * BigInt(b[i * 2]));
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x39: case 0x3a: case 0x3b: case 0x3d: case 0x3e: case 0x3f: { // vpminsd/uw/ud、vpmaxsd/uw/ud
+          const info = this.modrm();
+          const max = opcode === 0x3d || opcode === 0x3e || opcode === 0x3f;
+          const word = opcode === 0x3a || opcode === 0x3e;
+          const unsigned = opcode === 0x3a || opcode === 0x3b || opcode === 0x3e || opcode === 0x3f;
+          const src1 = this.vecBytes(vex.vvvv, total);
+          const src2 = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          if (word) {
+            const a = unsigned ? new Uint16Array(src1.buffer) : new Int16Array(src1.buffer);
+            const b = unsigned ? new Uint16Array(src2.buffer) : new Int16Array(src2.buffer);
+            const o = unsigned ? new Uint16Array(out.buffer) : new Int16Array(out.buffer);
+            for (let i = 0; i < total / 2; i += 1) o[i] = max ? Math.max(a[i], b[i]) : Math.min(a[i], b[i]);
+          } else if (unsigned) {
+            const a = new Uint32Array(src1.buffer), b = new Uint32Array(src2.buffer), o = new Uint32Array(out.buffer);
+            for (let i = 0; i < total / 4; i += 1) o[i] = max ? Math.max(a[i], b[i]) : Math.min(a[i], b[i]);
+          } else {
+            const a = new Int32Array(src1.buffer), b = new Int32Array(src2.buffer), o = new Int32Array(out.buffer);
+            for (let i = 0; i < total / 4; i += 1) o[i] = max ? Math.max(a[i], b[i]) : Math.min(a[i], b[i]);
+          }
           this.writeVecBytes(info.reg, out, total);
           return;
         }

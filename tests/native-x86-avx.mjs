@@ -1079,4 +1079,76 @@ const SAT_BLOB = ''
   assert.deepEqual(read16(16), au16.map((a, i) => sat(a - bu16[i], 0, 65535)), 'vpsubusw256 结果不符');
 }
 
+
+/** AVX2 min/max：无符号 byte、有符号 word、有符号/无符号 dword。 */
+const MINMAX_BLOB = ''
+  + '8b44240c8b4c24088b542404c5fe6f02c5fdda01c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fdde01c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fdea01c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c5fdee01c5fe7f00c5f877c390909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d3901c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d3d01c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d3a01c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d3e01c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d3b01c5fe7f00c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fe6f02c4e27d3f01c5fe7f00c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20210000;
+  runtime.memory.writeBytes(code, hexToBytes(MINMAX_BLOB));
+  const aAddr = 0x20220000, bAddr = 0x20220040, outAddr = 0x20220080;
+  const writeBytes = (addr, values) => runtime.memory.writeBytes(addr, new Uint8Array(values));
+  const write16 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 2); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt16(i * 2, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const write32 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 4); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setInt32(i * 4, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const read8 = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU8(outAddr + i));
+  const read16 = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU16(outAddr + i * 2));
+  const read32 = (count) => Array.from({ length: count }, (_, i) => runtime.memory.readU32(outAddr + i * 4));
+  const call = (offset) => runtime.callNative(MACHINE.I386, code + offset, [
+    { size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const a8 = Array.from({ length: 32 }, (_, i) => (i * 37) & 0xff);
+  const b8 = Array.from({ length: 32 }, (_, i) => (250 - i * 29) & 0xff);
+  writeBytes(aAddr, a8); writeBytes(bAddr, b8);
+  call(0x00);
+  assert.deepEqual(read8(32), a8.map((v, i) => Math.min(v, b8[i])), 'vpminub256 结果不符');
+  call(0x20);
+  assert.deepEqual(read8(32), a8.map((v, i) => Math.max(v, b8[i])), 'vpmaxub256 结果不符');
+  const s16 = (v) => { v &= 0xffff; return (v & 0x8000) ? v - 0x10000 : v; };
+  const a16 = Array.from({ length: 16 }, (_, i) => s16((i % 2 ? -1 : 1) * (i * 3000 + 7)));
+  const b16 = Array.from({ length: 16 }, (_, i) => s16((i % 2 ? 1 : -1) * (i * 2500 + 13)));
+  write16(aAddr, a16); write16(bAddr, b16);
+  call(0x40);
+  assert.deepEqual(read16(16).map((v) => (v & 0x8000 ? v - 0x10000 : v)), a16.map((v, i) => Math.min(v, b16[i])), 'vpminsw256 结果不符');
+  call(0x60);
+  assert.deepEqual(read16(16).map((v) => (v & 0x8000 ? v - 0x10000 : v)), a16.map((v, i) => Math.max(v, b16[i])), 'vpmaxsw256 结果不符');
+  const a32s = [1, -1, 30000, -30000, 0x7fffffff, -2147483648, 123456, -123456];
+  const b32s = [-1, 1, -30000, 30000, -2147483648, 0x7fffffff, -123456, 123456];
+  write32(aAddr, a32s); write32(bAddr, b32s);
+  call(0x80);
+  assert.deepEqual(read32(8).map((v) => v | 0), a32s.map((v, i) => Math.min(v, b32s[i])), 'vpminsd256 结果不符');
+  call(0xa0);
+  assert.deepEqual(read32(8).map((v) => v | 0), a32s.map((v, i) => Math.max(v, b32s[i])), 'vpmaxsd256 结果不符');
+  const a16u = Array.from({ length: 16 }, (_, i) => (i * 4001 + 100) & 0xffff);
+  const b16u = Array.from({ length: 16 }, (_, i) => (65000 - i * 3900) & 0xffff);
+  write16(aAddr, a16u.map((v) => (v & 0x8000) ? v - 0x10000 : v));
+  write16(bAddr, b16u.map((v) => (v & 0x8000) ? v - 0x10000 : v));
+  call(0xc0);
+  assert.deepEqual(read16(16), a16u.map((v, i) => Math.min(v, b16u[i])), 'vpminuw256 结果不符');
+  call(0xe0);
+  assert.deepEqual(read16(16), a16u.map((v, i) => Math.max(v, b16u[i])), 'vpmaxuw256 结果不符');
+  const a32u = [0, 0xffffffff, 1, 0x80000000, 100, 0x7fffffff, 0xfffffffe, 42];
+  const b32u = [0xffffffff, 0, 0x80000000, 1, 0x7fffffff, 100, 42, 0xfffffffe];
+  write32(aAddr, a32u); write32(bAddr, b32u);
+  call(0x100);
+  assert.deepEqual(read32(8), a32u.map((v, i) => Math.min(v, b32u[i])), 'vpminud256 结果不符');
+  call(0x120);
+  assert.deepEqual(read32(8), a32u.map((v, i) => Math.max(v, b32u[i])), 'vpmaxud256 结果不符');
+}
+
 console.log('native-x86-avx: ok');
