@@ -1858,4 +1858,16 @@ const VMASKMOV_BLOB = '8b44240c8b4c24048b542408c5fc1002c4e27d2c01c5fc1100c5f877c
   assert.deepEqual(r64(aAddr, 4), [1n,20n,3n,40n], 'vmaskmovpd store 结果不符');
 }
 
+
+/** VEX vmovd。 */
+const VMOVD_BLOB = '8b4424048b4c2408c5f96ec0c5f81101c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20550000;
+  runtime.memory.writeBytes(code, hexToBytes(VMOVD_BLOB));
+  const outAddr = 0x20560000;
+  runtime.callNative(MACHINE.I386, code, [{ size: 1, value: 99 }, { size: 1, value: outAddr }], 'V');
+  assert.deepEqual(Array.from({ length: 4 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [99, 0, 0, 0], 'vmovd 结果不符');
+}
+
 console.log('native-x86-avx: ok');

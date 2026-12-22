@@ -2180,6 +2180,28 @@ export class X86Cpu {
         this.writeReg(info.reg, 32, BigInt(mask));
         return;
       }
+      case 0x6e: { // vmovd / vmovq xmm, r/m32/64
+        const info = this.modrm();
+        const bits = vex.w ? 64 : 32;
+        const value = info.isReg
+          ? this.readReg(info.rm, bits)
+          : (vex.w ? this.readU64(info.addr) : BigInt(this.readU32(info.addr)));
+        const out = new Uint8Array(16);
+        const dv = new DataView(out.buffer);
+        if (vex.w) dv.setBigUint64(0, BigInt.asUintN(64, value), true);
+        else dv.setUint32(0, Number(value & 0xffffffffn), true);
+        this.writeVecBytes(info.reg, out, 16);
+        return;
+      }
+      case 0x7e: { // vmovd / vmovq r/m32/64, xmm
+        const info = this.modrm();
+        const bits = vex.w ? 64 : 32;
+        const src = this.vecBytes(info.reg, 16);
+        const dv = new DataView(src.buffer);
+        const value = vex.w ? dv.getBigUint64(0, true) : BigInt(dv.getUint32(0, true));
+        this.writeRm(bits, info, value);
+        return;
+      }
       case 0x7c: case 0x7d: { // vhaddps/pd、vhsubps/pd（按 128 位通道水平加减）
         const info = this.modrm();
         const elem = vex.pp === 1 ? 8 : 4;
