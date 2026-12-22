@@ -1893,6 +1893,29 @@ export class Arm64Cpu {
   /** 三同源：ADD/SUB/MLA/MLS/MUL/SMAX/SMIN 与对应的浮点算术。 */
   simdThreeSame(instr, ctx) {
     const { q, u, size, elemBits, lanes, rn, rd, rm, opcode } = ctx;
+    if (opcode === 0x14 || opcode === 0x15) { // SMAXP/UMAXP、SMINP/UMINP（相邻两元素取最值）
+      const srcA = [];
+      const srcB = [];
+      for (let lane = 0; lane < lanes; lane += 1) {
+        srcA.push(this.getSimdLane(rn, elemBits, lane));
+        srcB.push(this.getSimdLane(rm, elemBits, lane));
+      }
+      const half = Math.floor(lanes / 2);
+      const values = new Array(lanes);
+      const pick = (x, y) => {
+        const a = u === 1 ? x : BigInt.asIntN(elemBits, x);
+        const b = u === 1 ? y : BigInt.asIntN(elemBits, y);
+        if (opcode === 0x14) return a > b ? a : b;
+        return a < b ? a : b;
+      };
+      for (let lane = 0; lane < half; lane += 1) {
+        values[lane] = pick(srcA[lane * 2], srcA[lane * 2 + 1]);
+        values[half + lane] = pick(srcB[lane * 2], srcB[lane * 2 + 1]);
+      }
+      for (let lane = 0; lane < lanes; lane += 1) this.setSimdLane(rd, elemBits, lane, values[lane] || 0n);
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode === 0x17 && u === 0) { // ADDP：相邻元素两两相加，低半取 Vn、高半取 Vm
       const half = Math.floor(lanes / 2);
       const values = new Array(lanes);
