@@ -369,4 +369,41 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   assert.equal(bytesToHex(actual), '05060708090a0b0c0d0e0f1011121314', 'aarch64 EXT 结果不符');
 }
 
+
+{
+  // SQADD/UQADD/SQSUB/UQSUB：16 位有符号/无符号饱和加减。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x20036000;
+  const aAddr = 0x20036200;
+  const bAddr = 0x20036210;
+  const outAddr = 0x20036080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d4100c03d000c614e0000803dc0035fd62000c03d4100c03d000c616e0000803dc0035fd62000c03d4100c03d002c614e0000803dc0035fd62000c03d4100c03d002c616e0000803dc0035fd6'));
+  const a = new Uint8Array(16); const av = new DataView(a.buffer);
+  [30000, -30000, 100, -100, 32767, -32768, 20000, 20000].forEach((v, i) => av.setInt16(i * 2, v, true));
+  const b = new Uint8Array(16); const bv = new DataView(b.buffer);
+  [10000, -10000, 200, 300, 1, -1, 20000, -20000].forEach((v, i) => bv.setInt16(i * 2, v, true));
+  runtime.memory.writeBytes(aAddr, a);
+  runtime.memory.writeBytes(bAddr, b);
+  const expect16 = (values, unsigned = false) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => unsigned ? dv.setUint16(i * 2, v, true) : dv.setInt16(i * 2, v, true));
+    return bytesToHex(buf);
+  };
+  const cases = [
+    [0x00, expect16([32767, -32768, 300, 200, 32767, -32768, 32767, 0])],
+    [0x14, expect16([40000, 65535, 300, 65535, 32768, 65535, 40000, 65535], true)],
+    [0x28, expect16([20000, -20000, -100, -400, 32766, -32767, 0, 32767])],
+    [0x3c, expect16([20000, 0, 0, 65136, 32766, 0, 0, 0], true)],
+  ];
+  for (const [offset, expected] of cases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+    ], 'V');
+    const actual = new Uint8Array(16);
+    for (let i = 0; i < 16; i += 1) actual[i] = runtime.memory.readU8(outAddr + i);
+    assert.equal(bytesToHex(actual), expected, `aarch64 饱和加减 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

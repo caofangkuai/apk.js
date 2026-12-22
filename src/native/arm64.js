@@ -1893,6 +1893,21 @@ export class Arm64Cpu {
   /** 三同源：ADD/SUB/MLA/MLS/MUL/SMAX/SMIN 与对应的浮点算术。 */
   simdThreeSame(instr, ctx) {
     const { u, elemBits, lanes, rn, rd, rm, opcode } = ctx;
+    if (opcode === 0x01 || opcode === 0x05) { // SQADD/UQADD、SQSUB/UQSUB（饱和）
+      const signed = u === 0;
+      const min = signed ? -(1n << BigInt(elemBits - 1)) : 0n;
+      const max = signed ? (1n << BigInt(elemBits - 1)) - 1n : (1n << BigInt(elemBits)) - 1n;
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const rawA = this.getSimdLane(rn, elemBits, lane);
+        const rawB = this.getSimdLane(rm, elemBits, lane);
+        const a = signed ? BigInt.asIntN(elemBits, rawA) : rawA;
+        const b = signed ? BigInt.asIntN(elemBits, rawB) : rawB;
+        let value = opcode === 0x01 ? a + b : a - b;
+        if (value < min) value = min; else if (value > max) value = max;
+        this.setSimdLane(rd, elemBits, lane, value);
+      }
+      return;
+    }
     if (opcode === 0x10) { // ADD / SUB
       for (let lane = 0; lane < lanes; lane += 1) {
         const a = this.getSimdLane(rn, elemBits, lane);
