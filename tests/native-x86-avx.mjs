@@ -1741,4 +1741,26 @@ const MOVMSK_BLOB = ''
   assert.equal(runtime.memory.readU32(outAddr), 0x5, 'vmovmskpd256 结果不符');
 }
 
+
+/** FMA3：packed 213 形式的 add/sub/nmadd/nmsub/addsub。 */
+const FMA_BLOB = '568b4424148b4c24108b54240c8b742408c5fc1006c5fc100ac4e27da809c5fc11085ec5f877c3909090909090909090568b4424148b4c24108b54240c8b742408c5fc1006c5fc100ac4e27daa09c5fc11085ec5f877c3909090909090909090568b4424148b4c24108b54240c8b742408c5fc1006c5fc100ac4e27dac09c5fc11085ec5f877c3909090909090909090568b4424148b4c24108b54240c8b742408c5fc1006c5fc100ac4e27dae09c5fc11085ec5f877c3909090909090909090568b4424148b4c24108b54240c8b742408c5fc1006c5fc100ac4e27da609c5fc11085ec5f877c39090909090909090905756e8000000005881c0030000008b4c24188b5424108b7424148b7c240cc4e27d188000000000c5fc5706c5fc100fc4e275b602c5fc11015e5fc5f877c390908b442410c5fa10442404c5fa104c2408c4e279a94c240cc5fa1108c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20490000;
+  runtime.memory.writeBytes(code, hexToBytes(FMA_BLOB));
+  const aAddr = 0x204a0000, bAddr = 0x204a0040, cAddr = 0x204a0080, outAddr = 0x204a00c0;
+  const writeF32 = (addr, vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat32(i * 4, x, true)); runtime.memory.writeBytes(addr, b); };
+  const readF32 = () => Array.from({ length: 8 }, (_, i) => { const raw = runtime.memory.readU32(outAddr + i * 4); const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, raw, true); return new DataView(t.buffer).getFloat32(0, true); });
+  const a = [1, 2, 3, 4, 5, 6, 7, 8];
+  const b = [2, 3, 4, 5, 6, 7, 8, 9];
+  const c = [10, 20, 30, 40, 50, 60, 70, 80];
+  writeF32(aAddr, a); writeF32(bAddr, b); writeF32(cAddr, c);
+  const call = (off) => runtime.callNative(MACHINE.I386, code + off, [{ size: 1, value: aAddr }, { size: 1, value: bAddr }, { size: 1, value: cAddr }, { size: 1, value: outAddr }], 'V');
+  call(0x00); assert.deepEqual(readF32(), a.map((v, i) => v * b[i] + c[i]), 'vfmadd213ps 结果不符');
+  call(0x30); assert.deepEqual(readF32(), a.map((v, i) => v * b[i] - c[i]), 'vfmsub213ps 结果不符');
+  call(0x60); assert.deepEqual(readF32(), a.map((v, i) => -v * b[i] + c[i]), 'vfnmadd213ps 结果不符');
+  call(0x90); assert.deepEqual(readF32(), a.map((v, i) => -v * b[i] - c[i]), 'vfnmsub213ps 结果不符');
+  call(0xc0); assert.deepEqual(readF32(), a.map((v, i) => (i & 1) ? v * b[i] + c[i] : v * b[i] - c[i]), 'vfmaddsub213ps 结果不符');
+}
+
 console.log('native-x86-avx: ok');

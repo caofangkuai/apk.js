@@ -3022,6 +3022,59 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x96: case 0x97: case 0x98: case 0x99: case 0x9a: case 0x9b: case 0x9c: case 0x9d: case 0x9e: case 0x9f:
+        case 0xa6: case 0xa7: case 0xa8: case 0xa9: case 0xaa: case 0xab: case 0xac: case 0xad: case 0xae: case 0xaf:
+        case 0xb6: case 0xb7: case 0xb8: case 0xb9: case 0xba: case 0xbb: case 0xbc: case 0xbd: case 0xbe: case 0xbf: { // FMA3
+          const info = this.modrm();
+          const scalar = (opcode & 1) === 1;
+          const outTotal = scalar ? 16 : total;
+          const elem = vex.w ? 8 : 4;
+          const variant = opcode < 0xa0 ? 132 : opcode < 0xb0 ? 213 : 231;
+          let kind;
+          switch (opcode & 0x0e) {
+            case 0x06: kind = (opcode & 1) ? 'subadd' : 'addsub'; break;
+            case 0x08: kind = 'add'; break;
+            case 0x0a: kind = 'sub'; break;
+            case 0x0c: kind = 'nmadd'; break;
+            default: kind = 'nmsub';
+          }
+          const dstOld = this.vecBytes(info.reg, outTotal);
+          const src1 = this.vecBytes(vex.vvvv, outTotal);
+          const src2 = scalar
+            ? (info.isReg ? this.vecBytes(info.rm, 16) : this.readVecBytes(info, elem))
+            : this.readVecBytes(info, outTotal);
+          const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+          const get = (b, i) => elem === 4 ? dv(b).getFloat32(i * 4, true) : dv(b).getFloat64(i * 8, true);
+          const out = new Uint8Array(outTotal);
+          const odv = new DataView(out.buffer);
+          const lanes = scalar ? 1 : outTotal / elem;
+          for (let i = 0; i < lanes; i += 1) {
+            const oldD = get(dstOld, i);
+            const s1 = get(src1, i);
+            const s2 = get(src2, i);
+            let a, b, c;
+            if (variant === 132) { a = oldD; b = s1; c = s2; }
+            else if (variant === 213) { a = s1; b = oldD; c = s2; }
+            else { a = s1; b = s2; c = oldD; }
+            let r;
+            if (kind === 'add') r = a * b + c;
+            else if (kind === 'sub') r = a * b - c;
+            else if (kind === 'nmadd') r = -(a * b) + c;
+            else if (kind === 'nmsub') r = -(a * b) - c;
+            else if (kind === 'addsub') r = (i & 1) ? a * b + c : a * b - c;
+            else r = (i & 1) ? a * b - c : a * b + c;
+            if (elem === 4) odv.setFloat32(i * 4, r, true); else odv.setFloat64(i * 8, r, true);
+          }
+          if (scalar) {
+            const merged = new Uint8Array(16);
+            merged.set(src1);
+            merged.set(out.subarray(0, elem), 0);
+            this.writeVecBytes(info.reg, merged, 16);
+          } else {
+            this.writeVecBytes(info.reg, out, outTotal);
+          }
+          return;
+        }
         case 0x2b: { // vpackusdw：有符号 32 位饱和打包为无符号 16 位
           const info = this.modrm();
           const src1 = this.vecBytes(vex.vvvv, total);
