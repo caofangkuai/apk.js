@@ -228,4 +228,45 @@ const SSE4_MINMAX_SYMS = {
   }
 }
 
+
+/** SSE4.1 符号/零扩展搬运（pmovsx / pmovzx）。 */
+const SSE4_EXT_BLOB = '8b4424088b4c2404660f382001f30f7f00c390909090909090909090909090908b4424088b4c2404660f382101f30f7f00c390909090909090909090909090908b4424088b4c2404660f382201f30f7f00c390909090909090909090909090908b4424088b4c2404660f382301f30f7f00c390909090909090909090909090908b4424088b4c2404660f382401f30f7f00c390909090909090909090909090908b4424088b4c2404660f382501f30f7f00c390909090909090909090909090908b4424088b4c2404660f383001f30f7f00c390909090909090909090909090908b4424088b4c2404660f383101f30f7f00c390909090909090909090909090908b4424088b4c2404660f383201f30f7f00c390909090909090909090909090908b4424088b4c2404660f383301f30f7f00c390909090909090909090909090908b4424088b4c2404660f383401f30f7f00c390909090909090909090909090908b4424088b4c2404660f383501f30f7f00c3';
+const SSE4_EXT_SYMS = {
+  pmovsxbw: 0x000, pmovsxbd: 0x020, pmovsxbq: 0x040, pmovsxwd: 0x060, pmovsxwq: 0x080, pmovsxdq: 0x0a0,
+  pmovzxbw: 0x0c0, pmovzxbd: 0x0e0, pmovzxbq: 0x100, pmovzxwd: 0x120, pmovzxwq: 0x140, pmovzxdq: 0x160,
+};
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(SSE4_EXT_BLOB));
+  const srcBytes = [0x80,0x7f,0xff,0x01,0xfe,0x02,0x00,0x80,0x10,0x20,0x30,0x40,0x50,0x60,0x70,0x80];
+  runtime.memory.writeBytes(IN_A, Uint8Array.from(srcBytes));
+  const meta = {
+    pmovsxbw: [1, 2, 8, true], pmovsxbd: [1, 4, 4, true], pmovsxbq: [1, 8, 2, true],
+    pmovsxwd: [2, 4, 4, true], pmovsxwq: [2, 8, 2, true], pmovsxdq: [4, 8, 2, true],
+    pmovzxbw: [1, 2, 8, false], pmovzxbd: [1, 4, 4, false], pmovzxbq: [1, 8, 2, false],
+    pmovzxwd: [2, 4, 4, false], pmovzxwq: [2, 8, 2, false], pmovzxdq: [4, 8, 2, false],
+  };
+  const sv = new DataView(Uint8Array.from(srcBytes).buffer);
+  for (const [name, off] of Object.entries(SSE4_EXT_SYMS)) {
+    runtime.callNative(MACHINE.I386, CODE_ADDR + off, [
+      { size: 1, value: IN_A }, { size: 1, value: OUT_ADDR },
+    ], 'V');
+    const [srcElem, dstElem, count, signed] = meta[name];
+    const actual = new Uint8Array(16);
+    for (let i = 0; i < 16; i += 1) actual[i] = runtime.memory.readU8(OUT_ADDR + i);
+    const ov = new DataView(actual.buffer);
+    for (let i = 0; i < count; i += 1) {
+      const raw = srcElem === 1 ? (signed ? sv.getInt8(i) : sv.getUint8(i))
+        : srcElem === 2 ? (signed ? sv.getInt16(i * 2, true) : sv.getUint16(i * 2, true))
+          : (signed ? sv.getInt32(i * 4, true) : sv.getUint32(i * 4, true));
+      const expected = dstElem === 2 ? (signed ? BigInt.asIntN(16, BigInt.asUintN(32, BigInt(raw))) : raw)
+        : dstElem === 4 ? (signed ? BigInt.asIntN(32, BigInt(raw)) : raw) : BigInt(raw);
+      const got = dstElem === 2 ? (signed ? ov.getInt16(i * 2, true) : ov.getUint16(i * 2, true))
+        : dstElem === 4 ? (signed ? ov.getInt32(i * 4, true) : ov.getUint32(i * 4, true))
+          : (signed ? ov.getBigInt64(i * 8, true) : ov.getBigUint64(i * 8, true));
+      assert.equal(BigInt(got), BigInt(expected), `x86 ${name} lane ${i} 结果不符`);
+    }
+  }
+}
+
 console.log('native-x86-sse: ok');

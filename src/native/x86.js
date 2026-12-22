@@ -1322,6 +1322,28 @@ export class X86Cpu {
         }
         break;
       }
+      case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:
+      case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: { // SSE4.1 pmovsx/pmovzx
+        const signedExt = opcode < 0x30;
+        const kind = opcode & 0x0f;
+        const meta = [
+          [8, 1, 2, 8], [4, 1, 4, 4], [2, 1, 8, 2],
+          [8, 2, 4, 4], [4, 2, 8, 2], [8, 4, 8, 2],
+        ][kind];
+        const [, srcElem, dstElem, count] = meta;
+        const get = srcElem === 1
+          ? (v, i) => signedExt ? v.getInt8(i) : v.getUint8(i)
+          : srcElem === 2
+            ? (v, i) => signedExt ? v.getInt16(i, true) : v.getUint16(i, true)
+            : (v, i) => signedExt ? v.getInt32(i, true) : v.getUint32(i, true);
+        for (let i = 0; i < count; i += 1) {
+          const value = get(sv, i * srcElem);
+          if (dstElem === 2) signedExt ? ov.setInt16(i * 2, value, true) : ov.setUint16(i * 2, value, true);
+          else if (dstElem === 4) signedExt ? ov.setInt32(i * 4, value, true) : ov.setUint32(i * 4, value, true);
+          else signedExt ? ov.setBigInt64(i * 8, BigInt(value), true) : ov.setBigUint64(i * 8, BigInt(value), true);
+        }
+        break;
+      }
       case 0x38: case 0x39: case 0x3a: case 0x3b:
       case 0x3c: case 0x3d: case 0x3e: case 0x3f: { // SSE4.1 有/无符号 byte/word/dword 最小/最大值
         const bytes = (opcode === 0x38 || opcode === 0x3c) ? 1
