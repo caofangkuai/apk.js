@@ -1444,4 +1444,34 @@ const DUP_BLOB = ''
   assert.deepEqual(readU32(), [2, 2, 4, 4, 6, 6, 8, 8], 'vmovshdup256 结果不符');
 }
 
+
+/** AVX2 变量 permute：vpermilps（控制低 2 位）与 vpermilpd（控制 bit1）。 */
+const PERMIL_BLOB = ''
+  + '8b44240c8b4c24088b542404c5fc1002c4e27d0c01c5fc1100c5f877c3909090'
+  + '8b44240c8b4c24088b542404c5fd1002c4e27d0d01c5fd1100c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20330000;
+  runtime.memory.writeBytes(code, hexToBytes(PERMIL_BLOB));
+  const aAddr = 0x20340000, bAddr = 0x20340040, outAddr = 0x20340080;
+  const writeU32 = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 4); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setUint32(i * 4, v, true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const writeQ = (addr, values) => {
+    const bytes = new Uint8Array(values.length * 8); const view = new DataView(bytes.buffer);
+    values.forEach((v, i) => view.setBigUint64(i * 8, BigInt(v), true)); runtime.memory.writeBytes(addr, bytes);
+  };
+  const readU32 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readU32(outAddr + i * 4));
+  const readQ = () => Array.from({ length: 4 }, (_, i) => runtime.memory.readU64(outAddr + i * 8));
+  const call = (offset, args) => runtime.callNative(MACHINE.I386, code + offset, args.map((v) => ({ size: 1, value: v })), 'V');
+  writeU32(aAddr, [0, 1, 2, 3, 4, 5, 6, 7]);
+  writeU32(bAddr, [3, 2, 1, 0, 7, 6, 5, 4]);
+  call(0x00, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(readU32(), [3, 2, 1, 0, 7, 6, 5, 4], 'vpermilps256 结果不符');
+  writeQ(aAddr, [10n, 20n, 30n, 40n]); writeQ(bAddr, [2n, 0n, 2n, 0n]);
+  call(0x20, [aAddr, bAddr, outAddr]);
+  assert.deepEqual(readQ(), [20n, 10n, 40n, 30n], 'vpermilpd256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

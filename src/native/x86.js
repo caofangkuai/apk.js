@@ -2546,6 +2546,31 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x0c: case 0x0d: { // vpermilps / vpermilpd（变量控制）
+          const info = this.modrm();
+          const data = this.vecBytes(vex.vvvv, total);
+          const ctrl = this.readVecBytes(info, total);
+          const out = new Uint8Array(total);
+          if (opcode === 0x0c) {
+            const c = new Uint32Array(ctrl.buffer);
+            for (let half = 0; half < total / 16; half += 1) {
+              for (let i = 0; i < 4; i += 1) {
+                const sel = c[half * 4 + i] & 3;
+                out.set(data.subarray(half * 16 + sel * 4, half * 16 + sel * 4 + 4), half * 16 + i * 4);
+              }
+            }
+          } else {
+            const c = new BigUint64Array(ctrl.buffer);
+            for (let half = 0; half < total / 16; half += 1) {
+              for (let i = 0; i < 2; i += 1) {
+                const sel = Number((c[half * 2 + i] >> 1n) & 1n);
+                out.set(data.subarray(half * 16 + sel * 8, half * 16 + sel * 8 + 8), half * 16 + i * 8);
+              }
+            }
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
         case 0x0b: { // vpmulhrsw：((a*b >> 14) + 1) >> 1，饱和到 int16
           const info = this.modrm();
           const a = new Int16Array(this.vecBytes(vex.vvvv, total).buffer);
