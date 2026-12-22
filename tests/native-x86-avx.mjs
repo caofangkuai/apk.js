@@ -1693,4 +1693,32 @@ const CVT_SCALAR_BLOB = ''
   assert.equal(runtime.memory.readU32(outAddr), new DataView(expF.buffer).getUint32(0, true), 'vcvtsd2ss 结果不符');
 }
 
+
+/** AVX vroundps / vroundpd（就近取偶）。 */
+const ROUND_BLOB = ''
+  + '8b4424088b4c2404c4e37d080100c5fc1100c5f877c39090909090909090909090'
+  + '8b4424088b4c2404c4e37d090100c5fd1100c5f877c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x20450000;
+  runtime.memory.writeBytes(code, hexToBytes(ROUND_BLOB));
+  const inAddr = 0x20460000, outAddr = 0x20460040;
+  const writeF32s = (vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat32(i * 4, x, true)); runtime.memory.writeBytes(inAddr, b); };
+  const writeF64s = (vals) => { const b = new Uint8Array(32); const v = new DataView(b.buffer); vals.forEach((x, i) => v.setFloat64(i * 8, x, true)); runtime.memory.writeBytes(inAddr, b); };
+  writeF32s([1.5, -1.5, 2.5, -2.5, 3.4, -3.4, 4.5, -4.5]);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const gotF = Array.from({ length: 8 }, (_, i) => { const b = new Uint8Array(4); b.set([0,0,0,0]); const dv = new DataView(b.buffer); return runtime.memory.readU32(outAddr + i * 4); });
+  const toF = (x) => { const b = new Uint8Array(4); new DataView(b.buffer).setFloat32(0, x, true); return new DataView(b.buffer).getUint32(0, true); };
+  assert.deepEqual(gotF, [2, -2, 2, -2, 3, -3, 4, -4].map(toF), 'vroundps256 结果不符');
+  writeF64s([1.5, -1.5, 2.5, -2.5]);
+  runtime.callNative(MACHINE.I386, code + 0x20, [
+    { size: 1, value: inAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  const gotD = Array.from({ length: 4 }, (_, i) => runtime.memory.readU64(outAddr + i * 8));
+  const toD = (x) => { const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, x, true); return new DataView(b.buffer).getBigUint64(0, true); };
+  assert.deepEqual(gotD, [2, -2, 2, -2].map(toD), 'vroundpd256 结果不符');
+}
+
 console.log('native-x86-avx: ok');

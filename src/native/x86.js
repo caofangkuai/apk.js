@@ -105,6 +105,18 @@ function floatToHalfBits(bits, mode = 0) {
   return (sign | (hexp << 10) | (q & 0x3ff)) >>> 0;
 }
 
+/** 按 x86 ROUND 的 2 位立即数舍入：0=就近取偶，1=floor，2=ceil，3=截断。 */
+function roundFloat(v, mode) {
+  if (!Number.isFinite(v)) return v;
+  let r;
+  if (mode === 0) r = roundNearestEven(v);
+  else if (mode === 1) r = Math.floor(v);
+  else if (mode === 2) r = Math.ceil(v);
+  else r = Math.trunc(v);
+  if (r === 0 && (v < 0 || Object.is(v, -0))) return -0;
+  return r;
+}
+
 /**
  * x86 的条件码（Jcc / SETcc / CMOVcc 共用）。
  *
@@ -3120,6 +3132,36 @@ export class X86Cpu {
             out.set(pick.subarray(i * 4, i * 4 + 4), i * 4);
           }
           this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x08: case 0x09: { // vroundps / vroundpd
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const elem = opcode === 0x08 ? 4 : 8;
+          const src = this.readVecBytes(info, total);
+          const sv = new DataView(src.buffer);
+          const out = new Uint8Array(total);
+          const ov = new DataView(out.buffer);
+          for (let i = 0; i < total / elem; i += 1) {
+            const v = elem === 4 ? sv.getFloat32(i * elem, true) : sv.getFloat64(i * elem, true);
+            const r = roundFloat(v, imm & 3);
+            if (elem === 4) ov.setFloat32(i * elem, r, true); else ov.setFloat64(i * elem, r, true);
+          }
+          this.writeVecBytes(info.reg, out, total);
+          return;
+        }
+        case 0x0a: case 0x0b: { // vroundss / vroundsd
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const elem = opcode === 0x0a ? 4 : 8;
+          const src2 = info.isReg ? this.vecBytes(info.rm, 16).subarray(0, elem) : this.readVecBytes(info, elem);
+          const sv = new DataView(src2.buffer, src2.byteOffset, src2.byteLength);
+          const v = elem === 4 ? sv.getFloat32(0, true) : sv.getFloat64(0, true);
+          const out = this.vecBytes(vex.vvvv, 16);
+          const ov = new DataView(out.buffer);
+          const r = roundFloat(v, imm & 3);
+          if (elem === 4) ov.setFloat32(0, r, true); else ov.setFloat64(0, r, true);
+          this.writeVecBytes(info.reg, out, 16);
           return;
         }
         case 0x05: { // vpermilpd 立即数：每 qword 用 imm 的对应位在其 128 位通道内选低/高 qword
