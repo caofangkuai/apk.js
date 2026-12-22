@@ -3089,6 +3089,15 @@ export class X86Cpu {
           this.writeVecBytes(info.reg, out, total);
           return;
         }
+        case 0x17: { // vextractps：从 xmm 取一个 dword 写入 GPR 或内存
+          const info = this.modrm();
+          const imm = this.fetch8();
+          const src = this.vecBytes(info.reg, 16);
+          const view = new DataView(src.buffer);
+          const value = view.getUint32((imm & 3) * 4, true);
+          this.writeRm(32, info, BigInt(value));
+          return;
+        }
         case 0x18: case 0x38: { // vinsertf128 / vinserti128：把 128 位插入 dst 的某一半
           const info = this.modrm();
           const imm = this.fetch8();

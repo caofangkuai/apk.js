@@ -1555,4 +1555,21 @@ const INSERTPS_BLOB = '8b44240c8b4c24088b542404c5f81002c4e3792141040ac5f81100c3'
   assert.deepEqual(Array.from({ length: 4 }, (_, i) => runtime.memory.readU32(outAddr + i * 4)), [6, 0, 3, 0], 'vinsertps 结果不符');
 }
 
+
+/** VEX vextractps（128 位，写入 GPR）。 */
+const EXTRACTPS_BLOB = '8b4424088b4c2404c5f81001c4e37917c1028908c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  const code = 0x203b0000;
+  runtime.memory.writeBytes(code, hexToBytes(EXTRACTPS_BLOB));
+  const aAddr = 0x203c0000, outAddr = 0x203c0040;
+  const bytes = new Uint8Array(16); const view = new DataView(bytes.buffer);
+  [1, 2, 3, 4].forEach((v, i) => view.setUint32(i * 4, v, true));
+  runtime.memory.writeBytes(aAddr, bytes);
+  runtime.callNative(MACHINE.I386, code, [
+    { size: 1, value: aAddr }, { size: 1, value: outAddr },
+  ], 'V');
+  assert.equal(runtime.memory.readU32(outAddr), 3, 'vextractps 结果不符');
+}
+
 console.log('native-x86-avx: ok');
