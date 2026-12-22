@@ -369,4 +369,22 @@ const SSE4_PX_BLOB = '8b44240c8b4c24088b5424040f1002f30f1009660f3a21c1280f1100c3
   assert.deepEqual(r32(OUT_ADDR, 4), [1,2,3,4], 'movntdqa 结果不符');
 }
 
+
+/** popcnt / tzcnt / lzcnt（F3 0F B8/BC/BD）。 */
+const BITCNT_BLOB = '8b442408f30fb84c24048908c39090908b442408f30fbc4c24048908c39090908b442408f30fbd4c24048908c3';
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(BITCNT_BLOB));
+  const call = (off, x) => {
+    runtime.callNative(MACHINE.I386, CODE_ADDR + off, [{ size: 1, value: x }, { size: 1, value: OUT_ADDR }], 'V');
+    return runtime.memory.readU32(OUT_ADDR);
+  };
+  assert.equal(call(0x00, 0x0f), 4, 'popcnt(0x0f) 结果不符');
+  assert.equal(call(0x00, 0), 0, 'popcnt(0) 结果不符');
+  assert.equal(call(0x10, 0x10), 4, 'tzcnt(0x10) 结果不符');
+  assert.equal(call(0x10, 0), 32, 'tzcnt(0) 结果不符');
+  assert.equal(call(0x20, 0x10), 27, 'lzcnt(0x10) 结果不符');
+  assert.equal(call(0x20, 0), 32, 'lzcnt(0) 结果不符');
+}
+
 console.log('native-x86-sse: ok');

@@ -1482,6 +1482,33 @@ export class X86Cpu {
   }
 
   execute0F(opcode) {
+    if (this.repPrefix === 0xf3 && (opcode === 0xb8 || opcode === 0xbc || opcode === 0xbd)) {
+      const info = this.modrm();
+      const size = this.rexW ? 64 : this.operandSize;
+      const u = BigInt.asUintN(size, this.readRm(size, info));
+      let result;
+      if (opcode === 0xb8) { // popcnt
+        let x = u; let count = 0;
+        while (x !== 0n) { count += Number(x & 1n); x >>= 1n; }
+        result = count;
+        this.zf = result === 0 ? 1 : 0;
+        this.cf = 0;
+      } else if (opcode === 0xbc) { // tzcnt
+        if (u === 0n) { result = size; this.cf = 1; } else {
+          let idx = 0;
+          while (((u >> BigInt(idx)) & 1n) === 0n) idx += 1;
+          result = idx; this.cf = 0;
+        }
+        this.zf = result === 0 ? 1 : 0;
+      } else { // lzcnt
+        if (u === 0n) { result = size; this.cf = 1; } else {
+          result = size - u.toString(2).length; this.cf = 0;
+        }
+        this.zf = result === 0 ? 1 : 0;
+      }
+      this.writeReg(info.reg, size, BigInt(result));
+      return;
+    }
     if (opcode === 0x38) {
       // 三字节 opcode（0F 38 /0）：SSSE3 与部分 SSE4.1 打包指令。
       this.execute0F38(this.fetch8());
