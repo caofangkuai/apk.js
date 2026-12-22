@@ -186,4 +186,46 @@ const SSE3_EXPECT = {
   }
 }
 
+
+/** SSE4.1 有/无符号 byte/word/dword 最小/最大值。 */
+const SSE4_MINMAX_BLOB = '8b44240c8b4c24088b542404f30f6f02f30f6f09660f3838c8f30f7f08c390908b44240c8b4c24088b542404f30f6f02f30f6f09660f3839c8f30f7f08c390908b44240c8b4c24088b542404f30f6f02f30f6f09660f383ac8f30f7f08c390908b44240c8b4c24088b542404f30f6f02f30f6f09660f383bc8f30f7f08c390908b44240c8b4c24088b542404f30f6f02f30f6f09660f383cc8f30f7f08c390908b44240c8b4c24088b542404f30f6f02f30f6f09660f383dc8f30f7f08c390908b44240c8b4c24088b542404f30f6f02f30f6f09660f383ec8f30f7f08c390908b44240c8b4c24088b542404f30f6f02f30f6f09660f383fc8f30f7f08c3';
+const SSE4_MINMAX_SYMS = {
+  pminsb: 0x00, pminsd: 0x20, pminuw: 0x40, pminud: 0x60,
+  pmaxsb: 0x80, pmaxsd: 0xa0, pmaxuw: 0xc0, pmaxud: 0xe0,
+};
+{
+  const runtime = new NativeRuntime(null, { maxInstructions: 100000 });
+  runtime.memory.writeBytes(CODE_ADDR, hexToBytes(SSE4_MINMAX_BLOB));
+  const aBytes = [0,1,2,3,0x80,0x7f,0xff,0,0x10,0x20,0x30,0x40,0xfe,0xfd,0xfc,0xfb];
+  const bBytes = [0xff,0x80,0x7f,0,0,0x80,0x7f,0xff,0x40,0x30,0x20,0x10,1,2,3,4];
+  runtime.memory.writeBytes(IN_A, Uint8Array.from(aBytes));
+  runtime.memory.writeBytes(IN_B, Uint8Array.from(bBytes));
+  const meta = {
+    pminsb: [1, true, true], pminsd: [4, true, true], pminuw: [2, false, true], pminud: [4, false, true],
+    pmaxsb: [1, true, false], pmaxsd: [4, true, false], pmaxuw: [2, false, false], pmaxud: [4, false, false],
+  };
+  for (const [name, off] of Object.entries(SSE4_MINMAX_SYMS)) {
+    runtime.callNative(MACHINE.I386, CODE_ADDR + off, [
+      { size: 1, value: IN_A }, { size: 1, value: IN_B }, { size: 1, value: OUT_ADDR },
+    ], 'V');
+    const [width, signed, isMin] = meta[name];
+    const av = new DataView(Uint8Array.from(aBytes).buffer);
+    const bv = new DataView(Uint8Array.from(bBytes).buffer);
+    const actual = new Uint8Array(16);
+    for (let i = 0; i < 16; i += 1) actual[i] = runtime.memory.readU8(OUT_ADDR + i);
+    const ov = new DataView(actual.buffer);
+    const get = (v, i) => width === 1
+      ? (signed ? v.getInt8(i) : v.getUint8(i))
+      : width === 2
+        ? (signed ? v.getInt16(i, true) : v.getUint16(i, true))
+        : (signed ? v.getInt32(i, true) : v.getUint32(i, true));
+    for (let i = 0; i < 16; i += width) {
+      const x = get(av, i), y = get(bv, i);
+      const expected = isMin ? Math.min(x, y) : Math.max(x, y);
+      const got = get(ov, i);
+      assert.equal(got, expected, `x86 ${name} @${i} 结果不符：实际 ${got} 期望 ${expected}`);
+    }
+  }
+}
+
 console.log('native-x86-sse: ok');

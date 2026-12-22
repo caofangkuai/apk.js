@@ -1322,6 +1322,29 @@ export class X86Cpu {
         }
         break;
       }
+      case 0x38: case 0x39: case 0x3a: case 0x3b:
+      case 0x3c: case 0x3d: case 0x3e: case 0x3f: { // SSE4.1 有/无符号 byte/word/dword 最小/最大值
+        const bytes = (opcode === 0x38 || opcode === 0x3c) ? 1
+          : (opcode === 0x3a || opcode === 0x3e) ? 2 : 4;
+        const signed = opcode === 0x38 || opcode === 0x39 || opcode === 0x3c || opcode === 0x3d;
+        const isMin = opcode <= 0x3b;
+        const get = bytes === 1
+          ? (v, i) => signed ? v.getInt8(i) : v.getUint8(i)
+          : bytes === 2
+            ? (v, i) => signed ? v.getInt16(i, true) : v.getUint16(i, true)
+            : (v, i) => signed ? v.getInt32(i, true) : v.getUint32(i, true);
+        const set = bytes === 1
+          ? (v, i, x) => (signed ? v.setInt8(i, x) : v.setUint8(i, x))
+          : bytes === 2
+            ? (v, i, x) => (signed ? v.setInt16(i, x, true) : v.setUint16(i, x, true))
+            : (v, i, x) => (signed ? v.setInt32(i, x, true) : v.setUint32(i, x, true));
+        for (let i = 0; i < 16; i += bytes) {
+          const x = get(dv, i);
+          const y = get(sv, i);
+          set(ov, i, isMin ? Math.min(x, y) : Math.max(x, y));
+        }
+        break;
+      }
       case 0x40: { // pmulld：32 位乘法的低 32 位
         for (let i = 0; i < 4; i += 1) {
           ov.setInt32(i * 4, Math.imul(dv.getInt32(i * 4, true), sv.getInt32(i * 4, true)), true);
