@@ -1188,4 +1188,34 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // FACGE / FACGT（32 位浮点绝对比较）。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x2004d000;
+  const aAddr = 0x2004d200;
+  const bAddr = 0x2004d210;
+  const outAddr = 0x2004d080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d4100c03d00ec216e0000803dc0035fd62000c03d4100c03d00eca16e0000803dc0035fd6'));
+  const writeF32 = (addr, values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setFloat32(i * 4, v, true));
+    runtime.memory.writeBytes(addr, buf);
+  };
+  writeF32(aAddr, [-3, 2, -1.5, 4]);
+  writeF32(bAddr, [2, -2, 3, -4]);
+  const readU32 = () => Array.from({ length: 4 }, (_, i) => runtime.memory.readU32(outAddr + i * 4));
+  const cases = [
+    [0x00, [0xffffffff, 0xffffffff, 0, 0xffffffff]],
+    [0x14, [0xffffffff, 0, 0, 0]],
+  ];
+  for (const [offset, expected] of cases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+    ], 'V');
+    assert.deepEqual(readU32(), expected, `aarch64 浮点绝对比较 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

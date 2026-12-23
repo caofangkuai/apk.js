@@ -2251,6 +2251,21 @@ export class Arm64Cpu {
       if (!q) this.zeroSimdUpper(rd, 64);
       return;
     }
+    if (opcode === 0x1d && u === 1) {
+      // FACGE / FACGT：按绝对值比较（bit23=1 为大于，否则大于等于）。
+      const bits = (instr >>> 22) & 1 ? 64 : 32;
+      const fpLanes = (q ? 128 : 64) / bits;
+      const mask = (1n << BigInt(bits)) - 1n;
+      const gt = ((instr >>> 23) & 1) !== 0;
+      for (let lane = 0; lane < fpLanes; lane += 1) {
+        const a = Math.abs(this.simdFloatLane(rn, bits, lane));
+        const b = Math.abs(this.simdFloatLane(rm, bits, lane));
+        const hit = gt ? a > b : a >= b;
+        this.setSimdLane(rd, bits, lane, hit ? mask : 0n);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode === 0x1c) {
       // 浮点比较：FCMEQ（U=0）/ FCMGE（U=1,bit23=0）/ FCMGT（U=1,bit23=1）
       const bits = (instr >>> 22) & 1 ? 64 : 32;
