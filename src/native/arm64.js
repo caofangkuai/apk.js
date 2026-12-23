@@ -2290,6 +2290,37 @@ export class Arm64Cpu {
   simdTwoRegMisc(instr, ctx) {
     const { q, u, elemBits, lanes, rn, rd, rm, opcode } = ctx;
     const opcode6 = (((instr >>> 16) & 1) << 5) | opcode;
+    if (opcode === 0x18 || opcode === 0x10 || opcode === 0x14) {
+      // SMULL/UMULL（0x18）、SMLAL/UMLAL（0x10）、SMLSL/UMLSL（0x14）。
+      // 源为低/高 64 位半，宽化到完整 128 位向量；非饱和乘加/乘减按目标宽度截断。
+      if (elemBits >= 64) throw new Error(`未实现的 A64 宽化乘 ${elemBits} 位`);
+      const dstBits = elemBits * 2;
+      const lanesPerHalf = 64 / elemBits;
+      const laneBase = q ? lanesPerHalf : 0;
+      const accumulate = opcode !== 0x18;
+      const subtract = opcode === 0x14;
+      const srcA = [];
+      const srcB = [];
+      const srcAcc = [];
+      for (let lane = 0; lane < lanesPerHalf; lane += 1) {
+        const rawA = this.getSimdLane(rn, elemBits, laneBase + lane);
+        const rawB = this.getSimdLane(rm, elemBits, laneBase + lane);
+        srcA.push(u === 1 ? rawA : BigInt.asIntN(elemBits, rawA));
+        srcB.push(u === 1 ? rawB : BigInt.asIntN(elemBits, rawB));
+        if (accumulate) srcAcc.push(this.getSimdLane(rd, dstBits, lane));
+      }
+      const outputs = [];
+      for (let lane = 0; lane < lanesPerHalf; lane += 1) {
+        const product = srcA[lane] * srcB[lane];
+        let value = product;
+        if (accumulate) value = subtract ? srcAcc[lane] - product : srcAcc[lane] + product;
+        outputs.push(value);
+      }
+      for (let lane = 0; lane < lanesPerHalf; lane += 1) {
+        this.setSimdLane(rd, dstBits, lane, outputs[lane]);
+      }
+      return;
+    }
     if (u === 0 && (opcode === 0x1a || opcode === 0x12 || opcode === 0x16)) {
       // SQDMULL/SQDMULL2（0x1A）、SQDMLAL/SQDMLAL2（0x12）、SQDMLSL/SQDMLSL2（0x16）。
       // 源为 64 位半（Q 选低/高），目标始终为完整的 128 位宽元素向量。
