@@ -2518,8 +2518,26 @@ export class Arm64Cpu {
 
   /** 拷贝：DUP（通用/元素）、INS（元素）、UMOV、SMOV。 */
   simdCopy(instr, ctx) {
-    const { q, elemBits, lanes, rn, rd, rm, opcode } = ctx;
+    const { q, u, elemBits, lanes, rn, rd, rm, opcode } = ctx;
     const imm5 = (instr >>> 16) & 0x1f;
+    if (u === 1 && (opcode === 0x10 || opcode === 0x11)) {
+      // SQRDMLAH / SQRDMLSH：有符号饱和舍入加倍乘加/乘减高位。
+      const min = -(1n << BigInt(elemBits - 1));
+      const max = (1n << BigInt(elemBits - 1)) - 1n;
+      const subtract = opcode === 0x11;
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const a = BigInt.asIntN(elemBits, this.getSimdLane(rn, elemBits, lane));
+        const b = BigInt.asIntN(elemBits, this.getSimdLane(rm, elemBits, lane));
+        const acc = BigInt.asIntN(elemBits, this.getSimdLane(rd, elemBits, lane));
+        let accum = acc << BigInt(elemBits);
+        accum = subtract ? accum - 2n * a * b : accum + 2n * a * b;
+        let value = ((accum >> BigInt(elemBits - 1)) + 1n) >> 1n;
+        if (value < min) value = min; else if (value > max) value = max;
+        this.setSimdLane(rd, elemBits, lane, value);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode === 0x00 || opcode === 0x01) { // DUP（元素）/ DUP（通用）
       const sizeCode = imm5 & -imm5;
       const shift = Math.log2(sizeCode) + 1;
