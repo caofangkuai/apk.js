@@ -1096,12 +1096,12 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
     runtime.memory.writeBytes(addr, buf);
   };
   writeI16(aAddr, [1, 2, -8, 3, 0x4000, -1, 0x7fff, -32768]);
-  writeI16(bAddr, [2, -1, 1, 0, 1, -3, 15, 2]);
+  writeI16(bAddr, [0x0102, 0xff01, 1, 0, 1, 0x00fd, 15, 0x0202]);
   const readI16 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readI16(outAddr + i * 2));
   const readU16 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readU16(outAddr + i * 2));
   const cases = [
-    [0x00, readI16, [4, 1, -16, 3, -32768, -1, -32768, 0]],
-    [0x14, readU16, [4, 1, 65520, 3, 32768, 8191, 32768, 0]],
+    [0x00, readI16, [4, 4, -16, 3, -32768, -1, -32768, 0]],
+    [0x14, readU16, [4, 4, 65520, 3, 32768, 8191, 32768, 0]],
   ];
   for (const [offset, read, expected] of cases) {
     runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
@@ -1109,6 +1109,37 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
       { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
     ], 'V');
     assert.deepEqual(read(), expected, `aarch64 按元素移位 0x${offset.toString(16)} 结果不符`);
+  }
+}
+
+
+{
+  // SQSHL / UQSHL（寄存器形式，16 位饱和移位）。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const codeAddr = 0x2004b000;
+  const aAddr = 0x2004b200;
+  const bAddr = 0x2004b210;
+  const outAddr = 0x2004b080;
+  runtime.memory.writeBytes(codeAddr, hexToBytes('2000c03d4100c03d004c614e0000803dc0035fd62000c03d4100c03d004c616e0000803dc0035fd6'));
+  const writeI16 = (addr, values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setInt16(i * 2, v, true));
+    runtime.memory.writeBytes(addr, buf);
+  };
+  writeI16(aAddr, [1, -1, 0x4000, -32768, 100, -100, 32767, 1]);
+  writeI16(bAddr, [2, 1, 1, 15, -2, -2, 15, 16]);
+  const readI16 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readI16(outAddr + i * 2));
+  const readU16 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readU16(outAddr + i * 2));
+  const cases = [
+    [0x00, readI16, [4, -2, 32767, -32768, 25, -25, 32767, 32767]],
+    [0x14, readU16, [4, 65535, 32768, 65535, 25, 16359, 65535, 65535]],
+  ];
+  for (const [offset, read, expected] of cases) {
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, codeAddr + offset, [
+      { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+    ], 'V');
+    assert.deepEqual(read(), expected, `aarch64 饱和按元素移位 0x${offset.toString(16)} 结果不符`);
   }
 }
 

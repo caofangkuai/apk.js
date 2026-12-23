@@ -1927,17 +1927,35 @@ export class Arm64Cpu {
   /** 三同源：ADD/SUB/MLA/MLS/MUL/SMAX/SMIN 与对应的浮点算术。 */
   simdThreeSame(instr, ctx) {
     const { q, u, size, elemBits, lanes, rn, rd, rm, opcode } = ctx;
-    if (opcode === 0x08) {
-      // SSHL/USHL：按每个元素给出的有符号移位量左移，负数表示右移。
+    if (opcode === 0x08 || opcode === 0x09) {
+      // SSHL/USHL（0x08）与 SQSHL/UQSHL（0x09，寄存器形式）。
+      // 移位量只取 Rm 对应元素的最低字节，并按 8 位有符号解释。
       const width = BigInt(elemBits);
+      const min = -(1n << BigInt(elemBits - 1));
+      const max = (1n << BigInt(elemBits - 1)) - 1n;
+      const umax = (1n << BigInt(elemBits)) - 1n;
+      const saturating = opcode === 0x09;
       for (let lane = 0; lane < lanes; lane += 1) {
         const rawA = this.getSimdLane(rn, elemBits, lane);
-        const count = BigInt.asIntN(elemBits, this.getSimdLane(rm, elemBits, lane));
+        const rawCount = this.getSimdLane(rm, elemBits, lane);
+        const count = BigInt.asIntN(8, rawCount & 0xffn);
         let value;
         if (count >= width) {
-          value = 0n;
+          if (!saturating) value = 0n;
+          else if (u === 1) value = rawA === 0n ? 0n : umax;
+          else {
+            const a = BigInt.asIntN(elemBits, rawA);
+            value = a > 0n ? max : a < 0n ? min : 0n;
+          }
         } else if (count >= 0n) {
           value = rawA << count;
+          if (saturating) {
+            if (u === 1) { if (value > umax) value = umax; }
+            else {
+              value = BigInt.asIntN(elemBits, rawA) << count;
+              if (value < min) value = min; else if (value > max) value = max;
+            }
+          }
         } else {
           const shift = -count;
           if (shift >= width) {
