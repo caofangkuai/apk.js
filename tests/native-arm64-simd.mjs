@@ -1249,4 +1249,43 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // SQDMULL/SQDMLAL/SQDMLSL 的 Q=0/1（低/高 64 位源半）形式，16→32 位宽化并饱和。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const aAddr = 0x2004f200;
+  const bAddr = 0x2004f210;
+  const outAddr = 0x2004f080;
+  const writeI16 = (addr, values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setInt16(i * 2, v, true));
+    runtime.memory.writeBytes(addr, buf);
+  };
+  const writeI32 = (values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setInt32(i * 4, v, true));
+    runtime.memory.writeBytes(outAddr, buf);
+  };
+  writeI16(aAddr, [32767, -32768, 100, -5, 1000, -2000, 3, -4]);
+  writeI16(bAddr, [32767, -32768, 200, 7, -3000, 4000, 5, 6]);
+  const readI32 = () => Array.from({ length: 4 }, (_, i) => runtime.memory.readI32(outAddr + i * 4));
+  const cases = [
+    [0x20050000, '200040fd410040fd00d0610e0000803dc0035fd6', null, [2147352578, 2147483647, 40000, -70]],
+    [0x20050040, '2000c03d4100c03d00d0614e0000803dc0035fd6', null, [-6000000, -16000000, 30, -48]],
+    [0x20050080, '0000c03d210040fd420040fd2090620e0000803dc0035fd6', [10,20,30,40], [2147352588, 2147483647, 40030, -30]],
+    [0x200500c0, '0000c03d2100c03d4200c03d2090624e0000803dc0035fd6', [50,60,70,80], [-5999950, -15999940, 100, 32]],
+    [0x20050100, '0000c03d210040fd420040fd20b0620e0000803dc0035fd6', [10,20,30,40], [-2147352568, -2147483628, -39970, 110]],
+    [0x20050140, '0000c03d2100c03d4200c03d20b0624e0000803dc0035fd6', [50,60,70,80], [6000050, 16000060, 40, 128]],
+  ];
+  let codeAddr = 0x2004f000;
+  for (const [addr, hex, acc, expected] of cases) {
+    runtime.memory.writeBytes(addr, hexToBytes(hex));
+    if (acc) writeI32(acc);
+    runtime.callNative(MACHINE.AARCH64, addr, [
+      { size: 1, value: outAddr }, { size: 1, value: aAddr }, { size: 1, value: bAddr },
+    ], 'V');
+    assert.deepEqual(readI32(), expected, `aarch64 宽化乘 ${addr.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

@@ -2290,6 +2290,39 @@ export class Arm64Cpu {
   simdTwoRegMisc(instr, ctx) {
     const { q, u, elemBits, lanes, rn, rd, rm, opcode } = ctx;
     const opcode6 = (((instr >>> 16) & 1) << 5) | opcode;
+    if (u === 0 && (opcode === 0x1a || opcode === 0x12 || opcode === 0x16)) {
+      // SQDMULL/SQDMULL2（0x1A）、SQDMLAL/SQDMLAL2（0x12）、SQDMLSL/SQDMLSL2（0x16）。
+      // 源为 64 位半（Q 选低/高），目标始终为完整的 128 位宽元素向量。
+      if (elemBits >= 64) throw new Error(`未实现的 A64 宽化乘 ${elemBits} 位`);
+      const dstBits = elemBits * 2;
+      const lanesPerHalf = 64 / elemBits;
+      const laneBase = q ? lanesPerHalf : 0;
+      const min = -(1n << BigInt(dstBits - 1));
+      const max = (1n << BigInt(dstBits - 1)) - 1n;
+      const accumulate = opcode !== 0x1a;
+      const subtract = opcode === 0x16;
+      // Rd 可与 Rn 相同（Q=0 时目标宽 lane 会覆盖后续源半 lane），先读完源再写。
+      const srcA = [];
+      const srcB = [];
+      const srcAcc = [];
+      for (let lane = 0; lane < lanesPerHalf; lane += 1) {
+        srcA.push(BigInt.asIntN(elemBits, this.getSimdLane(rn, elemBits, laneBase + lane)));
+        srcB.push(BigInt.asIntN(elemBits, this.getSimdLane(rm, elemBits, laneBase + lane)));
+        if (accumulate) srcAcc.push(BigInt.asIntN(dstBits, this.getSimdLane(rd, dstBits, lane)));
+      }
+      const outputs = [];
+      for (let lane = 0; lane < lanesPerHalf; lane += 1) {
+        const product = 2n * srcA[lane] * srcB[lane];
+        let value = product;
+        if (accumulate) value = subtract ? srcAcc[lane] - product : srcAcc[lane] + product;
+        if (value < min) value = min; else if (value > max) value = max;
+        outputs.push(value);
+      }
+      for (let lane = 0; lane < lanesPerHalf; lane += 1) {
+        this.setSimdLane(rd, dstBits, lane, outputs[lane]);
+      }
+      return;
+    }
     if (opcode === 0x08 || opcode === 0x0c) { // ADDHN/RADDHN、SUBHN/RSUBHN
       if (elemBits >= 64) throw new Error(`未实现的 A64 ADDHN ${elemBits} 位`);
       const subtract = opcode === 0x0c;
