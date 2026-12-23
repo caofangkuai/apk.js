@@ -1387,4 +1387,32 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // SQXTN/UQXTN/SQXTUN：16→8 饱和截取窄化。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const inAddr = 0x20054200;
+  const outAddr = 0x20054100;
+  const writeI16 = (values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setInt16(i * 2, v, true));
+    runtime.memory.writeBytes(inAddr, buf);
+  };
+  writeI16([127, 128, 255, 256, -128, -129, 32767, -32768]);
+  const readU8 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readU8(outAddr + i));
+  const cases = [
+    [0x20054000, '2000c03d0048210e000000fdc0035fd6', [127, 127, 127, 127, 128, 128, 127, 128]],
+    [0x20054020, '2000c03d0048212e000000fdc0035fd6', [127, 128, 255, 255, 255, 255, 255, 255]],
+    [0x20054040, '2000c03d0028212e000000fdc0035fd6', [127, 128, 255, 255, 0, 0, 255, 0]],
+  ];
+  for (const [addr, hex, expected] of cases) {
+    runtime.memory.writeBytes(addr, hexToBytes(hex));
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, addr, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    assert.deepEqual(readU8(), expected, `aarch64 饱和截取窄化 ${addr.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

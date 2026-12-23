@@ -2450,6 +2450,31 @@ export class Arm64Cpu {
       if (!q) this.zeroSimdUpper(rd, 64);
       return;
     }
+    if (opcode6 === 0x29 || opcode6 === 0x25) {
+      // SQXTN/UQXTN（0x29）与 SQXTUN（0x25）：饱和截取窄化。
+      if (elemBits >= 64) throw new Error(`未实现的 A64 饱和截取窄化 ${elemBits} 位`);
+      const srcBits = elemBits * 2;
+      const outLanes = 64 / elemBits;
+      const base = q ? outLanes : 0;
+      const unsignedResult = opcode6 === 0x25 || u === 1;
+      const signedSource = opcode6 === 0x25 || u === 0;
+      const min = unsignedResult ? 0n : -(1n << BigInt(elemBits - 1));
+      const max = unsignedResult
+        ? (1n << BigInt(elemBits)) - 1n
+        : (1n << BigInt(elemBits - 1)) - 1n;
+      const outputs = [];
+      for (let lane = 0; lane < outLanes; lane += 1) {
+        const raw = this.getSimdLane(rn, srcBits, lane);
+        let value = signedSource ? BigInt.asIntN(srcBits, raw) : raw;
+        if (value < min) value = min; else if (value > max) value = max;
+        outputs.push(value);
+      }
+      for (let lane = 0; lane < outLanes; lane += 1) {
+        this.setSimdLane(rd, elemBits, base + lane, outputs[lane]);
+      }
+      if (!q) this.zeroSimdUpper(rd, 64);
+      return;
+    }
     if (opcode6 === 0x0f) { // SQABS（u=0）/ SQNEG（u=1）：有符号饱和绝对值/取反
       const min = -(1n << BigInt(elemBits - 1));
       const max = (1n << BigInt(elemBits - 1)) - 1n;
