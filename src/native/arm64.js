@@ -1927,14 +1927,16 @@ export class Arm64Cpu {
   /** 三同源：ADD/SUB/MLA/MLS/MUL/SMAX/SMIN 与对应的浮点算术。 */
   simdThreeSame(instr, ctx) {
     const { q, u, size, elemBits, lanes, rn, rd, rm, opcode } = ctx;
-    if (opcode === 0x08 || opcode === 0x09) {
-      // SSHL/USHL（0x08）与 SQSHL/UQSHL（0x09，寄存器形式）。
+    if (opcode === 0x08 || opcode === 0x09 || opcode === 0x0a || opcode === 0x0b) {
+      // SSHL/USHL（0x08）、SQSHL/UQSHL（0x09）、SRSHL/URSHL（0x0A）、
+      // SQRSHL/UQRSHL（0x0B，寄存器形式）。
       // 移位量只取 Rm 对应元素的最低字节，并按 8 位有符号解释。
       const width = BigInt(elemBits);
       const min = -(1n << BigInt(elemBits - 1));
       const max = (1n << BigInt(elemBits - 1)) - 1n;
       const umax = (1n << BigInt(elemBits)) - 1n;
-      const saturating = opcode === 0x09;
+      const saturating = opcode === 0x09 || opcode === 0x0b;
+      const rounding = opcode === 0x0a || opcode === 0x0b;
       for (let lane = 0; lane < lanes; lane += 1) {
         const rawA = this.getSimdLane(rn, elemBits, lane);
         const rawCount = this.getSimdLane(rm, elemBits, lane);
@@ -1959,7 +1961,16 @@ export class Arm64Cpu {
         } else {
           const shift = -count;
           if (shift >= width) {
-            value = u === 0 && BigInt.asIntN(elemBits, rawA) < 0n ? -1n : 0n;
+            if (rounding) value = 0n;
+            else value = u === 0 && BigInt.asIntN(elemBits, rawA) < 0n ? -1n : 0n;
+          } else if (rounding) {
+            // RShr(round=true) = ((value >> (shift-1)) + 1) >> 1
+            if (u === 0) {
+              const a = BigInt.asIntN(elemBits, rawA);
+              value = ((a >> (shift - 1n)) + 1n) >> 1n;
+            } else {
+              value = ((rawA >> (shift - 1n)) + 1n) >> 1n;
+            }
           } else {
             value = u === 0 ? BigInt.asIntN(elemBits, rawA) >> shift : rawA >> shift;
           }
