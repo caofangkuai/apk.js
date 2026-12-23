@@ -1327,4 +1327,35 @@ function callFunc(runtime, name, sourceA, sourceB, initial = OUT_BYTES) {
   }
 }
 
+
+{
+  // SQSHRN/UQSHRN/SQRSHRN/SQSHRUN/SQRSHRUN：16→8 饱和窄化右移。
+  const runtime = new NativeRuntime(null, { maxInstructions: 50000 });
+  const inAddr = 0x20052200;
+  const outAddr = 0x20052100;
+  const writeI16 = (values) => {
+    const buf = new Uint8Array(16); const dv = new DataView(buf.buffer);
+    values.forEach((v, i) => dv.setInt16(i * 2, v, true));
+    runtime.memory.writeBytes(inAddr, buf);
+  };
+  writeI16([1023, 1024, -1024, -1032, 32767, -32768, 7, -7]);
+  const readU8 = () => Array.from({ length: 8 }, (_, i) => runtime.memory.readU8(outAddr + i));
+  const cases = [
+    [0x20052000, '2000c03d00940d0f000000fdc0035fd6', false, [127,127,-128,-128,127,-128,0,-1]],
+    [0x20052020, '2000c03d00940d2f000000fdc0035fd6', true, [127,128,255,255,255,255,0,255]],
+    [0x20052040, '2000c03d009c0d0f000000fdc0035fd6', false, [127,127,-128,-128,127,-128,1,-1]],
+    [0x20052060, '2000c03d00840d2f000000fdc0035fd6', true, [127,128,0,0,255,0,0,0]],
+    [0x20052080, '2000c03d008c0d2f000000fdc0035fd6', true, [128,128,0,0,255,0,1,0]],
+  ];
+  for (const [addr, hex, unsigned, expected] of cases) {
+    runtime.memory.writeBytes(addr, hexToBytes(hex));
+    runtime.memory.writeBytes(outAddr, new Uint8Array(16).fill(0xee));
+    runtime.callNative(MACHINE.AARCH64, addr, [
+      { size: 1, value: outAddr }, { size: 1, value: inAddr }, { size: 1, value: inAddr },
+    ], 'V');
+    const want = expected.map((v) => v & 0xff);
+    assert.deepEqual(readU8(), want, `aarch64 饱和窄化移位 ${addr.toString(16)} 结果不符`);
+  }
+}
+
 console.log('native-arm64-simd: ok');

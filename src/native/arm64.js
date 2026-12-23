@@ -1578,10 +1578,22 @@ export class Arm64Cpu {
       this.simdShiftRightAccumulate(instr, op6 === 0x09 || op6 === 0x0d, op6 === 0x05 || op6 === 0x0d);
       return;
     }
-    if (immediateForm && ((instr >>> 16) & 0x7f) !== 0
-      && (((instr >>> 10) & 0x3f) === 0x21 || ((instr >>> 10) & 0x3f) === 0x23)) {
-      this.simdShiftNarrow(instr, ((instr >>> 10) & 0x3f) === 0x23);
-      return;
+    if (immediateForm && ((instr >>> 16) & 0x7f) !== 0) {
+      const shiftOp6 = (instr >>> 10) & 0x3f;
+      if (shiftOp6 === 0x25 || shiftOp6 === 0x27) {
+        // SQSHRN/UQSHRN（0x25）与 SQRSHRN/UQRSHRN（0x27）：饱和窄化右移
+        this.simdShiftNarrowSaturating(instr, shiftOp6 === 0x27, u === 0, u === 1);
+        return;
+      }
+      if (shiftOp6 === 0x21 || shiftOp6 === 0x23) {
+        if (u === 1) {
+          // SQSHRUN/SQRSHRUN：有符号源窄化到无符号目标并饱和
+          this.simdShiftNarrowSaturating(instr, shiftOp6 === 0x23, true, true);
+          return;
+        }
+        this.simdShiftNarrow(instr, shiftOp6 === 0x23);
+        return;
+      }
     }
     if (immediateForm) {
       this.simdImmediate(instr, pc);
@@ -1677,6 +1689,35 @@ export class Arm64Cpu {
       let value = this.getSimdLane(rn, srcBits, i);
       if (round) value += 1n << BigInt(shift - 1);
       outputs.push(value >> BigInt(shift));
+    }
+    for (let i = 0; i < srcLanes; i += 1) this.setSimdLane(rd, dstBits, base + i, outputs[i]);
+    if (!q) this.zeroSimdUpper(rd, 64);
+  }
+
+  /** 饱和窄化右移：SQSHRN/UQSHRN、SQRSHRN/UQRSHRN、SQSHRUN/SQRSHRUN。 */
+  simdShiftNarrowSaturating(instr, round, signedSource, unsignedDest) {
+    const q = (instr >>> 30) & 1;
+    const imm = (instr >>> 16) & 0x7f;
+    const srcBits = (1 << (31 - Math.clz32(imm))) * 2;
+    if (srcBits < 16 || srcBits > 64) throw new Error(`未实现的 A64 饱和窄化移位 ${srcBits} 位`);
+    const shift = srcBits - imm;
+    const dstBits = srcBits / 2;
+    const srcLanes = 128 / srcBits;
+    const rn = (instr >>> 5) & 0x1f;
+    const rd = instr & 0x1f;
+    const base = q ? srcLanes : 0;
+    const min = unsignedDest ? 0n : -(1n << BigInt(dstBits - 1));
+    const max = unsignedDest
+      ? (1n << BigInt(dstBits)) - 1n
+      : (1n << BigInt(dstBits - 1)) - 1n;
+    const outputs = [];
+    for (let i = 0; i < srcLanes; i += 1) {
+      const raw = this.getSimdLane(rn, srcBits, i);
+      let value = signedSource ? BigInt.asIntN(srcBits, raw) : raw;
+      if (round) value += 1n << BigInt(shift - 1);
+      value >>= BigInt(shift);
+      if (value < min) value = min; else if (value > max) value = max;
+      outputs.push(value);
     }
     for (let i = 0; i < srcLanes; i += 1) this.setSimdLane(rd, dstBits, base + i, outputs[i]);
     if (!q) this.zeroSimdUpper(rd, 64);
