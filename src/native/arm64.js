@@ -1580,6 +1580,10 @@ export class Arm64Cpu {
     }
     if (immediateForm && ((instr >>> 16) & 0x7f) !== 0) {
       const shiftOp6 = (instr >>> 10) & 0x3f;
+      if (shiftOp6 === 0x1d || (shiftOp6 === 0x19 && u === 1)) {
+        this.simdShiftLeftSaturating(instr, shiftOp6 === 0x19);
+        return;
+      }
       if (shiftOp6 === 0x25 || shiftOp6 === 0x27) {
         // SQSHRN/UQSHRN（0x25）与 SQRSHRN/UQRSHRN（0x27）：饱和窄化右移
         this.simdShiftNarrowSaturating(instr, shiftOp6 === 0x27, u === 0, u === 1);
@@ -1691,6 +1695,33 @@ export class Arm64Cpu {
       outputs.push(value >> BigInt(shift));
     }
     for (let i = 0; i < srcLanes; i += 1) this.setSimdLane(rd, dstBits, base + i, outputs[i]);
+    if (!q) this.zeroSimdUpper(rd, 64);
+  }
+
+  /** 饱和左移立即数：SQSHL/UQSHL（op6=0x1D）与 SQSHLU（op6=0x19,U=1）。 */
+  simdShiftLeftSaturating(instr, signedToUnsigned) {
+    const q = (instr >>> 30) & 1;
+    const u = (instr >>> 29) & 1;
+    const imm = (instr >>> 16) & 0x7f;
+    const bits = 1 << (31 - Math.clz32(imm));
+    if (bits < 8 || bits > 64) throw new Error(`未实现的 A64 饱和移位 ${bits} 位`);
+    const shift = imm - bits;
+    const lanes = (q ? 128 : 64) / bits;
+    const rn = (instr >>> 5) & 0x1f;
+    const rd = instr & 0x1f;
+    const signedInput = !(u === 1 && !signedToUnsigned);
+    const unsignedResult = u === 1;
+    const min = unsignedResult ? 0n : -(1n << BigInt(bits - 1));
+    const max = unsignedResult
+      ? (1n << BigInt(bits)) - 1n
+      : (1n << BigInt(bits - 1)) - 1n;
+    const outputs = [];
+    for (let i = 0; i < lanes; i += 1) {
+      const raw = this.getSimdLane(rn, bits, i);
+      const value = (signedInput ? BigInt.asIntN(bits, raw) : raw) << BigInt(shift);
+      outputs.push(value < min ? min : value > max ? max : value);
+    }
+    for (let i = 0; i < lanes; i += 1) this.setSimdLane(rd, bits, i, outputs[i]);
     if (!q) this.zeroSimdUpper(rd, 64);
   }
 
